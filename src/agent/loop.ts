@@ -56,6 +56,10 @@ export interface SteerEntry {
    * response instead of the finished one.
    */
   settle?: { resolve: (res: AgentResponse) => void; reject: (err: unknown) => void; deferredToQueue?: boolean };
+  /** @internal The caller's own stream of a streamed steer: if the steer becomes a follow-up, that run streams into it. */
+  stream?: AssistantMessageEventStream;
+  /** @internal Called once the prompt is in the conversation: a streamed steer starts carrying the run's events there. */
+  onInjected?: () => void;
 }
 
 interface AgentLoopConfig {
@@ -124,8 +128,9 @@ interface AgentLoopConfig {
 }
 
 /**
- * Drains pending steer entries into the conversation as new user messages.
- * Returns display previews for events/telemetry. Never throws: invalid
+ * Drains pending steer entries into the conversation as new user messages,
+ * telling each entry it joined (`onInjected`, so a streamed steer starts
+ * streaming the run). Returns display previews for events/telemetry. Never throws: invalid
  * entries are skipped so one bad steer cannot fail the active turn.
  */
 function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: Prompts = DEFAULT_PROMPTS): string[] {
@@ -143,6 +148,7 @@ function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: P
       }
       context.addUserMessage(prompt);
       injected.push(previewPrompt(entry.prompt));
+      entry.onInjected?.();
     } catch {
       continue;
     }

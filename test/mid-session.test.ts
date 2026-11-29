@@ -242,8 +242,8 @@ describe("a busy agent keeps each session's prompts in that session", () => {
     await settle();
     const same = again.agent.stream("more for A", { sessionId: "A", enqueue: "steer" });
     again.open();
-    expect(same).toBe(a2); // the active stream itself
-    await a2.result();
+    expect(same).not.toBe(a2); // its own stream...
+    expect(await same.result()).toBe(await a2.result()); // ...with the answer of the run it joined
     expect(again.prompts.at(-1)).toEqual(["start A", "more for A"]);
   });
 

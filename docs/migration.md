@@ -2,6 +2,14 @@
 
 > What was removed or renamed, and what to use now. Everything that still works but has a better name is marked.
 
+## Upgrading to 0.9.6
+
+0.9.6 keeps every steer's answer. Nothing was removed. If you stream steers, read the list below.
+
+**Behavior that changed**
+
+- `stream(prompt, { enqueue: "steer" })` now returns a stream of its own instead of the active run's stream. It carries the run's events from the moment the steer joins (`steer_injected` first) and ends with that run's response. If the run ends before the steer joins (a tool called `ctx.stop`, or the run failed), the stream carries the follow-up run that answers the steer. Before, the stream had already ended with the earlier answer and the steer's own answer was lost. Breaking out of the steer's stream no longer cancels the run: it drops the steer if it is still waiting. To stop the run, call `interrupt()`. The callbacks given with the steer (`onDelta`, `onEvent`, `onThinkingDelta`) now get only the steer's stream.
+
 ## Upgrading to 0.9.5
 
 0.9.5 makes every provider failure visible. A reply or a stream that failed no longer comes back as an empty answer: it throws, with the provider's own message, and a temporary failure (a timeout, or a rate limit or overload reported inside a reply) is retried. Streams also keep what they used to drop: tool-call arguments sent as an object, parallel calls without an index, thinking summaries, text that only OpenAI's final event still had, and deltas after the first megabyte. Nothing was removed. Four changes make code see an error where it used to get an answer, or another error than before: an OpenAI reply that carries an error, a whole JSON reply to a stream request, a Google stream cut inside a tool call, and a request timeout, which is now a `TimeoutError` instead of an `AbortError`. If you use a model behind a proxy, catch errors from Google streams, or catch timeouts, read the list below.

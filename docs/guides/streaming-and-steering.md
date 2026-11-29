@@ -74,6 +74,7 @@ console.log((await next).text); // its own run and response
 
 - A steer joins only a run of its own session. A `run()` or `stream()` for another `sessionId` never goes into the running conversation: it waits for its own run, in every mode. `steer()` for another session throws a `ValidationError`. One agent can serve many users this way.
 - A steer that arrives after the run ended becomes a queued message. It goes to the front of the queue, because it was typed before anything queued later. Its promise resolves with the response of the run that picked it up.
+- `stream(prompt, { enqueue: "steer" })` returns a stream of its own. Once the steer joins the run, it carries the run's events, starting with `steer_injected`, and ends with that run's response. If the run ends first, it carries the run that picks the steer up. Breaking out of it drops a steer that is still waiting, and never stops the run it joined: use `interrupt()` for that.
 - With `persist: { dir }`, messages that are still waiting are saved with the session, so a crash does not lose something the user already typed.
 
 ## Run a prompt only once

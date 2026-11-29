@@ -484,7 +484,6 @@ export class Agent {
     const self = this;
     this.rc = new RunControl({
       persistNow: () => this.persistNow(),
-      run: (prompt, options) => this.run(prompt, options),
       startNonStreamingRun: (prompt, options) => this.startNonStreamingRun(prompt, options),
       startStreamingRun: (prompt, options) => this.startStreamingRun(prompt, options),
       get midSessionConfig() {
@@ -1579,6 +1578,7 @@ export class Agent {
       sessionId: options?.sessionId || this.sessionId,
       steerInbox,
       outerStream: s,
+      runPromise: s.result(),
       abortController: runController,
     };
     s.result().then(
@@ -1910,55 +1910,11 @@ export class Agent {
       const mode = urgent || otherSession ? "queue" : this.rc.resolveEnqueueMode(requestedStream);
       if (mode === "steer") {
         this.assertPromptValid(prompt);
-        this.rc.assertSteerRoom(this.rc.current.steerInbox);
-        this.rc.current.steerInbox.push({ prompt, options });
-        this.persistNow();
-        const activeStream = this.rc.current.outerStream;
-        if (activeStream) {
-          this.wireStreamCallbacks(activeStream, options);
-          return activeStream;
-        }
-        // Active run is non-streaming: attach a lightweight stream that ends
-        // with the same final response so streaming callers still get events.
-        const stub = new AssistantMessageEventStream();
-        this.wireStreamCallbacks(stub, options);
-        const activePromise = this.rc.current.runPromise;
-        if (activePromise) {
-          activePromise.then(
-            (res) => {
-              try {
-                stub.push({
-                  type: "done",
-                  delta: "",
-                  usage: res.usage,
-                  finishReason: res.finishReason,
-                  responseId: res.responseId,
-                });
-              } catch {
-                // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-              }
-              try {
-                stub.end(res);
-              } catch {
-                // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-              }
-            },
-            (err) => {
-              try {
-                stub.fail(err instanceof Error ? err : new Error(String(err)));
-              } catch {
-                // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-              }
-            }
-          );
-        } else {
-          try {
-            stub.fail(new ValidationError("[Agent Accelerator] No active run to steer."));
-          } catch {
-            // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-          }
-        }
-        return stub;
+        // Its own stream: the run's events from the moment the steer joins, or the follow-up run that answers it.
+        const own = new AssistantMessageEventStream();
+        this.wireStreamCallbacks(own, options);
+        void this.rc.steerInto(this.rc.current, prompt, options, own);
+        return own;
       }
       if (!urgent && !otherSession && this.midSessionConfig.mode === "steer") {
         throw new ConfigError(
