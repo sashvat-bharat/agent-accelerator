@@ -4,11 +4,12 @@
 
 ## Upgrading to 0.9.6
 
-0.9.6 keeps every steer's answer. Nothing was removed. If you stream steers, read the list below.
+0.9.6 keeps every steer's answer. Nothing was removed. If you stream steers, or use `onYield` with `maxTurns`, read the list below.
 
 **Behavior that changed**
 
 - `stream(prompt, { enqueue: "steer" })` now returns a stream of its own instead of the active run's stream. It carries the run's events from the moment the steer joins (`steer_injected` first) and ends with that run's response. If the run ends before the steer joins (a tool called `ctx.stop`, or the run failed), the stream carries the follow-up run that answers the steer. Before, the stream had already ended with the earlier answer and the steer's own answer was lost. Breaking out of the steer's stream no longer cancels the run: it drops the steer if it is still waiting. To stop the run, call `interrupt()`. The callbacks given with the steer (`onDelta`, `onEvent`, `onThinkingDelta`) now get only the steer's stream.
+- A steer that arrives during the last turn `maxTurns` allows now becomes a follow-up run, and its promise resolves with that run's answer. Before, it was added to the history but never answered: the promise resolved with the answer from before the steer, and the next run found an unanswered message in the history. For the same reason, `onYield` is no longer called after the last allowed turn. Before, its `{ continue }` message was added to the history and never answered.
 
 ## Upgrading to 0.9.5
 

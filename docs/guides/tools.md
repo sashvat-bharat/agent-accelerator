@@ -196,7 +196,7 @@ const agent = new Agent({
 - **`beforeTool` fails closed.** If the hook throws, the call is blocked and the error is the reason. It runs before a concurrency slot is taken, so a slow approval holds none. A blocked call emits `tool.call_blocked` with `reason: "hook_blocked"`. The model reads `Blocked: <reason>` as an error result. Rewritten arguments are checked against the tool's schema.
 - **`afterTool`** gets a copy of the result and may return `{ result, isError }`. If it throws, the original result is kept and a `hook.error` warning goes to the bus.
 - **`beforeRequest`** gets a copy of the message list and may return `{ messages, systemPrompt }`. Keep tool calls and their results together. Keep the start of the list stable if you want cache hits.
-- **`onYield`** continues in the same run, with the same `maxTurns`, budget and `AgentResponse`. A hook that always continues never ends, so set `maxTurns` or a budget. A `beforeRequest` or `onYield` that throws fails the run.
+- **`onYield`** continues in the same run, with the same `maxTurns`, budget and `AgentResponse`. A hook that always continues never ends, so set `maxTurns` or a budget. It is not called after the last turn `maxTurns` allows: the run ends with that answer. A `beforeRequest` or `onYield` that throws fails the run.
 - **Workers inherit hooks**, so delegating cannot get around an approval gate. `ctx.agentName` tells the agents apart.
 - An unknown hook name, or a value that is not a function, is a `ConfigError`.
 

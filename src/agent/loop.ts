@@ -1084,8 +1084,9 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Mid-session steer: if new queries arrived during this provider turn,
       // inject them now. Tool turns still execute first (see below) so the
       // current action finishes before redirection.
+      // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
       const noToolSteered =
-        !genResult.toolCalls || genResult.toolCalls.length === 0
+        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns
           ? drainSteerInbox(context, config.steerInbox, config.prompts)
           : [];
 
@@ -1102,12 +1103,16 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         }
         emitProgress(config);
         if (noToolSteered.length > 0) continue;
-        // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit).
-        const more = await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
-          text: genResult.text,
-          thinking: genResult.thinking,
-          turns,
-        });
+        // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
+        // asked on the last allowed turn: no turn is left to answer its message.
+        const more =
+          turns < maxTurns
+            ? await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
+                text: genResult.text,
+                thinking: genResult.thinking,
+                turns,
+              })
+            : undefined;
         if (more !== undefined) {
           context.addUserMessage(more);
           emitProgress(config);
@@ -1170,8 +1175,8 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       }
       // Steer drain AFTER tool results so call/result pairs stay adjacent.
       // The next loop iteration sends the injected user message to the model
-      // within the same run (same usage/turn budget).
-      const toolSteered = drainSteerInbox(context, config.steerInbox, config.prompts);
+      // within the same run (same usage/turn budget). On the last turn the steer waits and becomes a follow-up run.
+      const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
       if (toolSteered.length > 0) {
         try {
           config.onSteerInjected?.(toolSteered);
@@ -1490,8 +1495,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
 
         emitThinkingTrace(turnResponse, turns, provider.id, modelId, runOptions?.sessionId || options?.sessionId);
 
+        // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
         const noToolSteered =
-          !turnResponse.toolCalls || turnResponse.toolCalls.length === 0
+          (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) && turns < maxTurns
             ? drainSteerInbox(context, config.steerInbox, config.prompts)
             : [];
         if (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) {
@@ -1512,12 +1518,16 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           }
           emitProgress(config);
           if (noToolSteered.length > 0) continue;
-          // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit).
-          const more = await applyOnYield(config.hooks, hookContext(config, linked.signal, turns), {
-            text: turnResponse.text,
-            thinking: turnResponse.thinking,
-            turns,
-          });
+          // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
+          // asked on the last allowed turn: no turn is left to answer its message.
+          const more =
+            turns < maxTurns
+              ? await applyOnYield(config.hooks, hookContext(config, linked.signal, turns), {
+                  text: turnResponse.text,
+                  thinking: turnResponse.thinking,
+                  turns,
+                })
+              : undefined;
           if (more !== undefined) {
             context.addUserMessage(more);
             emitProgress(config);
@@ -1607,7 +1617,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           emitProgress(config);
           break;
         }
-        const toolSteered = drainSteerInbox(context, config.steerInbox, config.prompts);
+        // On the last turn the steer waits and becomes a follow-up run: no turn is left to answer it.
+        const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
         if (toolSteered.length > 0) {
           for (const preview of toolSteered) {
             try {
