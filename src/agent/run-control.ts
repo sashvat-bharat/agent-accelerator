@@ -57,6 +57,8 @@ export class RunControl {
   current: ActiveRun | null = null;
   /** Prompts waiting behind it (urgent ones first). */
   readonly queue: QueuedPrompt[] = [];
+  /** Prompts that were waiting when the process stopped, held back until `resume()` releases them (oldest first). */
+  readonly held: QueuedPrompt[] = [];
 
   constructor(private readonly host: RunHost) {}
 
@@ -91,6 +93,13 @@ export class RunControl {
     } catch {
       // why: cancelling or releasing something that is already closed is harmless.
     }
+  }
+
+  // Moves the held prompts to the front of the queue (behind urgent ones), oldest first: they were typed before anything queued since; in: Agent.resume, out: the queue.
+  releaseHeld(): void {
+    if (this.held.length === 0) return;
+    const firstOrdinary = this.queue.findIndex((e) => !e.urgent);
+    this.queue.splice(firstOrdinary < 0 ? this.queue.length : firstOrdinary, 0, ...this.held.splice(0));
   }
 
   // Puts a prompt ahead of everything waiting (behind earlier interrupts) and aborts the active run, so it starts as soon as that run has settled; ignores midSession mode and maxQueued; in: run()/stream() with enqueue "interrupt", out: pendingQueue + the abort.

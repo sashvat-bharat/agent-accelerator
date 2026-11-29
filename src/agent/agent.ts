@@ -636,7 +636,7 @@ export class Agent {
     }
   }
 
-  // Loads a persisted session that a crash cut off (a run without an ending) or that still had waiting prompts, so it can be resumed; true when there is something to resume; in: the session folder of `persist.dir`, out: context, runMarks, toolRecords, pendingQueue.
+  // Loads a persisted session that a crash cut off (a run without an ending) or that still had waiting prompts, so it can be resumed; true when there is something to resume; in: the session folder of `persist.dir`, out: context, runMarks, toolRecords and the held prompts (they wait for resume()).
   private recoverSession(): boolean {
     const root = this.persistConfig?.dir;
     if (!root || this.stateless) return false;
@@ -656,7 +656,7 @@ export class Agent {
     const open = new Set(unfinishedToolCalls(this.context.messages).map((c) => c.id));
     this.toolRecords.splice(0, this.toolRecords.length, ...(session.tools ?? []).filter((t) => open.has(t.id)));
     for (const w of waiting) {
-      this.rc.queue.push({
+      this.rc.held.push({
         prompt: w.prompt,
         options: w.additionalContext ? { additionalContext: w.additionalContext } : undefined,
         isStream: false,
@@ -843,10 +843,14 @@ export class Agent {
     );
   }
 
-  /** Runs that a crash cut off (they began, never ended and are not running now), oldest first. Needs `persist: { dir }` and the same `sessionId` as before the restart. */
+  /**
+   * What `resume()` would continue, in the order it runs them: the runs that a crash cut off (they began, never ended
+   * and are not running now), oldest first, then the prompts that were waiting when the process stopped
+   * (`waiting: true`). Needs `persist: { dir }` and the same `sessionId` as before the restart.
+   */
   interrupted(): InterruptedRun[] {
     const calls = unfinishedToolCalls(this.context.messages).map((c) => c.name);
-    return this.runMarks
+    const runs: InterruptedRun[] = this.runMarks
       .filter((m) => !m.end && m !== this.activeMark)
       .map((m) => ({
         runId: m.id,
@@ -854,18 +858,28 @@ export class Agent {
         prompt: previewPrompt((this.context.messages[m.i]?.content ?? "") as string | ContentPart[]),
         pendingToolCalls: calls,
       }));
+    const waiting = this.rc.held.map((q) => ({
+      runId: "",
+      startedAt: 0,
+      prompt: previewPrompt(q.prompt),
+      pendingToolCalls: [],
+      waiting: true,
+    }));
+    return [...runs, ...waiting];
   }
 
   /**
    * Continues the run a crash cut off, without a new prompt: tool calls that already have a saved result are NOT run
    * again (only calls with no result are), then the model carries on from the saved conversation, and prompts that
-   * were waiting run afterwards. Resolves to that run's response, or `undefined` when nothing was cut off. Returns the
-   * same promise while a resume is in flight. With `resume: "automatic"` (default) the constructor already did this.
+   * were waiting run afterwards (until then they wait, even behind a new `run()`). Resolves to that run's response, or
+   * `undefined` when nothing was cut off. Returns the same promise while a resume is in flight. With
+   * `resume: "automatic"` (default) the constructor already did this.
    */
   resume(): Promise<AgentResponse | undefined> {
     if (this.resuming) return this.resuming;
     if (this.rc.current)
       throw new ValidationError("[Agent Accelerator] resume() needs an idle agent: a run is already active.");
+    this.rc.releaseHeld();
     const mark = this.runMarks.filter((m) => !m.end && m !== this.activeMark).pop();
     const last = this.context.messages[this.context.messages.length - 1];
     const nothingOpen = unfinishedToolCalls(this.context.messages).length === 0;
@@ -995,12 +1009,12 @@ export class Agent {
     return this.named.contextFor(sessionId);
   }
 
-  /** Rejects + drops all queued follow-ups. Returns the cleared count. */
+  /** Rejects + drops all queued follow-ups, and the prompts that were waiting before a restart. Returns the cleared count. */
   clearQueue(): number {
-    const n = this.rc.queue.length;
+    const n = this.rc.held.length + this.rc.queue.length;
     if (n === 0) return 0;
     const err = abortError("Queue cleared");
-    const pending = this.rc.queue.splice(0);
+    const pending = [...this.rc.held.splice(0), ...this.rc.queue.splice(0)];
     for (const entry of pending) {
       try {
         entry.reject(err);
@@ -1025,9 +1039,9 @@ export class Agent {
     return this.rc.current !== null;
   }
 
-  /** Number of queued follow-up requests waiting for the active run to finish. */
+  /** Number of queued follow-up requests waiting for the active run to finish, or (from before a restart) for `resume()`. */
   get pendingCount(): number {
-    return this.rc.queue.length;
+    return this.rc.held.length + this.rc.queue.length;
   }
 
   /** Number of steer messages buffered for injection into the active turn. */
@@ -1757,7 +1771,10 @@ export class Agent {
       prompt: e.prompt,
       ...(e.options?.additionalContext ? { additionalContext: e.options.additionalContext } : {}),
     });
-    return { steer: (this.rc.current?.steerInbox ?? []).map(pack), queue: this.rc.queue.map(pack) };
+    return {
+      steer: (this.rc.current?.steerInbox ?? []).map(pack),
+      queue: [...this.rc.held, ...this.rc.queue].map(pack),
+    };
   }
 
   /**

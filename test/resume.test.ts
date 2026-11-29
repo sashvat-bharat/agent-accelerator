@@ -170,6 +170,61 @@ describe("resume after a cut-off run", () => {
     expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.runs!.map((r) => r.end)).toEqual(["abandoned", "done"]);
   });
 
+  // A first process that dies busy, with a steer and a queued prompt waiting (both saved in the journal).
+  const dieWithWaitingPrompts = async (root: string): Promise<void> => {
+    const first = mk(root, () => never(), { resume: "explicit" });
+    first.run("busy");
+    await settle();
+    void first.steer("steer text");
+    void first.queue("queued text");
+    await settle();
+  };
+  const waitingEntry = (prompt: string) => ({ runId: "", startedAt: 0, prompt, pendingToolCalls: [], waiting: true });
+
+  it("explicit mode lists the prompts that were waiting after the cut-off run, and resume() runs them in that order", async () => {
+    const root = tmp();
+    await dieWithWaitingPrompts(root);
+    const seen: string[] = [];
+    const agent = mk(root, async (body) => (seen.push(lastUser(body)), textReply(`re: ${lastUser(body)}`)), { resume: "explicit" });
+    await settle();
+    expect(seen).toEqual([]); // explicit: nothing ran by itself
+    const listed = agent.interrupted();
+    expect(listed.map((r) => [r.prompt, r.waiting ?? false])).toEqual([["busy", false], ["steer text", true], ["queued text", true]]);
+    expect(listed.slice(1)).toEqual([waitingEntry("steer text"), waitingEntry("queued text")]);
+    expect(agent.pendingCount).toBe(2);
+    expect((await agent.resume())!.text).toBe("re: busy");
+    await settle();
+    expect(seen).toEqual(["busy", "steer text", "queued text"]);
+    expect([agent.interrupted(), agent.pendingCount]).toEqual([[], 0]);
+  });
+
+  it("explicit mode: prompts that were waiting wait for resume(), also behind a new run(), and stay saved", async () => {
+    const root = tmp();
+    await dieWithWaitingPrompts(root);
+    const seen: string[] = [];
+    const agent = mk(root, async (body) => (seen.push(lastUser(body)), textReply(`re: ${lastUser(body)}`)), { resume: "explicit" });
+    await agent.run("something else"); // closes the cut-off run as abandoned
+    await settle();
+    expect(seen).toEqual(["something else"]); // the waiting prompts did not run behind it
+    expect(agent.interrupted()).toEqual([waitingEntry("steer text"), waitingEntry("queued text")]);
+    expect(agent.pendingCount).toBe(2);
+    expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.pending!.queue.map((p) => p.prompt)).toEqual(["steer text", "queued text"]);
+    expect(await agent.resume()).toBeUndefined(); // nothing was cut off: it runs the waiting prompts
+    await settle();
+    expect(seen).toEqual(["something else", "steer text", "queued text"]);
+    expect(agent.interrupted()).toEqual([]);
+  });
+
+  it("explicit mode: clearQueue() drops the prompts that were waiting", async () => {
+    const root = tmp();
+    await dieWithWaitingPrompts(root);
+    const agent = mk(root, async () => textReply("x"), { resume: "explicit" });
+    expect(agent.clearQueue()).toBe(2);
+    expect([agent.pendingCount, agent.interrupted().map((r) => r.prompt)]).toEqual([0, ["busy"]]);
+    await settle();
+    expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.pending).toBeUndefined();
+  });
+
   it("a new run() after a cut-off batch tells the model the real result of a tool that finished", async () => {
     const root = tmp();
     const runs = { a: 0, b: 0 };

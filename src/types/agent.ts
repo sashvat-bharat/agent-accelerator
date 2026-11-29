@@ -299,15 +299,18 @@ export interface EditableAgentConfig {
   tools?: string[];
 }
 
-/** A run that a crash cut off (see {@link Agent.interrupted}). */
+/** A run that a crash cut off, or a prompt that was still waiting to run (see {@link Agent.interrupted}). */
 export interface InterruptedRun {
+  /** The run's id; `""` for a waiting prompt, which never started. */
   runId: string;
-  /** Epoch ms when the run began. */
+  /** Epoch ms when the run began; `0` for a waiting prompt. */
   startedAt: number;
-  /** Preview of the prompt that started it. */
+  /** Preview of the prompt that started it, or of the waiting prompt. */
   prompt: string;
   /** Names of tool calls it had asked for that have no result yet. */
   pendingToolCalls: string[];
+  /** True for a prompt that was waiting (a steer or a queued follow-up) when the process stopped: `resume()` runs it after the cut-off runs. */
+  waiting?: boolean;
 }
 
 /** Per-request + run limits. */
