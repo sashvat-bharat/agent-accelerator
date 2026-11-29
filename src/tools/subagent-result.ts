@@ -13,15 +13,18 @@ const SUBAGENT_RESULT_BRAND: unique symbol = Symbol("agent-accelerator.subagent-
 interface SubagentResult {
   xml: string;
   _subagentMetadata: SubAgentExecutionMetadata[];
+  /** The call failed: the executor reports the result with `isError: true`. */
+  isError?: true;
   toString(): string;
   readonly [SUBAGENT_RESULT_BRAND]: true;
 }
 
-/** Wraps worker output + metadata in the branded envelope. */
-export function makeSubagentResult(xml: string, metas: SubAgentExecutionMetadata[]): SubagentResult {
+/** Wraps worker output + metadata in the branded envelope; `isError` marks a call that failed. */
+export function makeSubagentResult(xml: string, metas: SubAgentExecutionMetadata[], isError = false): SubagentResult {
   return {
     xml,
     _subagentMetadata: metas,
+    ...(isError ? { isError: true as const } : {}),
     toString() {
       return xml;
     },

@@ -78,10 +78,11 @@ export interface SubAgentTrace {
   error?: string;
 }
 
+/** Each trace once, under its tracking id, least recently used first (a display id `NAME-<tracking id>` names the same key). */
 const subagentTraces = new Map<string, SubAgentTrace>();
 const subagentListeners = new Map<string, Set<(trace: SubAgentTrace) => void>>();
 
-/** Max trace keys held (LRU, evicts oldest whole trace on insert). */
+/** Max traces held (LRU, evicts the oldest trace on insert). */
 const MAX_SUBAGENT_TRACES = 500;
 /** Trace TTL: 1h wall-clock, lazily expired on read. */
 const SUBAGENT_TRACE_TTL_MS = 60 * 60 * 1000;
@@ -93,11 +94,9 @@ const SUBAGENT_SUBSCRIBE_TTL_MS = 5 * 60 * 1000;
 /** Last-write wall-clock per canonical trackingId (drives TTL; reads do not extend it). */
 const traceTouchedAt = new Map<string, number>();
 
-// Removes a trace under all its keys plus its listeners and TTL stamp; in: pruneTraces/lookupTrace, out: the trace store.
+// Removes a trace, its listeners and its TTL stamp; in: pruneTraces/lookupTrace, out: the trace store.
 function deleteTraceByCanonical(canonical: string): void {
-  for (const [key, t] of [...subagentTraces]) {
-    if (t.trackingId === canonical) subagentTraces.delete(key);
-  }
+  subagentTraces.delete(canonical);
   traceTouchedAt.delete(canonical);
   subagentListeners.delete(canonical);
 }
@@ -115,23 +114,17 @@ function touchTrace(canonical: string, now = Date.now()): void {
 }
 
 /**
- * Evicts expired traces, then oldest whole traces while over budget.
- * Called on every insert. Whole-trace eviction removes both the canonical
- * key and its display-id alias.
+ * Evicts expired traces, then the least recently used ones while more than
+ * {@link MAX_SUBAGENT_TRACES} are held. Called on every insert.
  */
 function pruneTraces(now = Date.now()): void {
-  for (const canonical of [...new Set([...subagentTraces.values()].map((t) => t.trackingId))]) {
+  for (const canonical of [...subagentTraces.keys()]) {
     if (isTraceExpired(canonical, now)) deleteTraceByCanonical(canonical);
   }
   while (subagentTraces.size > MAX_SUBAGENT_TRACES) {
-    const oldestKey = subagentTraces.keys().next().value as string | undefined;
-    if (oldestKey === undefined) break;
-    const oldest = subagentTraces.get(oldestKey);
-    if (!oldest) {
-      subagentTraces.delete(oldestKey);
-      continue;
-    }
-    deleteTraceByCanonical(oldest.trackingId);
+    const oldest = subagentTraces.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    deleteTraceByCanonical(oldest);
   }
 }
 
@@ -142,54 +135,34 @@ function trimTraceSteps(trace: SubAgentTrace): void {
   }
 }
 
-// Stores a trace under its tracking id and display id in LRU order, pruning expired and excess traces; in: openWorkerTrace, out: the trace store.
-function insertTrace(trace: SubAgentTrace, displayId: string, now = Date.now()): void {
-  pruneTraces(now);
+// Stores a trace under its tracking id as the most recently used, pruning expired and excess traces; in: openWorkerTrace, out: the trace store.
+function insertTrace(trace: SubAgentTrace, now = Date.now()): void {
   trimTraceSteps(trace);
+  subagentTraces.delete(trace.trackingId);
   subagentTraces.set(trace.trackingId, trace);
-  subagentTraces.set(displayId, trace);
   touchTrace(trace.trackingId, now);
-  // Keep LRU order: newest at the end (re-set moves existing keys).
-  const canonical = subagentTraces.get(trace.trackingId);
-  if (canonical) {
-    subagentTraces.delete(trace.trackingId);
-    subagentTraces.set(trace.trackingId, canonical);
-  }
-  const alias = subagentTraces.get(displayId);
-  if (alias && displayId !== trace.trackingId) {
-    subagentTraces.delete(displayId);
-    subagentTraces.set(displayId, alias);
-  }
   pruneTraces(now);
 }
 
-// Finds a trace by tracking id, display id or case-insensitive id, dropping expired ones and refreshing LRU order; in: the scoped getters and subscribe, out: the live trace or undefined.
+// The tracking id an id names: a tracking id or a display id (`NAME-<tracking id>`), in any case; in: lookupTrace and subscribeToSubAgent, out: the trace store key.
+function canonicalTraceId(id: string): string {
+  return (/[0-9a-f]{32}$/i.exec(id)?.[0] ?? id).toLowerCase();
+}
+
+// Finds a trace by tracking id or display id (any case), dropping an expired one and making it the most recently used; in: the scoped getters and subscribe, out: the live trace or undefined.
 function lookupTrace(id: string): SubAgentTrace | undefined {
   if (!id) return undefined;
-  const direct = subagentTraces.get(id);
-  if (direct) {
-    if (isTraceExpired(direct.trackingId)) {
-      deleteTraceByCanonical(direct.trackingId);
-      return undefined;
-    }
-    // LRU touch (order only; TTL is write-based).
-    subagentTraces.delete(id);
-    subagentTraces.set(id, direct);
-    return direct;
+  const key = canonicalTraceId(id);
+  const t = subagentTraces.get(key);
+  if (!t) return undefined;
+  if (isTraceExpired(key)) {
+    deleteTraceByCanonical(key);
+    return undefined;
   }
-  const lower = id.toLowerCase();
-  for (const [key, t] of subagentTraces) {
-    if (t.trackingId.toLowerCase() === lower) {
-      if (isTraceExpired(t.trackingId)) {
-        deleteTraceByCanonical(t.trackingId);
-        return undefined;
-      }
-      subagentTraces.delete(key);
-      subagentTraces.set(key, t);
-      return t;
-    }
-  }
-  return undefined;
+  // LRU touch (order only; TTL is write-based).
+  subagentTraces.delete(key);
+  subagentTraces.set(key, t);
+  return t;
 }
 
 // Deep-enough copy of a trace (steps and usage) so callers never see live mutation; in: the getters and notifyTrace, out: a detached SubAgentTrace.
@@ -227,11 +200,7 @@ export function getSubAgentTraceForSessions(
 /** Raw tracking ids of traces spawned from any of `parentSessionIds` (deduped). */
 export function listSubAgentTraceIdsForSessions(parentSessionIds: ReadonlySet<string>): string[] {
   pruneTraces();
-  const out = new Set<string>();
-  for (const t of subagentTraces.values()) {
-    if (parentSessionIds.has(t.parentSessionId)) out.add(t.trackingId);
-  }
-  return [...out];
+  return [...subagentTraces.values()].filter((t) => parentSessionIds.has(t.parentSessionId)).map((t) => t.trackingId);
 }
 
 /**
@@ -256,7 +225,7 @@ export function subscribeToSubAgentForSessions(
  */
 export function subscribeToSubAgent(id: string, fn: (trace: SubAgentTrace) => void): () => void {
   const t = lookupTrace(id);
-  const key = t ? t.trackingId : id;
+  const key = t ? t.trackingId : canonicalTraceId(id); // a display id given before the trace exists still finds it
   let set = subagentListeners.get(key);
   if (!set) {
     set = new Set();
@@ -355,7 +324,7 @@ export function openWorkerTrace(a: {
     turns: 0,
     steps: [],
   };
-  insertTrace(trace, displayId);
+  insertTrace(trace);
   if (a.parent) {
     try {
       a.parent.subagentTraces[trackingId] = trace;
@@ -610,8 +579,8 @@ export function reserveSpawn(parentAgent: Agent, count = 1): BudgetState {
       }
     );
   }
+  checkBudget(budget, { ...state, spawned: next }); // a spawn refused for another budget is not counted
   state.spawned = next;
-  checkBudget(budget, state);
   return state;
 }
 

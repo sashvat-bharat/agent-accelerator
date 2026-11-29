@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "bun:test";
+import { describe, it, expect, afterEach, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,6 +6,8 @@ import { z } from "zod";
 import { Agent, tool, ValidationError, ConfigError, createGenericModelSpec } from "../src/index.ts";
 import { sessionDirFor } from "../src/session/store.ts";
 import { buildDynamicWorkerConfig, buildSubAgentConfig } from "../src/agent/worker.ts";
+import { reserveSpawn } from "../src/agent/delegation.ts";
+import { executeToolCalls } from "../src/tools/executor.ts";
 import { sseFrame } from "./helpers.ts";
 
 const roots: string[] = [];
@@ -230,6 +232,31 @@ describe("worker registry: spawn, message, close, list", () => {
   });
 });
 
+describe("worker registry: maxTotalSubagents", () => {
+  it("does not count a spawn whose worker could not be made", async () => {
+    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 1 } });
+    const build = spyOn(Object.getPrototypeOf(parent.workers), "build").mockImplementationOnce(async () => {
+      throw new Error("no worker today");
+    });
+    try {
+      const failed = await parent.workers.spawn(spec).then(() => "spawned", (e: Error) => e.message);
+      expect(failed).toBe("no worker today");
+      expect((await parent.workers.spawn(spec)).text).toBe("echo:find x");
+    } finally {
+      build.mockRestore();
+    }
+  });
+
+  it("does not count a spawn refused for another budget", async () => {
+    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 2, maxTotalTokens: 10 } });
+    const state = reserveSpawn(parent, 0); // the parent's budget counters
+    state.totalTokens = 20;
+    const refused = await parent.workers.spawn(spec).then(() => undefined, (e: Error) => e);
+    expect(refused?.name).toBe("BudgetExceededError");
+    expect(state.spawned).toBe(0);
+  });
+});
+
 describe("worker registry: exactly once across a crash", () => {
   it("a replayed spawn finds its worker and returns the saved answer without running it again", async () => {
     const root = tmp();
@@ -331,6 +358,15 @@ const toolMessages = (body: any): string[] => body.messages.filter((m: any) => m
 const ctx = { toolCallId: "call_x", log: () => {}, stop: () => { throw new Error("stop"); } } as any;
 
 describe("the subagents tool", () => {
+  it("reports a bad request as an error result, with the same text for the model", async () => {
+    const parent = mk(undefined, echo);
+    const [r] = await executeToolCalls({
+      tools: { subagents: parent.tools["subagents"]! },
+      toolCalls: [{ id: "c1", name: "subagents", arguments: { command: "spawn", task: "x" } }],
+    });
+    expect([r?.isError, String(r?.result)]).toEqual([true, `Error: spawn needs "name". Example: {"command":"spawn","name":"researcher","task":"Do the work."}`]);
+  });
+
   it("lets the model spawn a worker: plain header + text back, usage rolled into the run", async () => {
     const seen: any[] = [];
     const parent = mk(tmp(), (body) => {
@@ -354,8 +390,8 @@ describe("the subagents tool", () => {
     const run = (args: Record<string, unknown>) => parent.tools["subagents"]!.execute(args, ctx) as Promise<unknown>;
 
     expect(await run({ command: "list" })).toBe("Open workers:\nnone\n\nFinished turns of this conversation (history: N copies turns 1 to N):\nnone yet");
-    expect(await run({ command: "spawn", task: "x" })).toContain('Error: spawn needs "name"');
-    expect(await run({ command: "message", id: "ghost-1", task: "x" })).toContain('Error: No worker with id "ghost-1"');
+    expect(String(await run({ command: "spawn", task: "x" }))).toContain('Error: spawn needs "name"');
+    expect(String(await run({ command: "message", id: "ghost-1", task: "x" }))).toContain('Error: No worker with id "ghost-1"');
 
     await parent.run("first question");
     const spawned = String(await run({ command: "spawn", name: "r", task: "hello", tools: ["lookup"], history: 1 }));

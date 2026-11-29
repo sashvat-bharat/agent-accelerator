@@ -860,7 +860,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           id: call.id,
           name: resolved.name,
           result: rawResult,
-          isError: false,
+          isError: rawResult.isError === true,
           durationMs: elapsedMs(executionStartTime),
         };
       }

@@ -346,7 +346,7 @@ export class WorkerRegistry {
     return { id, name, ...(role ? { role } : {}), tools: [...tools], busy: entry.busy };
   }
 
-  // Checks a new worker's request, builds its Agent (seeded with the copied history) and saves `worker.json`; in: spawn, out: a new open entry.
+  // Checks a new worker's request and counts it against `maxTotalSubagents`, given back when making the worker fails; in: spawn, out: a new open entry.
   private async create(
     id: string,
     name: string,
@@ -380,16 +380,33 @@ export class WorkerRegistry {
     }
     const history = spec.history ?? "none";
     const messages = history === "none" ? [] : historyUpTo(parent.context.messages, parent.runMarks, history);
-    reserveSpawn(parent, 1);
+    const budget = reserveSpawn(parent, 1);
+    try {
+      return await this.make(id, name, task, key, spec, messages);
+    } catch (err) {
+      budget.spawned = Math.max(0, budget.spawned - 1); // a worker that was never made does not count
+      throw err;
+    }
+  }
 
-    const sessionId = createFixedChildSessionId(parent.sessionId, id);
+  // Makes the new worker: its meta, its Agent (seeded with the copied history) and `worker.json`; in: create, out: the open entry (none on failure).
+  private async make(
+    id: string,
+    name: string,
+    task: string,
+    key: string | undefined,
+    spec: WorkerSpec,
+    messages: Message[]
+  ): Promise<Entry> {
+    const pool = this.parent.dynamicSubagents?.tools ?? {};
+    const sessionId = createFixedChildSessionId(this.parent.sessionId, id);
     const root = this.root();
     const meta: WorkerMeta = {
       id,
       name,
       ...(spec.role?.trim() ? { role: spec.role.trim() } : {}),
       instructions: spec.instructions?.trim() ?? "",
-      tools: Object.keys(grantWorkerTools(pool, requested)),
+      tools: Object.keys(grantWorkerTools(pool, spec.tools ?? [])),
       sessionId,
       status: "open",
       createdAt: Date.now(),
