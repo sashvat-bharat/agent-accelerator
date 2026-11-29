@@ -320,6 +320,46 @@ describe("tool result hygiene", () => {
   });
 });
 
+describe("absolute paths in tool errors", () => {
+  const leaks = [
+    "open '/tmp/upload-123/data.csv'",
+    "cannot write /var/lib/app/db.sqlite",
+    "at run (/app/src/worker.js:10:3)",
+    "EACCES /root/.ssh/id_rsa",
+    "mount=/mnt/data/x",
+    "/opt/models/m.bin missing",
+    "loading file:///srv/www/index.html",
+    "share \\\\fileserver\\finance\\q3.xlsx locked",
+    "C:\\Users\\ann\\key.pem and D:/work/a.txt",
+  ];
+  const secrets = ["/tmp/upload", "/var/lib", "/app/src", "/root/", "/mnt/data", "/opt/models", "/srv/www", "fileserver", "Users", "D:/work"];
+  const thrown = (message: string) =>
+    executeToolCalls({
+      tools: { t: tool({ name: "t", description: "d", input: z.object({}), execute: () => { throw new Error(message); } }) },
+      toolCalls: [{ id: "c1", name: "t", arguments: {} }],
+    }).then((r) => String(r[0]!.result));
+
+  it("are removed from a thrown error, whatever the system", async () => {
+    const text = await thrown(leaks.join("; "));
+    for (const s of secrets) expect(text).not.toContain(s);
+    expect(text.match(/\[redacted-path\]/g)?.length).toBe(10);
+    expect(text).toContain("[redacted-path]:10:3"); // the position after a path stays
+  });
+
+  it("are removed from errors nested in a result too", async () => {
+    const [r] = await executeToolCalls({
+      tools: { t: tool({ name: "t", description: "d", input: z.object({}), execute: () => ({ errors: [new Error("cannot open /var/run/app.sock")] }) }) },
+      toolCalls: [{ id: "c1", name: "t", arguments: {} }],
+    });
+    expect(JSON.stringify(r!.result)).toContain('"message":"cannot open [redacted-path]"');
+  });
+
+  it("leave web URLs, fractions and slashes between words alone", async () => {
+    const kept = "GET https://api.example.com/v1/models/home/x failed; 1/2 of the rows and/or columns";
+    expect(await thrown(kept)).toContain(kept);
+  });
+});
+
 describe("tool-name collisions fail at construction", () => {
   it("throws ConfigError from `new Agent` instead of failing mid-run", async () => {
     const { Agent, ConfigError } = await import("../src/index.ts");

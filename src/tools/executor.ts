@@ -149,17 +149,21 @@ function redactUrlCredentials(message: string): string {
 }
 
 /**
+ * An absolute path in an error message: a `file:` URL, a UNC path (`\\\\server\\share`), a drive path (`C:\\` or `C:/`),
+ * or a POSIX path (`/tmp/...`) where a path can begin (after a space, quote, bracket, `=`, `,`, `;` or `:`; never `//`,
+ * so a web URL and its path are kept). A path ends at a space, quote, bracket or `:` (a `:12:5` position stays).
+ */
+const ABSOLUTE_PATH =
+  /\bfile:[^\s"'`<>)\]},;]+|\\\\[^\s"'`<>\\]+\\[^\s"'`<>:;,)\]}]*|\b[A-Za-z]:[\\/][^\s"'`<>:;,)\]}]*|(?<=^|[\s"'`([{=<>,;:])\/(?!\/)[^\s"'`<>:;,)\]}]+/gi;
+
+/**
  * Redacts secrets and machine-local details from an error message before it
  * is sent back to the model: credentials in URLs/connection strings
- * (`scheme://...@` → `scheme://[redacted]@`) and absolute file paths
- * (`/home/...`, `/Users/...`, `C:\...` → `[redacted-path]`).
+ * (`scheme://...@` → `scheme://[redacted]@`) and every absolute file path
+ * (POSIX, Windows, UNC and `file:` → `[redacted-path]`).
  */
 function sanitizeErrorMessage(message: string): string {
-  let out = redactUrlCredentials(message);
-  out = out.replace(/\/home\/[^\s"'`:;,)]*/g, "[redacted-path]");
-  out = out.replace(/\/Users\/[^\s"'`:;,)]*/g, "[redacted-path]");
-  out = out.replace(/[A-Za-z]:\\[^\s"'`:;,)]*/g, "[redacted-path]");
-  return out;
+  return redactUrlCredentials(message).replace(ABSOLUTE_PATH, "[redacted-path]");
 }
 
 // The tool's `maxResultChars` (`Infinity` = no cap) or the 20000 default; in: runSingle, out: the cap on a result kept for the model.
