@@ -2,6 +2,14 @@
 
 > What was removed or renamed, and what to use now. Everything that still works but has a better name is marked.
 
+## Upgrading to 0.9.7
+
+0.9.7 recovers worker answers after a crash. Nothing was removed. Read the list below.
+
+**Behavior that changed**
+
+- A worker call replayed after a crash (`workers.spawn` or `workers.message` with the same `callId`, which the `subagents` tool passes) now returns the answer the worker had already saved. Before, when the process stopped after the worker saved its answer but before the note that its run ended, or when a tool had ended the worker's run with `ctx.stop`, the call failed with "the worker had nothing to resume", and the parent's model was told that work which had finished had failed. A replayed call whose run failed or was aborted now returns an error again. Before, it returned the worker's answer to an earlier call as if it were the reply.
+
 ## Upgrading to 0.9.6
 
 0.9.6 keeps every steer, waiting prompt and saved conversation. A streamed steer gets its own stream and answer, and a steer or `onYield` message on the last turn is answered. Prompts that waited before a crash are listed and wait for `resume()`. A saved session continues when a new agent opens it, keeps its edits and media straight, loads with no size limit, and a hook can compact it. `agent.close()` releases an agent, and `stream()` checks and reports like `run()`. Nothing was removed. Some changes make code see other results. If you stream steers, use `onYield` with `maxTurns`, use `resume: "explicit"`, call `importSession`, rely on the session load limits, or open a new agent on a saved session, read the list below.

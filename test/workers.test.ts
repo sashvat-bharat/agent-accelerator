@@ -18,6 +18,14 @@ afterEach(() => {
   while (roots.length) fs.rmSync(roots.pop()!, { recursive: true, force: true });
 });
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+// Removes the notes that the workers' runs ended, as a crash right after a worker saved its answer leaves its folder.
+const loseRunEnds = (root: string): void => {
+  const workers = path.join(sessionDirFor(root, "p1"), "workers");
+  for (const d of fs.readdirSync(workers)) {
+    const f = path.join(workers, d, "journal.ndjson");
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("\n").filter((l) => !l.startsWith('{"t":"end"')).join("\n"));
+  }
+};
 
 const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
 // The same text as a streamed or a plain reply, whichever the request asks for.
@@ -253,6 +261,44 @@ describe("worker registry: exactly once across a crash", () => {
     expect(seen).toHaveLength(1);
     expect(users(seen[0])).toEqual(["find x"]); // one task message, not two
     expect(restarted.workers.list()).toHaveLength(1);
+  });
+
+  it("a replayed spawn whose worker answered just before the crash returns that answer, not an error", async () => {
+    const root = tmp();
+    let requests = 0;
+    const handler: Handler = (body) => (requests++, reply("answer", body));
+    const first = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
+    loseRunEnds(root); // the answer was saved, the note that the run ended was not
+    const replay = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
+    expect([replay.id, replay.text, replay.error]).toEqual([first.id, "answer", undefined]);
+    expect(requests).toBe(1);
+  });
+
+  it("a replayed spawn whose worker a tool stopped gives the same reply, with or without the run's end saved", async () => {
+    const root = tmp();
+    let requests = 0;
+    const halt = tool({ description: "d", input: z.object({}), execute: (_i, c) => c.stop("enough") });
+    const handler: Handler = () => (requests++, json({ id: "r", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: "halting", tool_calls: [{ id: "h1", type: "function", function: { name: "halt", arguments: "{}" } }] } }], usage }));
+    const extra = { dynamicSubagents: { model: "groq/w", maxSpawn: 4, tools: { halt } } };
+    const stopped = { ...spec, tools: ["halt"] };
+    const first = await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" });
+    expect([first.text, first.error]).toEqual(["halting", undefined]);
+    expect((await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" })).text).toBe("halting");
+    loseRunEnds(root);
+    const replay = await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" });
+    expect([replay.text, replay.error, replay.metadata.finishReason]).toEqual(["halting", undefined, "stopped"]);
+    expect(requests).toBe(1);
+  });
+
+  it("a replayed message whose run failed is an error again, never the worker's earlier answer", async () => {
+    const root = tmp();
+    const handler: Handler = (body) =>
+      lastUser(body) === "break" ? new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 }) : reply("earlier", body);
+    const { id } = await mk(root, handler).workers.spawn(spec);
+    expect((await mk(root, handler).workers.message(id, "break", { callId: "m1" })).error).toBeDefined();
+    const replay = await mk(root, handler).workers.message(id, "break", { callId: "m1" });
+    expect(replay.text).not.toContain("earlier");
+    expect(replay.error).toContain("did not finish before the restart (failed)");
   });
 
   it("a replayed message returns the answer already given, a new message with the same text runs", async () => {

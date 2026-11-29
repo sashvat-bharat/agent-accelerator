@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Agent } from "./agent.ts";
-import type { AgentResponse, SubAgentExecutionMetadata } from "../types/response.ts";
+import type { SubAgentExecutionMetadata } from "../types/response.ts";
 import type { Message } from "../types/message.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { writeFileDurable } from "../utils/durable.ts";
@@ -15,6 +15,7 @@ import { sessionDirFor, loadSessionDir } from "../session/store.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { hashSessionPart, newRunId, newTurnId, nowMs } from "../utils/session.ts";
 import { buildDynamicWorkerConfig, grantWorkerTools, sanitizeToolName } from "./worker.ts";
+import { endsWithStop } from "./loop.ts";
 import {
   createFixedChildSessionId,
   openWorkerTrace,
@@ -107,12 +108,18 @@ function requireText(field: string, value: unknown): string {
   return value.trim();
 }
 
-// Joins the text parts of the last assistant message (the reply a worker already gave); in: a worker's history, out: a replayed call's saved answer.
-function lastAssistantText(messages: Message[]): string | undefined {
-  const last = messages[messages.length - 1];
+// The answer a worker gave before a crash: the text of its last assistant message, "stopped" when a tool ended the run right after it; undefined when the history does not end with an answer; in: a worker's history, out: a replayed call's reply.
+function savedAnswer(messages: Message[]): WorkerRunResult | undefined {
+  const stopped = endsWithStop(messages);
+  let i = messages.length - 1;
+  while (stopped && messages[i]?.role === "tool") i--;
+  const last = messages[i];
   if (!last || last.role !== "assistant") return undefined;
-  if (typeof last.content === "string") return last.content;
-  return last.content.map((p) => (p.type === "text" ? p.text : "")).join("");
+  const text =
+    typeof last.content === "string"
+      ? last.content
+      : last.content.map((p) => (p.type === "text" ? p.text : "")).join("");
+  return stopped ? { text, finishReason: "stopped" } : { text };
 }
 
 // Reads a worker that is not in memory from its folder: its saved spending, model, and the workers saved inside it; in: a worker's session folder, out: usageNodes.
@@ -460,8 +467,9 @@ export class WorkerRegistry {
         runId: newRunId(),
         turnId: newTurnId(),
       };
+      // A replay after a crash: this call already started a run (the first one after the call was recorded).
       const replayed =
-        this.isReplay(entry, key, text) && meta.last !== undefined && agent.runMarks.length > meta.last.marks;
+        this.isReplay(entry, key, text) && meta.last !== undefined ? agent.runMarks[meta.last.marks] : undefined;
       if (!replayed) {
         if (key) meta.last = { key, text: hashSessionPart(text), marks: agent.runMarks.length };
         else delete meta.last;
@@ -473,26 +481,22 @@ export class WorkerRegistry {
         if (opts.signal?.aborted) throw new Error("aborted before the worker started");
         opts.signal?.addEventListener("abort", onAbort, { once: true });
         let result: WorkerRunResult | undefined;
-        if (replayed && agent.interrupted().length === 0) {
-          // The crash came after the worker answered: that answer is the reply, nothing runs again.
-          const saved = lastAssistantText(agent.context.messages);
-          if (saved !== undefined) result = { text: saved };
-        }
-        if (!result) {
-          let response: AgentResponse | undefined;
-          if (replayed) {
-            response = await agent.resume();
-          } else {
-            const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
-            const detach = live.attachToStream(stream);
-            try {
-              response = await stream.result();
-            } finally {
-              detach();
-            }
+        if (replayed) {
+          // Continues the run the crash cut off; when there is none (the worker had answered, and at most the note that
+          // its run ended was lost), the saved answer is the reply and nothing runs again.
+          if (replayed.end && replayed.end !== "done" && replayed.end !== "stopped")
+            throw new Error(`the worker's run did not finish before the restart (${replayed.end})`);
+          const saved = savedAnswer(agent.context.messages);
+          result = (await agent.resume()) ?? saved;
+          if (!result) throw new Error("the worker had nothing to resume");
+        } else {
+          const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
+          const detach = live.attachToStream(stream);
+          try {
+            result = await stream.result();
+          } finally {
+            detach();
           }
-          if (!response) throw new Error("the worker had nothing to resume");
-          result = response;
         }
         const reply = result.text.trim()
           ? result.text

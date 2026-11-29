@@ -188,7 +188,7 @@ With `persist: { dir }` on the parent, a worker is saved under `<parent session 
 - A **turn** is one finished run (done, or ended by `ctx.stop`). A running turn, and failed or aborted runs, are never copied, so a worker never gets a prompt without its answer. `lead.workers.turns()` shows them.
 - `spawn` and `message` wait for the reply. They do not throw when a worker fails. The `WorkerReply` carries `error` and a text that says so. They throw `ValidationError` for a bad request: an unknown tool or id, a closed or busy worker, or too many open workers.
 - A worker handles one call at a time. Pass `{ signal }` to abort its run. The worker stays open.
-- **Exactly once across a crash.** Pass `{ callId }`, the id of the calling tool call. A replayed `spawn` finds the worker it already started. A run that was cut off is continued with `resume()` instead of sending the text twice. A call that was already answered returns the saved answer.
+- **Exactly once across a crash.** Pass `{ callId }`, the id of the calling tool call. A replayed `spawn` finds the worker it already started. A run that was cut off is continued with `resume()` instead of sending the text twice. A call that was already answered returns the saved answer, also when the crash came before the note that its run ended was saved. A call whose run failed or was aborted returns an error again, never an earlier answer.
 - A damaged `worker.json` is skipped, with a `worker.invalid` event.
 - The reply's `metadata` (usage, steps, lineage) has the same shape as `AgentResponse.subagents`. `agent.track(metadata.trackingId)` shows the run live.
 
