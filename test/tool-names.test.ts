@@ -44,6 +44,34 @@ describe("tool names that cannot be registered", () => {
     );
   });
 
+  // The message of the error a constructor throws, or "built" when it does not throw.
+  const build = (config: Record<string, unknown>): string => {
+    try {
+      new Agent({ model: "groq/m", apiKey: "k", baseUrl: "https://x.test/v1", ...config });
+      return "built";
+    } catch (e) {
+      return e instanceof ConfigError ? e.message : `not a ConfigError: ${String(e)}`;
+    }
+  };
+
+  it("a record key used as the name is checked when the agent is created", () => {
+    for (const key of ["bad.name!", "my tool", "x".repeat(65), "__proto__"]) {
+      expect(build({ tools: { [key]: echo } })).toContain(`Invalid tool name "${key}"`);
+    }
+  });
+
+  it("the worker tool pool and a list of plain tool objects are checked the same way", () => {
+    const plain = { name: "bad name", description: "d", input: z.object({}), execute: async () => "" };
+    expect(build({ dynamicSubagents: { model: "groq/w", tools: { "bad.name!": echo } } })).toContain('Invalid tool name "bad.name!"');
+    expect(build({ tools: [plain] })).toContain('Invalid tool name "bad name"');
+    expect(build({ tools: { ok: plain } })).toContain('Invalid tool name "bad name"');
+  });
+
+  it("a key is free when the tool has its own valid name: the model sees that name", () => {
+    const named = tool({ name: "get_status", description: "d", input: z.object({}), execute: async () => "" });
+    expect(build({ tools: { "status tool": named, echo } })).toBe("built");
+  });
+
   it("ordinary names, including ones that look like built-ins, are still fine", () => {
     for (const ok of ["constructor", "toString", "get_status", "a-b", "__init__"]) {
       expect(() => assertValidToolName(ok)).not.toThrow();

@@ -7,8 +7,9 @@ import { ConfigError } from "../types/errors.ts";
 
 /**
  * Valid tool-name pattern: 1–64 chars of letters, digits, `_`, `-`.
- * Names are validated at registration in {@link tool} (record-key fallback
- * included); invalid names throw `ConfigError` with a fix.
+ * {@link tool} checks a `name` it is given, and an Agent checks every tool's
+ * final name (its own name, else its record key) when it is created; an
+ * invalid name throws `ConfigError` with a fix.
  */
 export const TOOL_NAME_PATTERN: RegExp = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -158,7 +159,7 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
 export function tool<TInput = any, TOutput = any>(
   options: CreateToolOptions<TInput, TOutput>
 ): ToolDefinition<TInput, TOutput> {
-  // Names are validated at registration (record-key fallback included).
+  // A record key used as the name is checked when the Agent is created (normalizeToolMap).
   if (options.name !== undefined) assertValidToolName(options.name);
   // ToolDefinition (src/types/tool.ts) carries the policies as typed optionals; the executor enforces them.
   return {
