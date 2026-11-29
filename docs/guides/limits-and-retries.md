@@ -41,7 +41,7 @@ console.log((await agent.run("Hello")).finishReason);
 | The three timeouts | A retryable `TimeoutError`. |
 | `budget` | `BudgetExceededError`, with partial usage. An unknown price counts as $0 toward `maxCostUsd`. |
 
-To cancel at any time, use `{ signal }`, `agent.interrupt()` or `agent.interrupt(message)`. See [Streaming and steering](streaming-and-steering.md#steer-queue-or-interrupt). The error carries `err.partial`: usage, turns, text, and tool calls and results.
+To cancel at any time, use `{ signal }`, `agent.interrupt()` or `agent.interrupt(message)`. See [Streaming and steering](streaming-and-steering.md#steer-queue-or-interrupt). The error is an `AbortError` with the abort's reason as its message. It carries `err.partial`, the same on `run()` and `stream()`: usage and cost, turns, text, tool calls and results, and workers.
 
 ## What is limited by default
 
@@ -52,7 +52,7 @@ Every cap below is off by default, so a run never stops because of a limit you d
 | `maxTurns` | Model and tool turns in one run. |
 | `limits.deadlineMs` | Wall-clock time of one run. |
 | `limits.maxToolCallsPerRun` | Tool calls in one run. |
-| `limits.maxTotalTokens` | Tokens in one run. |
+| `limits.maxTotalTokens` | Tokens in one run, its workers' included. Checked after every model call and every tool batch, so workers that pass it stop the run before another model call. |
 | `budget` | One run of this agent, workers included. |
 | `usageLimit` | The whole chat for its whole life, workers included. |
 | `dynamicSubagents.workerBudget` | The run of each chat worker (a spawn or a message). |

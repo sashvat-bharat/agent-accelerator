@@ -430,6 +430,13 @@ function attachPartial(error: unknown, partial: unknown): void {
   if (Reflect.get(error, "partial") == null) Reflect.set(error, "partial", partial);
 }
 
+// The error an aborted run fails with: the AbortError itself, or one made from what was thrown, carrying the run's whole progress (the check that threw knew only part of it, and a provider's abort error none); in: both loops' catch blocks, out: the error to throw or fail the stream with.
+function abortWithProgress(error: unknown, partial: ReturnType<typeof partialProgress>): Error {
+  const abort = error instanceof Error && error.name === "AbortError" ? error : makeAbortError(partial, error);
+  Reflect.set(abort, "partial", partial);
+  return abort;
+}
+
 // Throws the run's AbortError as soon as its signal is aborted; in: loop checkpoints, out: nothing or a thrown abort.
 function throwIfAborted(
   signal: AbortSignal | undefined,
@@ -1246,15 +1253,17 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         // why: rollback is best-effort — the original error takes precedence.
       }
     }
-    // Ensure aborts surface as AbortError with partial attached.
-    if (isAbort && (err as { name?: string } | null)?.name !== "AbortError") {
-      throw makeAbortError({ usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, turns: 0 }, err);
-    }
-    // Every failure carries its partial progress for observability.
-    attachPartial(
-      err,
-      partialProgress(accumulatedUsage, turns, allToolCalls, allToolResults, allSubagents, finalResult?.text)
+    // Every failure carries its partial progress for observability; an abort surfaces as AbortError with all of it.
+    const partial = partialProgress(
+      accumulatedUsage,
+      turns,
+      allToolCalls,
+      allToolResults,
+      allSubagents,
+      finalResult?.text
     );
+    if (isAbort) throw abortWithProgress(err, partial);
+    attachPartial(err, partial);
     throw err;
   }
 }
@@ -1603,6 +1612,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         // Store tool results BEFORE the cancellation check.
         allToolResults.push(...sanitizedResults);
         context.addToolResults(sanitizedResults);
+        checkTokenLimit(accumulatedUsage, streamLimits.maxTotalTokens); // workers' tokens count too, before another paid turn
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
         emitTurn(runOptions, {
           turns,
@@ -1634,6 +1644,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           }
         }
         emitProgress(config);
+        // An abort during this turn's callbacks fails the run, also on the last turn (the loop head would not see it).
+        throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
       }
 
       const lastToolCalls = lastResponse?.toolCalls ?? [];
@@ -1721,11 +1733,11 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         allSubagents,
         lastResponse?.text
       );
-      // Aborts always surface as AbortError with partial attached.
+      // Aborts always surface as AbortError, with all of the run's progress. The abort's own reason wins over the
+      // cancelled provider stream's generic "Stream aborted", as in run().
       if (isAbort) {
-        const abortErr = raw.name === "AbortError" ? raw : makeAbortError(partial, raw);
-        attachPartial(abortErr, partial);
-        outerStream.fail(abortErr);
+        const reason: unknown = linked.signal.aborted ? linked.signal.reason : undefined;
+        outerStream.fail(abortWithProgress(reason instanceof Error ? reason : raw, partial));
       } else {
         attachPartial(raw, partial);
         outerStream.fail(raw);
