@@ -3,6 +3,7 @@ import type { ToolDefinition } from "../src/index.ts";
 import { tool } from "../src/index.ts";
 import { toStandardToolDeclarations } from "../src/tools/tool.ts";
 import { executeToolCalls } from "../src/tools/executor.ts";
+import { toJsonSafe } from "../src/utils/serialization.ts";
 import { z } from "zod";
 
 describe("Tools & Parallel Execution", () => {
@@ -317,6 +318,28 @@ describe("tool result hygiene", () => {
     expect(text).not.toContain('"stack"');
     expect(text).toContain("[redacted-path]");
     expect((r.result as any).errors[0].error.name).toBe("Error");
+  });
+});
+
+describe("a `__proto__` key in model output", () => {
+  const parsed = () => JSON.parse('{"__proto__":{"polluted":true},"a":2}');
+
+  it("stays a plain key when copied for a log, and sets no prototype", () => {
+    const out = toJsonSafe(parsed()) as Record<string, unknown>;
+    expect(Object.keys(out)).toEqual(["__proto__", "a"]);
+    expect(JSON.stringify(out)).toBe('{"__proto__":{"polluted":true},"a":2}');
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect((out as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
+  it("stays a plain key in a tool result the model sees", async () => {
+    const [r] = await executeToolCalls({
+      tools: { t: tool({ name: "t", description: "d", input: z.object({}), execute: () => ({ data: parsed() }) }) },
+      toolCalls: [{ id: "c1", name: "t", arguments: {} }],
+    });
+    const data = (r!.result as { data: Record<string, unknown> }).data;
+    expect(JSON.stringify(r!.result)).toBe('{"data":{"__proto__":{"polluted":true},"a":2}}');
+    expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
   });
 });
 

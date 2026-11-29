@@ -15,8 +15,8 @@ export function clampCacheKey(key?: string): string | undefined {
 // Providers must call these instead of maintaining local deny-lists.
 // ---------------------------------------------------------------------------
 
-/** Header-name deny-list (case-insensitive substring match). */
-const REDACT_HEADER_SUBSTRINGS = ["key", "token", "secret", "cookie", "authorization"];
+/** Header and query-parameter name deny-list (case-insensitive substring match; `auth` covers `authorization` and `x-auth`). */
+const REDACT_HEADER_SUBSTRINGS = ["key", "token", "secret", "cookie", "auth", "password", "passwd"];
 
 /**
  * Credential-looking values. Anchored on a non-alphanumeric boundary so plain
@@ -28,7 +28,7 @@ const SENSITIVE_VALUE_PATTERNS: RegExp[] = [
   /(^|[^A-Za-z0-9])AIza[A-Za-z0-9_-]{10,}/,
 ];
 
-// True when a header name contains key, token, secret, cookie or authorization; in: redactHeadersCentral, out: a boolean.
+// True when a header or query-parameter name contains key, token, secret, cookie, auth, password or passwd; in: redactHeadersCentral and redactUrlSecrets, out: a boolean.
 function headerNameIsSensitive(name: string): boolean {
   const lower = String(name ?? "").toLowerCase();
   return REDACT_HEADER_SUBSTRINGS.some((s) => lower.includes(s));
@@ -46,7 +46,7 @@ function valueLooksSensitive(value: unknown): boolean {
 
 /**
  * Redacts sensitive header values. Returns a shallow copy; input untouched.
- * Deny-list (name contains): *key*, *token*, *secret*, cookie, authorization.
+ * Deny-list (name contains): *key*, *token*, *secret*, cookie, *auth*, password, passwd.
  * Value patterns (redacted regardless of name): sk-, AIza, gsk-, xox-.
  */
 export function redactHeadersCentral(headers: Record<string, unknown> | undefined | null): Record<string, unknown> {
@@ -57,4 +57,38 @@ export function redactHeadersCentral(headers: Record<string, unknown> | undefine
     else out[k] = v;
   }
   return out;
+}
+
+// Decodes a URL-encoded query part, or keeps it as written when it is malformed; in: redactUrlSecrets, out: the text its name and value are judged by.
+function decodeQueryPart(part: string): string {
+  try {
+    return decodeURIComponent(part.replace(/\+/g, " "));
+  } catch {
+    return part;
+  }
+}
+
+/**
+ * Redacts the secrets of a URL kept for the audit trail: `user:password@` credentials, and the value of each query
+ * parameter whose name is on the deny-list (`api-key`, `access_token`, `client_secret` ...) or whose value looks like
+ * a key. Everything else is kept as written.
+ */
+export function redactUrlSecrets(url: string): string {
+  const out = url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#@\s]+@/, "$1[REDACTED]@");
+  const q = out.indexOf("?");
+  if (q < 0) return out;
+  const hash = out.indexOf("#", q);
+  const end = hash < 0 ? out.length : hash;
+  const query = out
+    .slice(q + 1, end)
+    .split("&")
+    .map((pair) => {
+      const eq = pair.indexOf("=");
+      if (eq < 0) return pair;
+      const name = decodeQueryPart(pair.slice(0, eq));
+      const secret = headerNameIsSensitive(name) || valueLooksSensitive(decodeQueryPart(pair.slice(eq + 1)));
+      return secret ? `${pair.slice(0, eq)}=[REDACTED]` : pair;
+    })
+    .join("&");
+  return out.slice(0, q + 1) + query + out.slice(end);
 }

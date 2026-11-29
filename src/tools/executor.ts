@@ -1,7 +1,7 @@
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, ToolExecutionContext } from "../types/tool.ts";
 import { noop } from "../utils/noop.ts";
 import { makeMediaPart, mediaValueOf } from "../utils/media-part.ts";
-import { toJsonSafe } from "../utils/serialization.ts";
+import { setOwn, toJsonSafe } from "../utils/serialization.ts";
 import { ConfigError } from "../types/errors.ts";
 import { isTransientError } from "../utils/errors.ts";
 import { isSubagentResult, makeSubagentResult } from "./subagent-result.ts";
@@ -218,7 +218,7 @@ function scrubErrors(value: unknown, depth = 0): unknown {
       out[key] = sanitizeErrorMessage(v);
       continue;
     }
-    out[key] = scrubErrors(v, depth + 1);
+    setOwn(out, key, scrubErrors(v, depth + 1));
   }
   return out;
 }

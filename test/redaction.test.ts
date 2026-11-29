@@ -41,6 +41,33 @@ describe("header redaction (central deny-list)", () => {
   });
 });
 
+describe("more secret names, and secrets in a captured URL", () => {
+  it("redacts auth, password and passwd headers", () => {
+    const out = redactedHeaders({ "x-auth": "a", "Proxy-Authorization": "b", "x-password": "c", passwd: "d", "x-request-id": "r1" });
+    expect(out).toEqual({ "x-auth": "[REDACTED]", "Proxy-Authorization": "[REDACTED]", "x-password": "[REDACTED]", passwd: "[REDACTED]", "x-request-id": "r1" });
+  });
+
+  const withUrl = (url: string, badFrames?: number) => ({
+    request: { url, method: "POST", headers: {}, body: {} },
+    response: { status: 200, statusText: "OK", headers: {}, body: {}, ...(badFrames !== undefined ? { badFrames } : {}) },
+  });
+
+  it("redacts credentials and secret query values in the request URL, in every mode", () => {
+    const url = "https://user:pw@gw.test/v1/chat?api-version=2024-01&api-key=K1&access_token=T2&client_secret=S3&auth=A4&q=sk-abcdefghij1234&%61uth=A5&model=m#frag";
+    const expected = "https://[REDACTED]@gw.test/v1/chat?api-version=2024-01&api-key=[REDACTED]&access_token=[REDACTED]&client_secret=[REDACTED]&auth=[REDACTED]&q=[REDACTED]&%61uth=[REDACTED]&model=m#frag";
+    for (const mode of [undefined, "redacted", true, false] as const) {
+      expect(applyCaptureRaw(withUrl(url) as any, mode)!.request.url).toBe(expected);
+    }
+    const plain = withUrl("https://x.test/v1/chat?stream=true");
+    expect(applyCaptureRaw(plain as any, true)).toBe(plain as any); // nothing to redact: the record itself
+  });
+
+  it("keeps the count of unreadable stream frames in the redacted capture", () => {
+    expect(applyCaptureRaw(withUrl("https://x.test", 3) as any, "redacted")!.response?.badFrames).toBe(3);
+    expect(applyCaptureRaw(withUrl("https://x.test") as any, "redacted")!.response).not.toHaveProperty("badFrames");
+  });
+});
+
 describe("captureRaw policy", () => {
   const raw = {
     request: {
