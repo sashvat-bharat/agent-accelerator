@@ -15,6 +15,7 @@ import { telemetryBus } from "../telemetry.ts";
 import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
 import { TOOL_IDENTITY } from "./tool.ts";
+import { zodToJsonSchema } from "./schema.ts";
 
 export interface ExecuteToolsOptions {
   tools: Record<string, ToolDefinition>;
@@ -161,10 +162,32 @@ function sanitizeErrorMessage(message: string): string {
   return out;
 }
 
-// The tool's `maxResultChars` or the 20000 default; in: runSingle, out: the cap on a result kept for the model.
+// The tool's `maxResultChars` (`Infinity` = no cap) or the 20000 default; in: runSingle, out: the cap on a result kept for the model.
 function resultCharLimit(toolDef: ToolDefinition): number {
+  if (Number(toolDef.maxResultChars) === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
   const configured = integerOption(toolDef.maxResultChars);
   return configured && configured > 0 ? configured : DEFAULT_MAX_RESULT_CHARS;
+}
+
+/** The JSON schema text of each Zod `input`, made once: what a schema error shows the model as the expected parameters. */
+const expectedSchemas = new WeakMap<object, string>();
+
+// The tool's parameters as JSON for a schema error, at most 800 characters: its `parameters`, else its Zod `input` converted (cached); in: runSingle, out: the `{{expected}}` of toolSchemaError.
+function expectedParameters(toolDef: ToolDefinition): string | undefined {
+  if (toolDef.parameters && typeof toolDef.parameters === "object")
+    return JSON.stringify(toolDef.parameters).slice(0, 800);
+  const input = toolDef.input;
+  if (!input || typeof input !== "object") return undefined;
+  let text = expectedSchemas.get(input);
+  if (text === undefined) {
+    try {
+      text = JSON.stringify(zodToJsonSchema(input)).slice(0, 800);
+    } catch {
+      text = ""; // a schema that cannot be converted: the error text alone still tells the model what is wrong
+    }
+    expectedSchemas.set(input, text);
+  }
+  return text || undefined;
 }
 
 // Cuts a string to the limit and appends a `[Truncated: ...]` note; in: runSingle, out: the capped result.
@@ -218,7 +241,7 @@ function stableSerialize(value: unknown, seen = new Set<unknown>()): string {
 
 /** Fingerprint identifying an identical tool call (name + canonical args). */
 export function toolCallFingerprint(call: ToolCallRecord): string {
-  return `${call.name}\u0000${stableSerialize(call.arguments ?? {})}`;
+  return `${normalizeToolName(call.name)}\u0000${stableSerialize(call.arguments ?? {})}`;
 }
 
 /**
@@ -563,7 +586,7 @@ async function resolveToolContent(
   return { text: truncateResultString(text, charLimit), parts };
 }
 
-// Runs the `afterTool` hook on one finished call: it may replace the result and/or `isError` (a delegation envelope keeps its brand and worker metadata); a failing hook keeps the original result and warns on the bus; in: runAndReport, out: the result record that is journaled and shown to the model.
+// Runs the `afterTool` hook on one finished call: it may replace the result (which drops the old media), the media (`parts`) and/or `isError` (a delegation envelope keeps its brand and worker metadata); a failing hook keeps the original result and warns on the bus; in: runAndReport, out: the result record that is journaled and shown to the model.
 async function applyAfterTool(
   hook: NonNullable<AgentHooks["afterTool"]>,
   call: ToolCallRecord,
@@ -581,6 +604,11 @@ async function applyAfterTool(
             result.result._subagentMetadata
           )
         : decision.result;
+      delete next.parts; // a replaced result never sends the old pictures (a hook that redacts a result redacts them too)
+    }
+    if (Array.isArray(decision.parts)) {
+      if (decision.parts.length > 0) next.parts = decision.parts;
+      else delete next.parts;
     }
     if (typeof decision.isError === "boolean") next.isError = decision.isError;
     return next;
@@ -759,10 +787,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             callArguments && typeof callArguments === "object" && !Array.isArray(callArguments)
               ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
               : typeof callArguments;
-          const expectedParams =
-            toolDef.parameters && typeof toolDef.parameters === "object"
-              ? JSON.stringify(toolDef.parameters).slice(0, 800)
-              : undefined;
+          const expectedParams = expectedParameters(toolDef);
           const detail = parseRes.error.message;
           const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
           trace("call_blocked", "warn", { reason: "schema_validation", detail: parseRes.error.message });

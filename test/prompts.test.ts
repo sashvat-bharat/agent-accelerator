@@ -119,7 +119,7 @@ describe("overriding a prompt changes exactly what the model sees", () => {
     });
     expect(a!.result).toBe("CUT t");
     expect(b!.result).toBe("NOPE tt Did you mean 't'?");
-    expect(String(c!.result)).toMatch(/^BAD t \| [\s\S]+ \| \[a\]$/); // a tool built from `input` alone has no `parameters`, so {{expected}} is empty
+    expect(String(c!.result)).toMatch(/^BAD t \| [\s\S]+ \| \[a\] Expected parameters: \{"type":"object","properties":\{"a":\{"type":"number"\}\}/); // made from the tool's Zod `input`
     // Without overrides the old texts are unchanged.
     const [d] = await executeToolCalls({ tools: { t }, toolCalls: [{ id: "4", name: "zzz", arguments: {} }] });
     expect(d!.result).toBe("Error: Tool 'zzz' not found.");

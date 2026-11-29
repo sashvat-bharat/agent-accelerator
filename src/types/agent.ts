@@ -75,8 +75,11 @@ export interface HookContext {
 /** What `beforeTool` answers: nothing to let the call run, `{ block }` to refuse it (the reason is the call's error result), or `{ arguments }` to run it with other arguments (still validated against the tool's schema). */
 type BeforeToolDecision = void | undefined | { block: string } | { arguments: Record<string, unknown> };
 
-/** What `afterTool` answers: nothing to keep the result, or the new `result` and/or `isError`. */
-type AfterToolDecision = void | undefined | { result?: unknown; isError?: boolean };
+/**
+ * What `afterTool` answers: nothing to keep the result, or the new `result`, `parts` and/or `isError`. A new `result`
+ * drops the pictures and files the tool returned (`toolContent`); `parts` gives the media to send instead (`[]` = none).
+ */
+type AfterToolDecision = void | undefined | { result?: unknown; parts?: ContentPart[]; isError?: boolean };
 
 /**
  * What `beforeRequest` answers: nothing to send as is, the `messages` and/or `systemPrompt` to send instead (this turn
