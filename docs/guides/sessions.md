@@ -31,7 +31,7 @@ Use one `sessionId` per conversation. A session folder holds `session.json` (the
 
 | `persist` | What it writes |
 |---|---|
-| `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. |
+| `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. Each fold deletes the `media/` files that nothing saved names any more (after a `reset()`, a rollback, an import or an edit), once the new snapshot is in place. |
 | `{ file }` | One JSON file, rewritten at each step. Media is inlined as data URLs. No journal. |
 | `{}` | The same as `{ dir }`, with `dir` set to `<home>/sessions`. |
 

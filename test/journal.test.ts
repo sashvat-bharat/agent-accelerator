@@ -71,6 +71,58 @@ describe("session journal", () => {
     expect(load()).toEqual(["b edited", "a", "c", "d"]);
   });
 
+  // A user message with an embedded picture (one byte decides the file's hash).
+  const picture = (n: number) => ({
+    role: "user" as const,
+    content: [{ type: "image" as const, image: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, n]), mimeType: "image/png" }],
+  });
+  const mediaFiles = (dir: string): string[] => (fs.existsSync(path.join(dir, "media")) ? fs.readdirSync(path.join(dir, "media")).sort() : []);
+
+  it("deletes the pictures no message names any more when it writes the next snapshot", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(picture(1), picture(2));
+    await t.flush();
+    expect(mediaFiles(t.dir)).toHaveLength(2);
+    t.agent.context.messages.splice(0, 1); // the first picture leaves the conversation
+    await t.flush();
+    expect(mediaFiles(t.dir)).toHaveLength(1);
+    t.agent.reset();
+    await t.flush();
+    expect(mediaFiles(t.dir)).toEqual([]);
+  });
+
+  it("keeps pictures that are still named, also by an absolute path after a reload, and saveSessionDir's own files", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(picture(1), user("text"));
+    await t.flush();
+    fs.writeFileSync(path.join(t.dir, "media", "image-3.png"), "numbered"); // a file of saveSessionDir
+    t.agent.context.messages[1] = user("edited"); // forces a snapshot
+    await t.flush();
+    const [kept] = mediaFiles(t.dir).filter((f) => f.includes("-h"));
+    expect(mediaFiles(t.dir)).toEqual([kept!, "image-3.png"].sort());
+    const again = new Agent({ model, persist: { dir: t.root }, sessionId: t.agent.sessionId });
+    again.importSession(loadSessionDir(t.dir)!.session); // its messages name the file by an absolute path
+    expect(JSON.stringify(again.context.messages)).toContain(path.join(t.dir, "media", kept!));
+    again.context.messages[1] = user("edited again");
+    again.persistNow();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mediaFiles(t.dir)).toEqual([kept!, "image-3.png"].sort());
+  });
+
+  it("writes a picture again when its message comes back after the file was deleted", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(picture(1));
+    await t.flush();
+    const saved = t.agent.context.messages.slice();
+    t.agent.context.messages = [];
+    await t.flush();
+    expect(mediaFiles(t.dir)).toEqual([]);
+    t.agent.context.messages = saved; // the same message object, put back
+    await t.flush();
+    const image = (loadSessionDir(t.dir)!.session.messages[0]!.content as Array<{ image: string }>)[0]!.image;
+    expect(fs.existsSync(image)).toBe(true);
+  });
+
   it("appends a meta record when the system prompt or config changes, and replays it", async () => {
     const t = persisted();
     t.agent.context.messages.push(user("one"));
