@@ -298,7 +298,8 @@ export interface AgentConfig {
   /**
    * Replaces single prompts the SDK puts in front of the model (the reasoning directive, tool refusals, the worker
    * headers, the tool manuals ...). Every prompt you leave out keeps its default; see `DEFAULT_PROMPTS` for the names, the
-   * shipped text and the `{{placeholders}}` the SDK fills in. Keeping the original text is recommended: it is what the SDK
+   * shipped text and the `{{placeholders}}` the SDK fills in (an override without a required one, such as `{{text}}` of
+   * `workerReplied`, throws `ConfigError`). Keeping the original text is recommended: it is what the SDK
    * is tested with, and a good reference for writing your own. Workers inherit it. A prompt is part of the cached prompt
    * prefix when it is in the system prompt or a tool description, so change it once, not per run.
    */

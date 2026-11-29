@@ -26,26 +26,26 @@ const agent = new Agent({
 });
 ```
 
-Every prompt you leave out keeps its default. An unknown name or an empty text throws a `ConfigError` when the agent is built. Workers (the `subagents` tool, `agent.workers`, scheduled actions) inherit the overrides.
+Every prompt you leave out keeps its default. An unknown name, an empty text, or a text without a required placeholder throws a `ConfigError` when the agent is built. Workers (the `subagents` tool, `agent.workers`, scheduled actions) inherit the overrides.
 
 ## The prompts
 
-`{{name}}` marks a value the SDK fills in. A marker you leave out of your text is simply not filled; a marker the SDK does not know stays as written.
+`{{name}}` marks a value the SDK fills in. The placeholders in **bold** are required: they carry what the prompt is there for (the worker's reply, the schema, your context), so an override without one throws `ConfigError` instead of hiding it from the model. Leave out any other placeholder and it is simply not filled. A marker the SDK does not know stays as written.
 
 | Name | Where the model sees it | Placeholders |
 |---|---|---|
 | `reasoningDirective` | End of the system prompt, when thinking is on | none |
-| `structuredOutput` | System prompt, only for a model without native JSON output (after a `[Structured Output]` line) | `{{schema}}` |
-| `additionalContext` | Start of a user turn that has `additionalContext` (then a blank line) | `{{context}}` |
+| `structuredOutput` | System prompt, only for a model without native JSON output (after a `[Structured Output]` line) | **`{{schema}}`** |
+| `additionalContext` | Start of a user turn that has `additionalContext` (then a blank line) | **`{{context}}`** |
 | `toolBridge` | A short assistant turn between a tool result and the next user message, on OpenRouter and compatible endpoints | none |
 | `toolTruncatedArguments` | Result of a call whose streamed arguments never parsed | `{{tool}}` |
 | `toolNotFound` | Result of a call to an unknown tool | `{{tool}}`, `{{suggestion}}` (" Did you mean 'x'?" or empty) |
 | `toolSchemaError` | Result of a call whose arguments fail the tool's schema | `{{tool}}`, `{{detail}}`, `{{keys}}`, `{{expected}}` |
 | `toolRepeatBlocked` | Result of the 3rd identical call in a row (the result also carries `errorCode: "repeat_blocked"`) | `{{tool}}` |
 | `toolInterrupted` | Result placed behind a call a crash or interrupt left without one | `{{tool}}`, `{{id}}` |
-| `workerReplied`, `workerFailed` | The header of a `subagents` spawn/message answer | `{{id}}`, `{{text}}` / `{{reason}}` |
-| `subagentsTool` | The `subagents` tool description | `{{TOOLS}}`, `{{LIMIT}}` |
-| `scheduledActionsTool` | The `scheduled_actions` tool description | `{{TOOLS}}` |
+| `workerReplied`, `workerFailed` | The header of a `subagents` spawn/message answer | `{{id}}`, **`{{text}}`** / **`{{reason}}`** |
+| `subagentsTool` | The `subagents` tool description | **`{{TOOLS}}`**, `{{LIMIT}}` |
+| `scheduledActionsTool` | The `scheduled_actions` tool description | **`{{TOOLS}}`** |
 
 ## Caching
 

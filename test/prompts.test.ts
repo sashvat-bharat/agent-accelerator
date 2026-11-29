@@ -75,6 +75,39 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
     expect(() => new Agent({ model: GOOGLE, apiKey: "k", prompts: { nope: "x" } as any })).toThrow(ConfigError);
   });
 
+  it("refuses an override that drops a required marker, naming each one", () => {
+    const required: Array<[string, string]> = [
+      ["structuredOutput", "schema"],
+      ["additionalContext", "context"],
+      ["workerReplied", "text"],
+      ["workerFailed", "reason"],
+      ["subagentsTool", "TOOLS"],
+      ["scheduledActionsTool", "TOOLS"],
+    ];
+    for (const [name, marker] of required) {
+      const without = (DEFAULT_PROMPTS as Record<string, string>)[name]!.replaceAll(`{{${marker}}}`, "");
+      expect(() => resolvePrompts({ [name]: without })).toThrow(new RegExp(`Invalid prompt "${name}": it must keep \\{\\{${marker}\\}\\}`));
+      expect(resolvePrompts({ [name]: `${without} {{${marker}}}` })[name as "workerReplied"]).toContain(`{{${marker}}}`);
+    }
+    expect(() => new Agent({ model: GOOGLE, apiKey: "k", prompts: { workerReplied: "[worker {{id}}] answered." } })).toThrow(
+      'Invalid prompt "workerReplied": it must keep {{text}} (the worker\'s reply)'
+    );
+  });
+
+  it("leaves the other markers optional", () => {
+    const optional = {
+      toolNotFound: "No such tool.",
+      toolSchemaError: "Bad arguments for {{tool}}.",
+      toolInterrupted: "Interrupted.",
+      toolRepeatBlocked: "Same call again.",
+      toolTruncatedArguments: "Cut off.",
+      workerReplied: "{{text}}",
+      workerFailed: "Failed: {{reason}}",
+      subagentsTool: "Workers. Tools: {{TOOLS}}.",
+    };
+    expect(resolvePrompts(optional)).toMatchObject(optional);
+  });
+
   it("fillPrompt fills known markers (even with $ in the value) and leaves unknown ones as written", () => {
     expect(fillPrompt("a {{x}} b {{y}} c {{x}}", { x: "$&" })).toBe("a $& b {{y}} c $&");
   });

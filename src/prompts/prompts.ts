@@ -49,7 +49,23 @@ export const DEFAULT_PROMPTS: Readonly<Prompts> = Object.freeze(
   Object.fromEntries(Object.entries(FILES).map(([name, file]) => [name, readPrompt(file)])) as Prompts
 );
 
-/** Defaults with `overrides` applied. Throws a `ConfigError` for an unknown name or an empty or non-string text. */
+/**
+ * The markers an override must keep, with what the SDK puts there: each carries what its prompt exists to deliver,
+ * which would otherwise never reach the model. Every other marker is optional.
+ */
+const REQUIRED_MARKERS: Partial<Record<PromptName, Record<string, string>>> = {
+  structuredOutput: { schema: "the output schema" },
+  additionalContext: { context: "the run's additionalContext" },
+  workerReplied: { text: "the worker's reply" },
+  workerFailed: { reason: "why the worker failed" },
+  subagentsTool: { TOOLS: "the tools a worker may be granted" },
+  scheduledActionsTool: { TOOLS: "the tools a scheduled action may be granted" },
+};
+
+/**
+ * Defaults with `overrides` applied. Throws a `ConfigError` for an unknown name, an empty or non-string text, or an
+ * override that drops a required marker (`{{text}}` of `workerReplied`, for example).
+ */
 export function resolvePrompts(overrides?: PromptOverrides): Prompts {
   const out: Prompts = { ...DEFAULT_PROMPTS };
   if (overrides === undefined) return out;
@@ -67,6 +83,14 @@ export function resolvePrompts(overrides?: PromptOverrides): Prompts {
     }
     if (typeof text !== "string" || !text.trim()) {
       throw new ConfigError(`[Agent Accelerator] Invalid prompt "${name}": expected a non-empty string.`);
+    }
+    const missing = Object.entries(REQUIRED_MARKERS[name as PromptName] ?? {}).filter(
+      ([m]) => !text.includes(`{{${m}}}`)
+    );
+    if (missing.length > 0) {
+      throw new ConfigError(
+        `[Agent Accelerator] Invalid prompt "${name}": it must keep ${missing.map(([m, what]) => `{{${m}}} (${what})`).join(", ")}, or the model never sees it. Start from DEFAULT_PROMPTS.${name}.`
+      );
     }
     out[name as PromptName] = text;
   }
