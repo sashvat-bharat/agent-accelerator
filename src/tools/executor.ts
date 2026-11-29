@@ -34,9 +34,10 @@ export interface ExecuteToolsOptions {
   onResult?: (result: ToolResultRecord) => void;
   /** Opens the log file of one call (only when the Agent persists to a folder); the executor writes its steps into it and `ctx.log` writes through it. */
   openToolLog?: (call: ToolCallRecord, sessionId: string | undefined) => ToolLogWriter | undefined;
-  /** Forwards live sub-agent deltas (realtime worker thinking/text) to the caller. */
+  /** Forwards live sub-agent deltas (realtime worker thinking/text) to the caller, each with the id of the tool call that started the worker. */
   onSubagentEvent?: (event: {
     trackingId: string;
+    toolCallId?: string;
     delta?: string;
     thinkingDelta?: string;
     partialText?: string;
@@ -723,7 +724,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         agentName,
         signal,
         sessionId,
-        onSubagentEvent,
+        ...(onSubagentEvent ? { onSubagentEvent: (event) => onSubagentEvent({ ...event, toolCallId: call.id }) } : {}),
         stop: (reason: string): never => {
           stopReason ??= String(reason);
           throw new ToolStopSignal();

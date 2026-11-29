@@ -446,6 +446,8 @@ export function workerMetadata(a: {
   steps?: SubAgentStep[];
   runId: string;
   turnId: string;
+  parentRunId?: string;
+  rootRunId?: string;
 }): SubAgentExecutionMetadata {
   const r = a.result;
   const base = {
@@ -486,6 +488,8 @@ export function workerMetadata(a: {
   // Reflect.set gives false, and never throws, for a frozen metadata object: the run result is what counts.
   Reflect.set(metadata, "runId", a.runId);
   Reflect.set(metadata, "turnId", a.turnId);
+  if (a.parentRunId) Reflect.set(metadata, "parentRunId", a.parentRunId);
+  if (a.rootRunId) Reflect.set(metadata, "rootRunId", a.rootRunId);
   const extra = (r as { meta?: unknown } | undefined)?.meta;
   if (extra !== undefined) Reflect.set(metadata, "meta", extra);
   return metadata;
@@ -623,7 +627,10 @@ export interface AgentAsToolTarget {
  *
  * @example `const researchTool = agentToTool({ name: "research", agent: researcher });`
  */
-export function agentToTool(input: Agent | AgentAsToolTarget, opts?: { chat?: UsageLimit }): ToolDefinition {
+export function agentToTool(
+  input: Agent | AgentAsToolTarget,
+  opts?: { chat?: UsageLimit; lineage?: () => { parentRunId?: string; rootRunId?: string } }
+): ToolDefinition {
   const agentInstance = "agent" in input ? input.agent : input;
   const rawName =
     ("name" in input && input.name) || agentInstance.name || `sub-agent-${Math.random().toString(36).slice(2, 7)}`;
@@ -654,6 +661,7 @@ export function agentToTool(input: Agent | AgentAsToolTarget, opts?: { chat?: Us
         task,
         emit: (ev) => ctx?.onSubagentEvent?.(ev),
       });
+      const runIds = opts?.lineage?.() ?? {};
       const lineage = {
         name,
         displayId: live.displayId,
@@ -662,6 +670,7 @@ export function agentToTool(input: Agent | AgentAsToolTarget, opts?: { chat?: Us
         task,
         runId: callRunId,
         turnId: callTurnId,
+        ...runIds,
       };
       try {
         // One isolated copy per call: the shared instance is single-flight, so
@@ -671,6 +680,7 @@ export function agentToTool(input: Agent | AgentAsToolTarget, opts?: { chat?: Us
             ? agentInstance.fork(subSessionId, parentSessionId)
             : agentInstance;
         if (worker !== agentInstance && opts?.chat) worker.chat = opts.chat; // this call counts into the parent chat's cap
+        if (worker !== agentInstance) worker.workerLineage = { runId: callRunId, rootRunId: runIds.rootRunId }; // for the workers it starts
         const workerStream = worker.stream(task, {
           signal: ctx?.signal,
           sessionId: subSessionId,
@@ -729,7 +739,7 @@ export function agentToTool(input: Agent | AgentAsToolTarget, opts?: { chat?: Us
  */
 export function buildAgentTools(
   agents?: (Agent | AgentAsToolTarget)[],
-  opts?: { chat?: UsageLimit }
+  opts?: { chat?: UsageLimit; lineage?: () => { parentRunId?: string; rootRunId?: string } }
 ): Record<string, ToolDefinition> {
   if (!agents || agents.length === 0) return {};
 

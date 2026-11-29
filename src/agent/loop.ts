@@ -749,7 +749,7 @@ function rollUpToolResults(
   config: AgentLoopConfig,
   accumulated: TokenUsage,
   allSubagents: SubAgentExecutionMetadata[],
-  onWorker?: (worker: SubAgentExecutionMetadata) => void
+  onWorker?: (worker: SubAgentExecutionMetadata, toolCallId: string) => void
 ): ToolResultRecord[] {
   const sanitizedResults: ToolResultRecord[] = [];
   for (const r of results) {
@@ -764,7 +764,7 @@ function rollUpToolResults(
         }
         accumulateUsage(accumulated, s.usage, subagentSpec);
         config.enforceBudget?.(s.usage);
-        onWorker?.(s);
+        onWorker?.(s, r.id);
       }
     }
     sanitizedResults.push(sanitized);
@@ -794,13 +794,7 @@ async function executeToolCallsWithRepeatGuard(options: {
   agentName?: string;
   signal?: AbortSignal;
   sessionId?: string;
-  onSubagentEvent?: (event: {
-    trackingId: string;
-    delta?: string;
-    thinkingDelta?: string;
-    partialText?: string;
-    partialThinking?: string;
-  }) => void;
+  onSubagentEvent?: ExecuteToolsOptions["onSubagentEvent"];
 }): Promise<{ results: ToolResultRecord[]; fingerprints: Set<string> }> {
   const { toolCalls, previousFingerprints, repeatCounts } = options;
   const currentFingerprints = new Set<string>();
@@ -1604,6 +1598,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
               outerStream.push({
                 type: "subagent_delta",
                 subagentTrackingId: ev.trackingId,
+                toolCallId: ev.toolCallId,
                 delta: ev.delta,
                 thinkingDelta: ev.thinkingDelta,
                 partialText: ev.partialText,
@@ -1617,8 +1612,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         const results = guarded.results;
         previousToolCallFingerprints = guarded.fingerprints;
 
-        const sanitizedResults = rollUpToolResults(results, config, accumulatedUsage, allSubagents, (s) =>
-          outerStream.push({ type: "subagent_complete", subagent: s })
+        const sanitizedResults = rollUpToolResults(results, config, accumulatedUsage, allSubagents, (s, toolCallId) =>
+          outerStream.push({ type: "subagent_complete", subagent: s, toolCallId })
         );
 
         for (const res of sanitizedResults) {

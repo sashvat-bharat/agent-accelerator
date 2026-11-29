@@ -457,6 +457,7 @@ export class WorkerRegistry {
         parent: this.parent,
         emit: opts.onSubagentEvent,
       });
+      const runIds = this.parent.runLineage();
       const lineage = {
         name: meta.name,
         displayId: live.displayId,
@@ -466,7 +467,9 @@ export class WorkerRegistry {
         task: text,
         runId: newRunId(),
         turnId: newTurnId(),
+        ...runIds,
       };
+      agent.workerLineage = { runId: lineage.runId, rootRunId: runIds.rootRunId }; // for the workers it starts
       // A replay after a crash: this call already started a run (the first one after the call was recorded).
       const replayed =
         this.isReplay(entry, key, text) && meta.last !== undefined ? agent.runMarks[meta.last.marks] : undefined;

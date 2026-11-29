@@ -200,7 +200,7 @@ With `persist: { dir }` on the parent, a worker is saved under `<parent session 
 | `agent.listTrackedSubAgents()` | The ids you can track. |
 | `agent.subscribeToSubAgent(id, fn)` | Live updates. Returns a function that stops them. |
 
-The stream events `subagent_delta` and `subagent_complete` carry the same information. Display ids look like `NAME-{32hex}`, one per run. Traces are kept up to 500 traces, 1 hour and 100 steps, and only the agent that started a worker can see its trace.
+The stream events `subagent_delta` and `subagent_complete` carry the same information, with the `toolCallId` of the call that started the worker, so a UI can put each worker under its own call, also when the model calls one worker several times at once. Display ids look like `NAME-{32hex}`, one per run. Traces are kept up to 500 traces, 1 hour and 100 steps, and only the agent that started a worker can see its trace.
 
 ## Tips
 

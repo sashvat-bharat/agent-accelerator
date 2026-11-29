@@ -117,6 +117,7 @@ The fields of `usage` and the report from `agent.usageReport()` are in [Usage an
 | `text`, `thinking`, `toolCalls`, `finishReason`, `responseId` | What it answered. |
 | `isError`, `error` | Set when the worker failed. |
 | `trackingId`, `sessionId`, `parentSessionId` | Identity and lineage. The tracking id is `NAME-<32 hex>`. |
+| `runId`, `parentRunId`, `rootRunId`, `turnId` | Run lineage. `runId` is this call's run. `parentRunId` is the run that started the worker: the calling agent's run, or for a worker's own worker, the calling worker's `runId`. `rootRunId` is the run at the top of the tree, the run of the agent you called. Both are unset for a worker started outside a run (`agent.workers.spawn` called by your code while the agent is idle), in a run of a named session (the `sessionId` run option), or by an `agentToTool` you put in `tools` yourself. `turnId` is one more id of the call. |
 | `raw` | The wire exchange, according to `captureRaw`. |
 | `steps` | The step log, one `SubAgentStep` per entry. |
 
@@ -135,8 +136,8 @@ Every event (a `StreamEvent`) has a `type`. The other fields depend on it.
 | `thinking_delta` | Reasoning. | `thinkingDelta`, `partialThinking` |
 | `tool_call_complete` | The model finished a tool call. | `toolCall` |
 | `tool_start`, `tool_result`, `tool_end` | Your tools run: the batch starts, one result, the batch ends. | `toolCalls`, `toolResult`, `toolResults` |
-| `subagent_delta` | A worker streams. `partialText` and `partialThinking` hold the worker's current turn so far. | `subagentTrackingId`, `delta`, `thinkingDelta`, `partialText`, `partialThinking` |
-| `subagent_complete` | A worker finished. | `subagent` |
+| `subagent_delta` | A worker streams. `partialText` and `partialThinking` hold the worker's current turn so far. `toolCallId` is the tool call that started the worker. | `subagentTrackingId`, `toolCallId`, `delta`, `thinkingDelta`, `partialText`, `partialThinking` |
+| `subagent_complete` | A worker finished. | `subagent`, `toolCallId` |
 | `steer_injected` | A `steer()` was applied. | `injectedPrompt` |
 | `queued` | A follow-up was queued. | `queuedPrompt`, `queueLength` |
 | `usage` | Token counts. | `usage` |

@@ -527,14 +527,14 @@ export interface BudgetState {
   startedAtMs: number;
 }
 
-/** Run and turn lineage attached to sub-agent metadata. */
+/** Run lineage attached to sub-agent metadata: a worker's own workers have its `runId` as their `parentRunId`. */
 export interface SubAgentRunIds {
-  /** Stable id for this worker batch/run (`newRunId`). */
+  /** The id of this worker call's run. */
   runId?: string;
-  /** Stable id for this worker turn (`newTurnId`). */
+  /** One more id of this worker call (`newTurnId`). */
   turnId?: string;
-  /** Parent run id when known (opaque, forwarded when the host exposes one). */
+  /** The run that started the worker: the calling agent's run in progress, or the calling worker's `runId`. Unset when the call came from outside a run. */
   parentRunId?: string;
-  /** Root run id when known (opaque, forwarded when the host exposes one). */
+  /** The run at the top of the worker tree: the run of the agent you called. Unset when the call came from outside a run. */
   rootRunId?: string;
 }
