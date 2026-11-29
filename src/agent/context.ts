@@ -29,6 +29,8 @@ export class AgentContext {
   systemPrompt?: string;
   messages: Message[] = [];
   thoughtSignatures: string[] = [];
+  /** Input tokens of the last model request in this conversation (this process only; unset before the first one): how full the context is. */
+  lastInputTokens?: number;
 
   constructor(systemPrompt?: string) {
     this.systemPrompt = systemPrompt;

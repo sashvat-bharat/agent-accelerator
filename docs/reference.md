@@ -41,7 +41,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `budget`, `limits`, `usageLimit` | Caps. Keys below. | [Limits and retries](guides/limits-and-retries.md) |
 | `prompts` | Replace single SDK prompts. An unknown name or empty text throws `ConfigError`. Workers inherit it. | [Prompts](guides/prompts.md) |
 | `telemetry` | `{ persist: true }` appends telemetry events to files. Off by default. | [Errors and telemetry](guides/errors-and-telemetry.md) |
-| `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. | [Tools](guides/tools.md#hooks) |
+| `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. `beforeRequest` may return `{ history }` to replace the saved conversation; `beforeRequest` and `onYield` get `ctx.inputTokens` and `ctx.contextWindow`. | [Tools](guides/tools.md#hooks) |
 
 Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects are merged key by key.
 

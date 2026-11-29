@@ -8,7 +8,7 @@ import type {
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, StandardToolDeclaration } from "../types/tool.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { AgentHooks, AgentRunLimits, AgentRunOptions } from "../types/agent.ts";
-import type { ContentPart } from "../types/message.ts";
+import type { ContentPart, Message } from "../types/message.ts";
 import {
   AgentResponse,
   normalizeFinishReason,
@@ -115,6 +115,8 @@ interface AgentLoopConfig {
   steerInbox?: SteerEntry[];
   /** Called after steer entries are injected (streaming loops also push `steer_injected` events). */
   onSteerInjected?: (injectedPrompts: string[]) => void;
+  /** Called when `beforeRequest` replaced the saved history (`{ history }`), with the old list and the new one: the Agent moves its run marks. */
+  onHistoryReplaced?: (old: Message[], next: Message[]) => void;
   /** The SDK prompts for this run (`AgentConfig.prompts` resolved); the shipped ones when unset. */
   prompts?: Prompts;
   /** The agent's hooks (`AgentConfig.hooks`): `beforeTool`/`afterTool` reach the executor, `beforeRequest` and `onYield` are called here. */
@@ -682,6 +684,7 @@ function recordModelTurn(
 ): void {
   const serviceTier = config.options?.serviceTier;
   accumulateUsage(accumulated, usage, spec, serviceTier);
+  config.context.lastInputTokens = usage.inputTokens; // how full the context is, for the next turn's hooks
   try {
     config.onTurnUsage?.(usage, spec);
   } catch {
@@ -689,6 +692,28 @@ function recordModelTurn(
   }
   config.enforceBudget?.({ ...usage, cost: computeCostFromPricing(usage, spec, serviceTier) });
   checkTokenLimit(accumulated, maxTotalTokens);
+}
+
+// Asks `beforeRequest` what to send this turn. A returned `history` first replaces the saved conversation: its tool calls and results are paired again, the Agent moves its run marks, and it is saved; in: both loops before each model call, out: the system prompt and messages to send.
+async function requestWire(
+  config: AgentLoopConfig,
+  signal: AbortSignal | undefined,
+  turn: number
+): Promise<{ systemPrompt?: string; messages: Message[] }> {
+  const { context } = config;
+  const decision = await applyBeforeRequest(config.hooks, hookContext(config, signal, turn), context);
+  if (decision.history) {
+    const old = context.messages;
+    context.messages = [...decision.history];
+    ensureToolPairing(context, config.prompts);
+    try {
+      config.onHistoryReplaced?.(old, context.messages);
+    } catch {
+      // why: moving the run marks is bookkeeping; it must never fail the turn.
+    }
+    emitProgress(config);
+  }
+  return { systemPrompt: decision.systemPrompt, messages: decision.messages ?? context.messages };
 }
 
 // Emits the full reasoning text of a turn on the telemetry bus (observability only: never in wire bodies, history or files); in: both loops after each model turn, out: a `turn.thinking` event.
@@ -1052,7 +1077,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // A long-running call (e.g. Google long decode) times each HTTP request itself: no whole-call race.
       const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
-      const wire = await applyBeforeRequest(config.hooks, hookContext(config, runOptions?.signal, turns), context);
+      const wire = await requestWire(config, runOptions?.signal, turns);
       const genResult = await withProviderSlot(provider.id, runOptions?.signal, () =>
         generateWithTimeout(
           () =>
@@ -1403,7 +1428,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
 
         const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
         // The provider slot is held from the request until the stream ends, fails or is cancelled; first-byte and idle timers start after it is held.
-        const wire = await applyBeforeRequest(config.hooks, hookContext(config, linked.signal, turns), context);
+        const wire = await requestWire(config, linked.signal, turns);
         const turnResponse = await withProviderSlot(provider.id, linked.signal, async () => {
           const innerStream = provider.stream(
             modelId,

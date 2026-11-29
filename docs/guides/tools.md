@@ -184,7 +184,7 @@ const agent = new Agent({
     afterTool: (call, result) => ({
       result: String(result.result).replace(/sk-\w+/g, "[redacted]"),
     }),
-    // Change what is SENT to the model this turn. Saved history is untouched.
+    // Change what is SENT to the model this turn. Saved history is untouched ({ history } replaces it).
     beforeRequest: (messages) => ({ messages: messages.slice(-20) }),
     // The model gave a final answer. Return { continue } to keep going.
     onYield: ({ text }) =>
@@ -196,6 +196,28 @@ const agent = new Agent({
 - **`beforeTool` fails closed.** If the hook throws, the call is blocked and the error is the reason. It runs before a concurrency slot is taken, so a slow approval holds none. A blocked call emits `tool.call_blocked` with `reason: "hook_blocked"`. The model reads `Blocked: <reason>` as an error result. Rewritten arguments are checked against the tool's schema.
 - **`afterTool`** gets a copy of the result and may return `{ result, isError }`. If it throws, the original result is kept and a `hook.error` warning goes to the bus.
 - **`beforeRequest`** gets a copy of the message list and may return `{ messages, systemPrompt }`. Keep tool calls and their results together. Keep the start of the list stable if you want cache hits.
+- **`beforeRequest` can also replace the saved history** with `{ history }`. The new history is saved at once, sent this turn (unless you also return `messages`), and kept for every later turn and run. Tool calls and results are paired again (a result whose call you cut away is dropped). Messages you keep should be the same objects you were given, so the agent can keep track of where each run starts. A run with nothing left drops out of the turn list.
+- **`beforeRequest` and `onYield` see how full the context is.** `ctx.inputTokens` is the input of the last model request in this conversation (unset before this process made one), and `ctx.contextWindow` is the model's window from the catalog. Write your own policy with them:
+```ts
+import { Agent, type Message } from "agent-accelerator";
+
+// Your own summary, for example from a cheap model.
+const summarize = async (messages: Message[]): Promise<Message> => ({ role: "user", content: `Summary of ${messages.length} earlier messages.` });
+
+const agent = new Agent({
+  model: "google/gemini-3.5-flash-lite",
+  persist: { dir: "sessions" },
+  hooks: {
+    // Compact at 80%: a summary of the older messages, then the 10 newest (the same objects).
+    beforeRequest: async (messages, ctx) => {
+      if (!ctx.inputTokens || !ctx.contextWindow || ctx.inputTokens < 0.8 * ctx.contextWindow) return;
+      const keep = messages.slice(-10);
+      return { history: [await summarize(messages.slice(0, -10)), ...keep] };
+    },
+  },
+});
+```
+
 - **`onYield`** continues in the same run, with the same `maxTurns`, budget and `AgentResponse`. A hook that always continues never ends, so set `maxTurns` or a budget. It is not called after the last turn `maxTurns` allows: the run ends with that answer. A `beforeRequest` or `onYield` that throws fails the run.
 - **Workers inherit hooks**, so delegating cannot get around an approval gate. `ctx.agentName` tells the agents apart.
 - An unknown hook name, or a value that is not a function, is a `ConfigError`.

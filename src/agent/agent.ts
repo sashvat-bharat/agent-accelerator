@@ -22,7 +22,7 @@ import {
   type CacheOption,
   type ServiceTier,
 } from "../types/core.ts";
-import type { ContentPart } from "../types/message.ts";
+import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext } from "./context.ts";
@@ -1542,6 +1542,9 @@ export class Agent {
         ...(resumeMark ? { resume: { stored: this.storedToolResults() } } : {}),
         steerInbox,
         onSteerInjected: () => this.persistNow(),
+        onHistoryReplaced: (old: Message[], next: Message[]) => {
+          if (targetContext === this.context) this.moveRunMarks(old, next);
+        },
         // Loop enforces these (plus local timeout races).
         limits: { ...this.runLimits },
         prompts: this.prompts,
@@ -1646,6 +1649,9 @@ export class Agent {
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
       steerInbox,
       onSteerInjected: () => this.persistNow(),
+      onHistoryReplaced: (old: Message[], next: Message[]) => {
+        if (targetContext === this.context) this.moveRunMarks(old, next);
+      },
       // Loop enforces these (plus local timeout races).
       limits: { ...this.runLimits },
       prompts: this.prompts,
@@ -1820,6 +1826,28 @@ export class Agent {
     const mark = ctx === this.context ? this.markRunStart(ctx) : undefined;
     ctx.addUserMessage(prompt);
     return mark;
+  }
+
+  // Moves each run mark to where its run now starts after `beforeRequest` replaced the history: the first of the run's old messages that the new history still holds (the same object). A finished run with none left is dropped (its turn is gone); the running one is kept, at the start if nothing of it is left; in: the loop's onHistoryReplaced, out: runMarks.
+  private moveRunMarks(old: Message[], next: Message[]): void {
+    const at = new Map<Message, number>();
+    next.forEach((m, i) => {
+      if (!at.has(m)) at.set(m, i);
+    });
+    const sorted = [...this.runMarks].sort((a, b) => a.i - b.i);
+    const gone = new Set<SessionRunMark>();
+    sorted.forEach((mark, k) => {
+      const end = Math.min(sorted[k + 1]?.i ?? old.length, old.length);
+      let first: number | undefined;
+      for (let j = Math.max(0, mark.i); j < end && first === undefined; j++) {
+        const m = old[j];
+        if (m) first = at.get(m);
+      }
+      if (first !== undefined) mark.i = first;
+      else if (mark === this.activeMark) mark.i = 0;
+      else gone.add(mark);
+    });
+    if (gone.size > 0) this.runMarks.splice(0, this.runMarks.length, ...this.runMarks.filter((m) => !gone.has(m)));
   }
 
   // Records where a run of the default session begins. A cut-off run it replaces is closed as abandoned, and the saved results of that run's finished tool calls go into the conversation first, so the model is told what really ran; a call with no saved result is answered "interrupted"; in: prepareTurn with the default session's context, out: runMarks and the conversation, saved by the session journal.
