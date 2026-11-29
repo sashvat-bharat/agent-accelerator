@@ -52,6 +52,21 @@ const echo: Handler = (body) => reply(`echo:${lastUser(body)}`, body);
 const spec = { name: "Researcher", role: "analyst", instructions: "You are R.", task: "find x" };
 
 describe("worker registry: spawn, message, close, list", () => {
+  it("a worker's saved session over the parent's persist.loadLimits is refused, not loaded", async () => {
+    const root = tmp();
+    const first = mk(root, echo);
+    const r = await first.workers.spawn(spec); // the worker's session: the task and its answer
+    first.close();
+    const seen: any[] = [];
+    const again = mk(root, (body, init) => (seen.push(body), echo(body, init)), { persist: { dir: root, loadLimits: { maxMessages: 1 } } });
+    const refused = await again.workers.message(r.id, "more").then(
+      () => undefined,
+      (e: Error) => e
+    );
+    expect(refused?.name).toBe("SessionLoadError"); // its snapshot holds 1 message, the journal adds the answer
+    expect(seen).toEqual([]); // the worker never ran
+  });
+
   it("runs a worker with its own instructions and saves it under the parent's session folder", async () => {
     const root = tmp();
     const seen: any[] = [];

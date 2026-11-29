@@ -93,5 +93,10 @@ describe("every SDK error is typed", () => {
     const bad = await caught(() => validateSessionData({ version: 2 }));
     expect(bad).toBeInstanceOf(SessionLoadError);
     expect(bad.name).toBe("SessionLoadError");
+    // No size limit unless one is given.
+    const three = { version: 1, sessionId: "s", messages: [1, 2, 3].map((n) => ({ role: "user", content: `m${n}` })) };
+    expect(validateSessionData(three).messages).toHaveLength(3);
+    expect(await caught(() => validateSessionData(three, { maxMessages: 2 }))).toBeInstanceOf(SessionLoadError);
+    expect(await caught(() => validateSessionData(three, { maxBytes: 10 }))).toBeInstanceOf(SessionLoadError);
   });
 });

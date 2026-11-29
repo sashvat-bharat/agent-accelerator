@@ -262,7 +262,15 @@ export function buildDynamicWorkerConfig(
       return cap ? { budget: { ...cap } } : {};
     })(),
     stateless: !worker.persistent,
-    ...(worker.persistent?.dir ? { persist: { dir: worker.persistent.dir }, resume: "explicit" as const } : {}),
+    ...(worker.persistent?.dir
+      ? {
+          persist: {
+            dir: worker.persistent.dir,
+            ...(parent.persistConfig?.loadLimits ? { loadLimits: parent.persistConfig.loadLimits } : {}),
+          },
+          resume: "explicit" as const,
+        }
+      : {}),
     ...(worker.persistent && levelsBelow >= 1
       ? {
           dynamicSubagents: {

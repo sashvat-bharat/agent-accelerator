@@ -26,7 +26,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `maxTurns` | Model calls per run. `0` or omitted means unlimited. | [Limits and retries](guides/limits-and-retries.md) |
 | `stateless` | Clear the conversation around every run. | [Agents](guides/agents.md) |
 | `midSession` | What to do with a message while busy. Keys below. | [Streaming and steering](guides/streaming-and-steering.md) |
-| `persist` | Where to save sessions. `{ dir?, file?, onPersistError?, allowStateless? }`. | [Sessions](guides/sessions.md) |
+| `persist` | Where to save sessions. `{ dir?, file?, onPersistError?, allowStateless?, loadLimits? }`. `loadLimits: { maxMessages?, maxBytes? }` refuses bigger saved sessions; no limit by default. | [Sessions](guides/sessions.md) |
 | `resume` | `"automatic"` (default) or `"explicit"`: whether a run that a crash cut off continues when the agent is created. | [Sessions](guides/sessions.md) |
 | `home` | The folder for everything the SDK stores. Code only. | [Sessions](guides/sessions.md) |
 | `toolChoice` | `"auto"`, `"none"`, `"required"`, `"validated"` or `{ tool }`. | [Tools](guides/tools.md) |
@@ -274,7 +274,7 @@ All extend `AgentAccelError`, which has `code`, `retryable` and `context`.
 | `ModelNotAllowedError` | A model outside your `setModels` list. A `ConfigError`, never retried. `model` and `allowed` say what was asked and what is available. |
 | `ThinkingLevelError` | A level the model does not support. A `ConfigError`. `allowedLevels` lists the valid ones. |
 | `SubAgentModelError` | Workers or scheduling without a worker model. |
-| `SessionLoadError` | A valid session file is over the load limits. It is never quarantined. |
+| `SessionLoadError` | A valid session is over the load limits you set (`persist.loadLimits`, or the `limits` argument of `loadSessionDir`/`loadSessionFile`). It is never quarantined. |
 | `SecurityPolicyError`, `RemoteFetchError` | A file root or private-address policy refused a path or URL. |
 
 `isAbortError(err)` is true only when `name === "AbortError"`. It never reads message text, and a signal's `aborted` flag alone is not checked.

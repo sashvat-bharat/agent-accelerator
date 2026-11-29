@@ -185,6 +185,26 @@ describe("resume after a cut-off run", () => {
     expect(seen).toEqual(["busy", "steer text", "queued text", "typed right after the restart"]);
   });
 
+  it("persist.loadLimits refuses a bigger saved session at construction, and leaves its files alone", async () => {
+    const root = tmp();
+    const first = mk(root, () => never(), { resume: "explicit" });
+    first.context.messages.push({ role: "user", content: "earlier" });
+    first.run("busy"); // cut off with two messages saved
+    await settle();
+    const dir = sessionDirFor(root, "s1");
+    const before = fs.readdirSync(dir).map((f) => [f, fs.statSync(path.join(dir, f)).mtimeMs]);
+    let refused: unknown;
+    try {
+      mk(root, async () => textReply("x"), { resume: "explicit", persist: { dir: root, loadLimits: { maxMessages: 1 } } });
+    } catch (err) {
+      refused = err;
+    }
+    expect((refused as Error | undefined)?.name).toBe("SessionLoadError");
+    expect(fs.readdirSync(dir).map((f) => [f, fs.statSync(path.join(dir, f)).mtimeMs])).toEqual(before);
+    const roomy = mk(root, async () => textReply("x"), { resume: "explicit", persist: { dir: root, loadLimits: { maxMessages: 2 } } });
+    expect(roomy.interrupted().map((r) => r.prompt)).toEqual(["busy"]);
+  });
+
   it("a new run() in explicit mode closes the cut-off one as abandoned", async () => {
     const root = tmp();
     mk(root, () => never(), { resume: "explicit" }).run("lost");

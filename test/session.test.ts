@@ -21,7 +21,8 @@ import {
   type PersistedAgentSession,
 } from "../src/session/store.ts";
 import { Agent } from "../src/agent/agent.ts";
-import { SessionLoadError } from "../src/types/errors.ts";
+import { ConfigError, SessionLoadError } from "../src/types/errors.ts";
+import { buildDynamicWorkerConfig } from "../src/agent/worker.ts";
 
 describe("session telemetry", () => {
   it("accumulates totals and prefers provider cost", () => {
@@ -369,6 +370,31 @@ describe("session persistence: over-limit vs corrupt", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("loads a session of any size by default: there is no 50,000-message limit", () => {
+    const root = tmp();
+    try {
+      const a = new Agent({ model: "google/gemini-3.5-flash-lite" });
+      for (let i = 0; i < 50_001; i++) a.context.messages.push({ role: "user", content: `m${i}` });
+      const dir = saveSessionDir(root, a, null);
+      expect(loadSessionDir(dir)?.session.messages).toHaveLength(50_001);
+      expect(loadSessionFile(path.join(dir, "session.json"))?.messages).toHaveLength(50_001);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("persist.loadLimits must be positive numbers, and workers get the parent's", () => {
+    for (const bad of [0, -1, "10", Number.NaN])
+      expect(() => new Agent({ model: "google/gemini-3.5-flash-lite", persist: { dir: tmp(), loadLimits: { maxMessages: bad as number } } })).toThrow(ConfigError);
+    const parent = new Agent({
+      model: "google/gemini-3.5-flash-lite",
+      subagentModel: "google/gemini-3.5-flash-lite",
+      persist: { dir: tmp(), loadLimits: { maxMessages: 10, maxBytes: 1000 } },
+    });
+    const worker = buildDynamicWorkerConfig(parent, { name: "w", instructions: "i", sessionId: "w1", tools: {}, persistent: { dir: "/tmp/w" } });
+    expect(worker.persist?.loadLimits).toEqual({ maxMessages: 10, maxBytes: 1000 });
   });
 
   it("loading a valid over-limit file throws SessionLoadError and leaves it untouched", () => {

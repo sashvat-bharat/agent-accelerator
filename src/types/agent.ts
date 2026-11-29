@@ -171,6 +171,11 @@ export interface AgentConfig {
     onPersistError?: (error: unknown) => void;
     /** `true` also saves a `stateless` agent (it is skipped by default, since its history is cleared around every run). */
     allowStateless?: boolean;
+    /**
+     * Refuse to load a saved session bigger than this (this agent's own after a restart, and its workers'): it throws
+     * `SessionLoadError` and the files are not touched. No limit by default; positive numbers only.
+     */
+    loadLimits?: { maxMessages?: number; maxBytes?: number };
   };
   /**
    * How many times a run that FAILED for a transient reason (provider down or overloaded, timeouts, a cut stream, after

@@ -71,7 +71,7 @@ const agent = new Agent({
 - Sub-agent usage of a call that finished before the crash is not counted twice.
 - Prompts that were waiting run afterwards. Steers go first, in order.
 - A resume that fails is reported on the bus (`agent.resume_failed`). It does not throw from the constructor.
-- It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits, the constructor throws `SessionLoadError` instead of overwriting it. Media in the session must still be allowed by `fileAccess.roots`, if you set it.
+- It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits you set (`persist.loadLimits`), the constructor throws `SessionLoadError` instead of overwriting it. Media in the session must still be allowed by `fileAccess.roots`, if you set it.
 
 To decide yourself, set `resume: "explicit"`. The state loads and nothing runs. `agent.interrupted()` lists what `resume()` would continue, in that order: the cut-off runs (`runId`, `startedAt`, `prompt`, `pendingToolCalls`), then the prompts that were waiting (`waiting: true`, with an empty `runId` and `startedAt: 0`, since they never started). `await agent.resume()` continues them all. It resolves to the cut-off run's response, or `undefined` when nothing was cut off. The waiting prompts run only after `resume()`, and `pendingCount` counts them until then. `clearQueue()` drops them. A new `run()` closes the old run as `abandoned`, but the waiting prompts keep waiting for `resume()`. The tool calls it left open are answered first: a call that finished gets its saved result, so the model knows it ran, and the others get an "interrupted" error. Nothing runs again.
 
@@ -96,7 +96,7 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 
 Saves are durable: a temp file, `fsync` of the file and the folder, the last good version kept as `session.json.bak`, and an atomic rename. A crash or power cut never leaves a half-written file. A damaged `session.json` loads from its `.bak`.
 
-Loading checks the shape of the messages. A corrupt file is renamed `*.corrupt-<time>`. A valid file over the limits (50,000 messages or 100 MB) throws `SessionLoadError` and is never touched. Older pretty-printed and JSONL files still load. Importing a session that points at local files warns with `session.local_media_paths` unless you set `fileAccess.roots`.
+Loading checks the shape of the messages. A corrupt file is renamed `*.corrupt-<time>`. There is no size limit by default: a conversation can grow as long as you let it. To refuse bigger ones, set `persist: { dir, loadLimits: { maxMessages, maxBytes } }`: `maxMessages` counts every loaded message, the journal's included, and `maxBytes` is the size of `session.json`. Workers use their parent's limits. A valid session over them throws `SessionLoadError` and is never touched. `loadSessionDir` and `loadSessionFile` take the same limits as a second argument. Older pretty-printed and JSONL files still load. Importing a session that points at local files warns with `session.local_media_paths` unless you set `fileAccess.roots`.
 
 ## Functions
 

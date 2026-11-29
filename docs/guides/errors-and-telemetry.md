@@ -43,7 +43,7 @@ Every SDK error extends `AgentAccelError`, which has a `code`, a `retryable` fla
 | `BudgetExceededError` | A budget or limit was exceeded. Partial usage is attached. |
 | `ToolError` | A tool failed in a way that reaches the caller. |
 | `ValidationError` | Input did not validate, before any network call. |
-| `SessionLoadError` | A valid session file is over the load limits. |
+| `SessionLoadError` | A valid session is over the load limits you set (`persist.loadLimits`). |
 | `SecurityPolicyError` | A path outside `fileAccess.roots`, or a private address. `RemoteFetchError` is related. |
 
 The [Reference](../reference.md#errors) lists exactly when each is raised.

@@ -110,7 +110,7 @@ Do not generate code for these.
 | `SubAgentModelError` | Set `dynamicSubagents.model`, or a default worker model with `setModels` or `setSubAgentModel`. |
 | `BudgetExceededError` | Raise `budget`, or reduce the work. `err.partial` has the progress. |
 | `SecurityPolicyError` | A path outside `fileAccess.roots`, or a private or loopback URL. |
-| `SessionLoadError` | A session file is over the limits. Split it, or raise `SessionLimits`. |
+| `SessionLoadError` | A session is over the load limits you set (`persist.loadLimits`, or the `limits` argument). Raise them, or archive the session. |
 | A tool result `repeat_blocked` | The model repeated an identical call 3 times. Fix the tool's output, or mark it `repeatable`. |
 | `finishReason: "max_turns"` | Raise `maxTurns`, or simplify the task. |
 | A scheduled action never fires | Its creating `Agent` was garbage-collected, or the process exited. |

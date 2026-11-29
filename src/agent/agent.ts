@@ -512,6 +512,13 @@ export class Agent {
       );
     }
     this.cache = config.cache;
+    for (const [key, value] of Object.entries(config.persist?.loadLimits ?? {})) {
+      if (value !== undefined && !(typeof value === "number" && value > 0)) {
+        throw new ConfigError(
+          `[Agent Accelerator] Invalid persist.loadLimits.${key} ${JSON.stringify(value)}: expected a positive number, or leave it out for no limit.`
+        );
+      }
+    }
     if (config.resume !== undefined && config.resume !== "automatic" && config.resume !== "explicit") {
       throw new ConfigError(
         `[Agent Accelerator] Invalid resume ${JSON.stringify(config.resume)}: expected "automatic" (default) or "explicit".`
@@ -712,7 +719,7 @@ export class Agent {
     } catch {
       return false; // not a usable session id for a folder name: nothing was ever saved under it
     }
-    const session = loadSessionDir(dir)?.session; // a session over the load limits throws SessionLoadError: better than overwriting it
+    const session = loadSessionDir(dir, this.persistConfig?.loadLimits)?.session; // over `persist.loadLimits`: SessionLoadError, better than overwriting it
     if (!session) return false;
     const waiting = [...(session.pending?.steer ?? []), ...(session.pending?.queue ?? [])];
     if (!(session.runs ?? []).some((r) => !r.end) && waiting.length === 0) return false;
