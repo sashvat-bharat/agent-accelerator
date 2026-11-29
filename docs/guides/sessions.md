@@ -81,7 +81,7 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 
 - A second process that opens the same session fails at once with a `ConfigError` that names the owner.
 - Different sessions in the same home do not interfere.
-- The lock is shared by all agents in one process. It is held until the process exits, or until the last agent of the process that uses the folder moves to another session with `importSession`. A lock left by a process that was killed is taken over, and leftover temp files in the folder are removed.
+- The lock is shared by all agents in one process. It is held until the process exits, or until the last agent of the process that uses the folder closes (`close()`) or moves to another session with `importSession`. A lock left by a process that was killed is taken over, and leftover temp files in the folder are removed.
 - Everything else in a home is safe to share: scheduled actions use one folder and a short lock per action, telemetry is appended one line at a time, and the model catalog is written atomically.
 - Local disks only. Other processes may read the files, but must not write session files.
 

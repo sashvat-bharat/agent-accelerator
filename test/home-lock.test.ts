@@ -174,6 +174,21 @@ describe("what takes the lock", () => {
     await otherProcessHolding(path.join(dir, "used")); // another process may open it now
   });
 
+  it("close() releases the session folder for another process, and removes it when it holds nothing", async () => {
+    const dir = tmp();
+    const fresh = new Agent({ model, persist: { dir } });
+    const freshDir = path.join(dir, fresh.sessionId);
+    fresh.close();
+    expect(fs.existsSync(freshDir)).toBe(false);
+
+    const used = new Agent({ model, sessionId: "used", persist: { dir } });
+    used.context.messages.push({ role: "user", content: "hi" });
+    used.persistNow(); // a save waiting for the next tick...
+    used.close(); // ...is written before close() lets go
+    expect(fs.existsSync(path.join(dir, "used", "session.json"))).toBe(true);
+    await otherProcessHolding(path.join(dir, "used"));
+  });
+
   it("a folder stays locked while another Agent of this process still uses it", async () => {
     const dir = tmp();
     const a = new Agent({ model, sessionId: "shared", persist: { dir } });

@@ -95,6 +95,17 @@ export class RunControl {
     }
   }
 
+  // Stops everything for good: every waiting prompt (the active run's steers, the queue) is rejected with `reason`, the held ones are let go (the saved session keeps them), and the active run is aborted; in: Agent.close, out: settled callers.
+  closeAll(reason: Error): void {
+    for (const steer of this.current?.steerInbox.splice(0) ?? []) steer.settle?.reject(reason); // a streamed steer's stream fails with it
+    for (const entry of this.queue.splice(0)) {
+      entry.reject(reason);
+      entry.deferredStream?.fail(reason);
+    }
+    this.held.length = 0;
+    this.abortActive(reason);
+  }
+
   // Moves the held prompts to the front of the queue (behind urgent ones), oldest first: they were typed before anything queued since; in: Agent.resume, out: the queue.
   releaseHeld(): void {
     if (this.held.length === 0) return;

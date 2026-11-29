@@ -237,6 +237,7 @@ export class WorkerRegistry {
    * crash) finds the worker it already started instead of creating a second one.
    */
   async spawn(spec: WorkerSpec, opts: WorkerCallOptions = {}): Promise<WorkerReply> {
+    this.assertParentOpen();
     const name = requireText("name", spec?.name);
     const task = requireText("task", spec?.task);
     const key = this.callKey(opts.callId);
@@ -254,6 +255,7 @@ export class WorkerRegistry {
 
   /** Sends `text` to an open worker and waits for its reply; the worker remembers the conversation. */
   async message(id: string, text: string, opts: WorkerCallOptions = {}): Promise<WorkerReply> {
+    this.assertParentOpen();
     const entry = this.open(id);
     return this.deliver(entry, requireText("text", text), this.callKey(opts.callId), opts);
   }
@@ -266,15 +268,26 @@ export class WorkerRegistry {
     entry.meta.status = "closed";
     entry.meta.closedAt = Date.now();
     this.save(entry);
-    if (entry.agent)
-      entry.kept = {
-        model: modelName(entry.agent.modelStringOrSpec),
-        totals: readUsage(entry.agent.usageTotals),
-        workers: [...entry.agent.workers.usageNodes(), ...entry.agent.imageUsageNodes()],
-      };
-    entry.agent?.disposeSession(entry.meta.sessionId); // frees its provider chain; never reset(): that could rewrite the saved history
-    entry.agent = undefined;
+    this.letGo(entry);
     return this.info(entry);
+  }
+
+  // Closes every live worker agent (their sessions stay saved), keeping what each spent for the usage report; in: the parent's close() and leaveSession, out: no live worker agents.
+  closeLive(): void {
+    for (const entry of this.entries.values()) this.letGo(entry);
+  }
+
+  // Keeps what a live worker spent, then closes its agent (its lock, provider chain and telemetry folder go; never reset(): that could rewrite the saved history); in: close and closeLive, out: entry.kept, no entry.agent.
+  private letGo(entry: Entry): void {
+    const agent = entry.agent;
+    if (!agent) return;
+    entry.kept = {
+      model: modelName(agent.modelStringOrSpec),
+      totals: readUsage(agent.usageTotals),
+      workers: [...agent.workers.usageNodes(), ...agent.imageUsageNodes()],
+    };
+    agent.close();
+    entry.agent = undefined;
   }
 
   /** The open workers. */
@@ -301,6 +314,14 @@ export class WorkerRegistry {
         };
       return { ...base, ...(entry.kept ?? readSavedWorker(entry.dir)) };
     });
+  }
+
+  // Throws once the parent is closed: no worker starts again; in: spawn and message, out: nothing or a ValidationError.
+  private assertParentOpen(): void {
+    if (this.parent.isClosed)
+      throw new ValidationError(
+        "[Agent Accelerator] The parent agent is closed (close() was called): create a new Agent."
+      );
   }
 
   // The open worker with this id, or a ValidationError that says what to do; in: message and close, out: the entry.

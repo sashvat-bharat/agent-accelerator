@@ -140,6 +140,7 @@ Do not generate code for these.
 - Scheduled action files: read each `<id>/task.json` and the run files as plain JSON. Never write `state`, `current`, `next*`, `lastRun` or `delivery.json`. To change an action, call `agent.scheduled.update`, not the file. A run's cost is in its header. `costUsd` is `unknown` (never 0) when no price is known, so check `unpricedTurns` before you treat it as exact.
 
 **Sessions, media and cost**
+- One agent per request in a server: call `agent.close()` when the request is done. It releases the folder lock, open workers and per-session provider state; a closed agent throws `ValidationError` on new work.
 - Crash recovery: `persist: { dir }` and the same `sessionId`. Use `resume: "automatic"` or `"explicit"`, `agent.interrupted()` and `agent.resume()`. To continue a finished chat by hand: `findLatestSessionDir`, then `loadSessionDir`, then `agent.importSession(saved.session)`.
 - A prompt is `string | ContentPart[]`. Part keys are `image`, `audio`, `video` and `file`, plus `filename` and `mimeType`.
 - Cost may be `undefined`. Handle it. Use `SessionTelemetry` for running totals.

@@ -48,8 +48,31 @@ console.log(res.text);
 | `reset()` | Clears the conversation and keeps the settings. Spending totals are kept. |
 | `session(id?)`, `disposeSession(id)`, `clearSessions()` | Separate in-memory conversations. `run(prompt, { sessionId })` keeps one history per id. |
 | `exportSession()`, `importSession()` | Take a snapshot of the conversation and restore it. See [Sessions](sessions.md). |
+| `close()`, `isClosed` | Lets go of everything the agent holds, for good. See [Close an agent](#close-an-agent). |
 
 Every option of `AgentConfig` and of a run is listed in the [Reference](../reference.md).
+
+## Close an agent
+
+Call `close()` when an agent is done, for example at the end of each request in a server that creates one agent per request. Without it, an agent's state stays in the process until it exits.
+
+```ts
+import { Agent } from "agent-accelerator";
+
+const agent = new Agent({ model: "google/gemini-3.5-flash-lite", persist: { dir: "sessions" } });
+try {
+  console.log((await agent.run("Hello")).text);
+} finally {
+  agent.close();
+}
+```
+
+- It lets go of the session folder's lock, so another process may open the session. A folder where nothing was saved is removed.
+- It closes the agent's open workers (their sessions stay saved, and `usageReport()` still counts them).
+- It forgets the provider state of the agent's sessions (Google chains, which provider served the last turn), its telemetry folder and its scheduled-action registration.
+- A save that is still pending is written first. Nothing is written afterwards, so a new `Agent` with the same `sessionId` continues the conversation, as after a restart.
+- A run that is still active is aborted with `AbortError`. Prompts that are still waiting are rejected the same way, but the saved session keeps them.
+- Afterwards `isClosed` is `true`, and calls that start work (`run`, `stream`, `steer`, `queue`, `resume`, `importSession`, `workers.spawn`, `workers.message`) throw `ValidationError`. A second `close()` does nothing.
 
 ## One-shot agents
 

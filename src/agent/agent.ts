@@ -40,7 +40,7 @@ import {
   resolveMainModel,
 } from "./worker.ts";
 import * as path from "node:path";
-import { registerAgent, ScheduledActions } from "../scheduler/scheduler.ts";
+import { registerAgent, ScheduledActions, unregisterAgent } from "../scheduler/scheduler.ts";
 import { resolveHome } from "../utils/home.ts";
 import { persistTelemetry, registerSessionFolder, unregisterSessionFolder } from "../telemetry-file.ts";
 import { lockFolder, unlockFolder } from "../utils/durable.ts";
@@ -302,6 +302,8 @@ export class Agent {
   private readonly resumeMode: "automatic" | "explicit";
   /** How often a failed run is tried again (see `AgentConfig.runRetries`). */
   private readonly runRetries: number;
+  /** Set by `close()`: the agent runs nothing more. */
+  private closed = false;
   /** The resume in flight, so a second `resume()` returns the same promise. */
   private resuming?: Promise<AgentResponse | undefined>;
   private workerRegistry?: WorkerRegistry;
@@ -630,9 +632,45 @@ export class Agent {
 
   /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
   leaveSession(sessionId: string): void {
+    this.workerRegistry?.closeLive();
     this.workerRegistry = undefined;
     const dir = this.persistFolderFor(sessionId);
     if (dir) unlockFolder(dir, { removeIfEmpty: this.persistConfig?.dir !== undefined });
+  }
+
+  /** True once `close()` was called: the agent runs nothing more. */
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  /**
+   * Lets go of everything this agent holds, for good: its session folder lock (and the folder when nothing was saved
+   * there), its open workers, the provider state of its sessions (Google chains, routing), its telemetry folder and its
+   * scheduled-action registration. A save still pending is written first and nothing is written afterwards, so a new `Agent` on
+   * the same `sessionId` continues it, as after a restart. A run that is still active is aborted (`AbortError`), and
+   * prompts that are still waiting are rejected the same way (the saved session keeps them). Later calls that start
+   * work throw `ValidationError`. A second `close()` does nothing. Call it when an agent is done, for example after each
+   * request in a server that creates one agent per request.
+   */
+  close(): void {
+    if (this.closed) return;
+    if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
+    this.closed = true;
+    this.rc.closeAll(abortError("Agent closed"));
+    this.workerRegistry?.closeLive();
+    const dir = this.persistFolderFor(this.sessionId);
+    if (dir) unlockFolder(dir, { removeIfEmpty: this.persistConfig?.dir !== undefined });
+    unregisterSessionFolder(this.sessionId);
+    clearInteractionChains(this.sessionId);
+    clearSessionRouting(this.sessionId);
+    this.named.clear(); // and the provider state of every named session
+    unregisterAgent(this);
+  }
+
+  // Throws once the agent is closed; in: every call that starts work (run, stream, steer, queue, resume, importSession), out: nothing or a ValidationError.
+  private assertOpen(): void {
+    if (this.closed)
+      throw new ValidationError("[Agent Accelerator] This agent is closed (close() was called): create a new Agent.");
   }
 
   /** Puts back what a saved session still had to do: the saved results of the calls its last turn left open (so they are not run again), and its waiting prompts, held until `resume()`; replaces what was there. @internal */
@@ -894,6 +932,7 @@ export class Agent {
    * `resume: "automatic"` (default) the constructor already did this.
    */
   resume(): Promise<AgentResponse | undefined> {
+    this.assertOpen();
     if (this.resuming) return this.resuming;
     if (this.rc.current)
       throw new ValidationError("[Agent Accelerator] resume() needs an idle agent: a run is already active.");
@@ -1148,6 +1187,7 @@ export class Agent {
    * streaming follow-up use `stream(prompt, { enqueue: "steer" })`.
    */
   steer(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> {
+    this.assertOpen();
     this.assertPromptValid(prompt);
     if (options?.stream === true) {
       throw new ValidationError(
@@ -1182,6 +1222,7 @@ export class Agent {
    * `stream(prompt, { enqueue: "queue" })`.
    */
   queue(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> {
+    this.assertOpen();
     this.assertPromptValid(prompt);
     if (options?.stream === true) {
       throw new ValidationError(
@@ -1732,6 +1773,7 @@ export class Agent {
    * @example `const saved = loadSessionFile(".session.json"); if (saved) agent.importSession(saved);`
    */
   importSession(data?: PersistedAgentSession | null): void {
+    this.assertOpen();
     importSessionInto(this, data);
   }
 
@@ -1813,6 +1855,7 @@ export class Agent {
   run(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> | AssistantMessageEventStream {
     // Prompt validation throws synchronously in both run() and
     // stream() (same timing; async work starts only after validation).
+    this.assertOpen();
     this.assertPromptValid(prompt);
     const isStream = options?.stream === true;
     if (isStream) {
@@ -1932,6 +1975,7 @@ export class Agent {
    */
   stream(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream {
     // Same sync validation timing as run().
+    this.assertOpen();
     this.assertPromptValid(prompt);
     if (options?.requestId !== undefined)
       throw new ValidationError(
