@@ -44,7 +44,7 @@ Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. A key 
 | `timeoutMs` | A best-effort deadline for one attempt. Honour `ctx.signal` to really stop. |
 | `idempotent` | `true` if running it twice is harmless. It allows retries and safe replay. |
 | `maxAttempts` | How many attempts a transient failure gets. |
-| `maxConcurrency` | How many calls of this tool run at once. |
+| `maxConcurrency` | How many calls of this tool run at once in the whole process: across runs, sessions, agents and worker copies that share the tool. |
 | `repeatable` | Allow the same call several times in a row. |
 | `replay` | `"safe"` means it may run again after a crash. |
 | `maxResultChars` | Longest string result kept for the model. Default 20,000. |
@@ -57,7 +57,7 @@ Every option is in the [Reference](../reference.md#tool-definition). Your functi
 
 1. **The name** is matched exactly, then ignoring case and format. A near miss tells the model "Did you mean…?".
 2. **The arguments** are checked against your schema. A failure goes back to the model so it can fix the call. A call whose streamed JSON was cut off never runs, also when the provider opened it with empty arguments (`{}`). Arguments that a server sends as an object instead of JSON text (some OpenAI-compatible servers do) are taken as they are; any other value (a list, a number) is unusable and the call never runs.
-3. **Concurrency.** Up to 8 tools run at once, plus your `maxConcurrency` per tool.
+3. **Concurrency.** Up to 8 tools of one batch run at once. A tool with `maxConcurrency` shares that many slots across the whole process (every copy of one `tool()` counts as the same tool). A call takes a slot only once its arguments are valid, and keeps it until its `execute` really ends, also after `timeoutMs` gave up on it, so a tool that ignores `ctx.signal` never runs more often than its limit.
 4. **Attempts.** One attempt by default. `idempotent: true` allows up to 3 for transient failures, and an explicit `maxAttempts` wins. Timeouts are not retried unless you set `maxAttempts`.
 5. **The result** is made JSON-safe and capped. Secrets and file paths are removed from errors. A failure becomes `Error executing <name>: …` plus a short JSON block (error code, attempts, the last progress, a "do not repeat" hint), so the model fixes only what is left. Every result has a `durationMs`, and every call emits `tool.*` events on the telemetry bus.
 6. **A stop.** `ctx.stop(reason)` ends the run after the current batch. See [Ask for permission](#ask-for-permission).

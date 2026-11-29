@@ -13,6 +13,9 @@ import { ConfigError } from "../types/errors.ts";
  */
 export const TOOL_NAME_PATTERN: RegExp = /^[a-zA-Z0-9_-]{1,64}$/;
 
+/** Marks every copy of one `tool()` definition as the same tool (object spreads keep it), so its `maxConcurrency` holds across agents and worker copies. @internal */
+export const TOOL_IDENTITY: unique symbol = Symbol("agent-accelerator.tool");
+
 /**
  * Throws `ConfigError` when `name` is not a valid tool name.
  *
@@ -180,6 +183,7 @@ export function tool<TInput = any, TOutput = any>(
     ...(options.redactError === undefined && options.redact !== undefined ? { redactError: options.redact } : {}),
     ...(options.redact !== undefined ? { redact: options.redact } : {}),
     ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+    [TOOL_IDENTITY]: {},
   } as ToolDefinition<TInput, TOutput>;
 }
 

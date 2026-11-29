@@ -14,6 +14,7 @@ import { isTruncatedArguments } from "../types/tool.ts";
 import { telemetryBus } from "../telemetry.ts";
 import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
+import { TOOL_IDENTITY } from "./tool.ts";
 
 export interface ExecuteToolsOptions {
   tools: Record<string, ToolDefinition>;
@@ -429,6 +430,20 @@ class Semaphore {
   }
 }
 
+/** The slots of each tool that sets `maxConcurrency`, for the whole process: every copy of one `tool()` definition shares them (a plain tool object, its `execute` function). */
+const toolSlots = new WeakMap<object, Semaphore>();
+
+// The slots a tool's calls share, created on first use; undefined for a tool without `maxConcurrency`; in: runSingle, out: the semaphore.
+function toolSlotsOf(def: ToolDefinition): Semaphore | undefined {
+  const limit = integerOption(def.maxConcurrency);
+  if (!limit || limit <= 0) return undefined;
+  const key: unknown = Reflect.get(def, TOOL_IDENTITY) ?? def.execute;
+  if (!key || (typeof key !== "object" && typeof key !== "function")) return undefined;
+  let slots = toolSlots.get(key);
+  if (!slots) toolSlots.set(key, (slots = new Semaphore(limit)));
+  return slots;
+}
+
 // Waits the retry backoff, rejecting `Tool execution aborted` as soon as the run aborts; in: runSingle's retry loop, out: nothing.
 function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -462,17 +477,30 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   });
 }
 
-// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal); in: runSingle, out: the tool's result or a thrown timeout/abort.
+// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), and calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends; in: runSingle, out: the tool's result or a thrown timeout/abort.
 async function executeAttempt(
   toolDef: ToolDefinition,
   parsedInput: unknown,
   context: ToolExecutionContext,
-  timeoutMs: number | undefined
+  timeoutMs: number | undefined,
+  onSettled?: () => void
 ): Promise<unknown> {
-  if (!timeoutMs || timeoutMs <= 0) {
-    return raceAbort(Promise.resolve(toolDef.execute(parsedInput as never, context)), context.signal);
-  }
+  // Starts the tool's own work; `onSettled` runs when that work really ends, also after a timeout or an abort stopped waiting for it.
+  const start = (ctx: ToolExecutionContext): Promise<unknown> => {
+    const running = (async () => toolDef.execute(parsedInput as never, ctx))();
+    if (onSettled) running.then(onSettled, onSettled);
+    return running;
+  };
+  if (!timeoutMs || timeoutMs <= 0) return raceAbort(start(context), context.signal);
+  return executeWithTimeout(start, context, timeoutMs);
+}
 
+// Runs one attempt against `timeoutMs`: the tool's signal aborts when the time is up or the run aborts; in: executeAttempt, out: the tool's result or a timeout error.
+async function executeWithTimeout(
+  start: (ctx: ToolExecutionContext) => Promise<unknown>,
+  context: ToolExecutionContext,
+  timeoutMs: number
+): Promise<unknown> {
   const controller = new AbortController();
   const parentAbort = () => controller.abort();
   context.signal?.addEventListener("abort", parentAbort, { once: true });
@@ -493,10 +521,7 @@ async function executeAttempt(
         reject(makeTimeoutError());
       }, timeoutMs);
     });
-    const result = await Promise.race([
-      raceAbort(Promise.resolve(toolDef.execute(parsedInput as never, executionContext)), context.signal),
-      timeout,
-    ]);
+    const result = await Promise.race([raceAbort(start(executionContext), context.signal), timeout]);
     // A resolved promise can beat a timer callback even when the event loop
     // has already crossed the deadline. Enforce the wall-clock deadline too.
     if (nowMs() - startedAt >= timeoutMs) {
@@ -595,17 +620,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
   } = options;
   assertNoToolCollisions(tools);
   const globalSemaphore = new Semaphore(DEFAULT_TOOL_CONCURRENCY);
-  const perToolSemaphores = new Map<string, Semaphore>();
-
-  const getToolSemaphore = (name: string, definition: ToolDefinition): Semaphore => {
-    const existing = perToolSemaphores.get(name);
-    if (existing) return existing;
-    const configured = integerOption(definition.maxConcurrency);
-    const limit = configured && configured > 0 ? configured : DEFAULT_TOOL_CONCURRENCY;
-    const semaphore = new Semaphore(limit);
-    perToolSemaphores.set(name, semaphore);
-    return semaphore;
-  };
 
   const scope = { agentName, sessionId };
   const hookCtx = { agentName, sessionId, signal };
@@ -654,7 +668,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     }
 
     let releaseGlobal: (() => void) | undefined;
-    let releaseTool: (() => void) | undefined;
+    let releaseSlot: (() => void) | undefined; // a `maxConcurrency` slot not yet handed to a running attempt
     let executionStartTime = startTime;
     // Set by `ctx.stop(reason)`: the call's result becomes the reason and the run ends after this batch.
     let stopReason: string | undefined;
@@ -717,7 +731,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       }
 
       releaseGlobal = await globalSemaphore.acquire(signal);
-      releaseTool = await getToolSemaphore(resolved.name, toolDef).acquire(signal);
 
       const context: ToolExecutionContext = {
         toolCallId: call.id,
@@ -775,6 +788,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       const isIdempotent = toolDef.idempotent === true;
       const maxAttempts = configuredTries && configuredTries > 0 ? configuredTries : isIdempotent ? 3 : 1;
       const timeoutMs = numericOption(toolDef.timeoutMs);
+      // `maxConcurrency`: a slot shared by every agent of the process, taken only by a call that will run (a schema
+      // error never waits for one) and held until the tool's own work ends.
+      const slots = toolSlotsOf(toolDef);
+      releaseSlot = await slots?.acquire(signal);
       // Telemetry starts when the tool body is about to run, excluding queue
       // wait and schema validation. Retries/backoff remain part of this call.
       executionStartTime = nowMs();
@@ -786,7 +803,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         attempts = attempt;
         trace("attempt_started", "info", { attempt, maxAttempts });
         try {
-          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs);
+          releaseSlot ??= await slots?.acquire(signal); // a retry waits for a free slot again
+          const settled = releaseSlot;
+          releaseSlot = undefined; // from here the attempt frees it when the tool's own work ends
+          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled);
           break;
         } catch (caught) {
           const err = caught as ThrownError | undefined;
@@ -938,7 +958,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         durationMs: elapsedMs(executionStartTime),
       };
     } finally {
-      releaseTool?.();
+      releaseSlot?.();
       releaseGlobal?.();
     }
   };
