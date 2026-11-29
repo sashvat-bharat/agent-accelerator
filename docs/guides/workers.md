@@ -119,7 +119,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 
 **The tool.** The commands are `spawn` (`name`, `task`, and optionally `instructions`, `role`, `tools`, `history`), `message` (`id`, `task`), `close` (`id`) and `list`. The manual is the tool's description, and the system prompt is not touched, so the cache stays warm. Several `spawn` calls in one turn run in parallel.
 
-**Results** are plain text with one header line: `[worker researcher-1a2b3c4d] replied:` and then the worker's text, or `[worker ...] failed: <reason>`. A failed worker stays open. A bad request returns an `Error: ...` line. Usage and cost are added to the parent's totals and are never shown to the model.
+**Results** are plain text with one header line: `[worker researcher-1a2b3c4d] replied:` and then the worker's text, or `[worker ...] failed: <reason>`. A failed worker stays open. A bad request returns an `Error: ...` line, as an error result (`isError: true`), so hooks and `onTurn` see it failed. Usage and cost are added to the parent's totals and are never shown to the model.
 
 **Conversation.** Workers keep their conversation and have their own instructions and session. `history: N` starts a worker from a copy of the first N finished turns of the main conversation. The turn that is running is never copied, so repeat the request in `task`.
 
@@ -137,7 +137,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 
 **Other limits.**
 - `maxSpawn` caps the workers open at once. Close one to open another.
-- `budget.maxTotalSubagents` counts the spawns in one run.
+- `budget.maxTotalSubagents` counts the spawns in one run. A spawn that was refused, or whose worker could not be made, does not count.
 - Workers use the parent's key, `baseUrl` and `headers` only when both models name the same provider (`gemini/` and `google/` count as one, and a model object counts by its `provider`). A model written without a provider gets none of them. They inherit limits, retry, env, fetch, `googleTier`, `fileAccess`, `captureRaw` and `hooks`.
 - Workers started with the `subagents` tool and `agent.workers` have no timeouts.
 - A missing worker model throws `SubAgentModelError`. Set `dynamicSubagents.model`, or a default worker model with `setModels` and `setSubAgentModel`.
@@ -188,7 +188,7 @@ With `persist: { dir }` on the parent, a worker is saved under `<parent session 
 - A **turn** is one finished run (done, or ended by `ctx.stop`). A running turn, and failed or aborted runs, are never copied, so a worker never gets a prompt without its answer. `lead.workers.turns()` shows them.
 - `spawn` and `message` wait for the reply. They do not throw when a worker fails. The `WorkerReply` carries `error` and a text that says so. They throw `ValidationError` for a bad request: an unknown tool or id, a closed or busy worker, or too many open workers.
 - A worker handles one call at a time. Pass `{ signal }` to abort its run. The worker stays open.
-- **Exactly once across a crash.** Pass `{ callId }`, the id of the calling tool call. A replayed `spawn` finds the worker it already started. A run that was cut off is continued with `resume()` instead of sending the text twice. A call that was already answered returns the saved answer.
+- **Exactly once across a crash.** Pass `{ callId }`, the id of the calling tool call. A replayed `spawn` finds the worker it already started. A run that was cut off is continued with `resume()` instead of sending the text twice. A call that was already answered returns the saved answer, also when the crash came before the note that its run ended was saved. A call whose run failed or was aborted returns an error again, never an earlier answer.
 - A damaged `worker.json` is skipped, with a `worker.invalid` event.
 - The reply's `metadata` (usage, steps, lineage) has the same shape as `AgentResponse.subagents`. `agent.track(metadata.trackingId)` shows the run live.
 
@@ -200,7 +200,7 @@ With `persist: { dir }` on the parent, a worker is saved under `<parent session 
 | `agent.listTrackedSubAgents()` | The ids you can track. |
 | `agent.subscribeToSubAgent(id, fn)` | Live updates. Returns a function that stops them. |
 
-The stream events `subagent_delta` and `subagent_complete` carry the same information. Display ids look like `NAME-{32hex}`, one per run. Traces are kept up to 500 traces, 1 hour and 100 steps, and only the agent that started a worker can see its trace.
+The stream events `subagent_delta` and `subagent_complete` carry the same information, with the `toolCallId` of the call that started the worker, so a UI can put each worker under its own call, also when the model calls one worker several times at once. Display ids look like `NAME-{32hex}`, one per run. Traces are kept up to 500 traces (the ones read or started last stay), 1 hour and 100 steps, and only the agent that started a worker can see its trace. `subscribeToSubAgent` takes either id, also before the worker starts.
 
 ## Tips
 

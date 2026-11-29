@@ -2,6 +2,7 @@ import type { TokenUsage } from "./core.ts";
 import type { ToolCallRecord, ToolResultRecord } from "./tool.ts";
 import type { ProviderRawData, ProviderId } from "./model.ts";
 import type { ProviderSteps } from "./message.ts";
+import type { SubAgentRunIds } from "./agent.ts";
 
 /** One logged step inside a sub-agent worker run (surfaced via `agent.track(id)`). */
 export interface SubAgentStep {
@@ -18,8 +19,8 @@ export interface SubAgentStep {
   partial?: boolean;
 }
 
-/** Per-worker result and usage metadata attached to an AgentResponse. */
-export interface SubAgentExecutionMetadata {
+/** Per-worker result and usage metadata attached to an AgentResponse, with the call's run lineage. */
+export interface SubAgentExecutionMetadata extends SubAgentRunIds {
   name: string;
   role?: string;
   task: string;
@@ -260,6 +261,8 @@ export interface StreamEvent {
   subagent?: SubAgentExecutionMetadata;
   /** Tracking id of the worker emitting a `subagent_delta` event. */
   subagentTrackingId?: string;
+  /** The id of the tool call that started the worker (`subagent_delta` and `subagent_complete` events). */
+  toolCallId?: string;
   /** Steered prompt text injected via `steer()` (`steer_injected` events). */
   injectedPrompt?: string;
   /** Queued prompt text accepted as a next-turn follow-up (`queued` events). */

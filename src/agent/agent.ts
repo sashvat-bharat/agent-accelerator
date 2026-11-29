@@ -291,6 +291,8 @@ export class Agent {
   subagentTraces: Record<string, SubAgentTrace> = {};
   /** The session this agent was started from, for a worker (set by the registry or `fork`). @internal */
   parentSessionId?: string;
+  /** For a worker: the id of the call it is answering and of the run at the top of its worker tree (set by the registry or a fixed-worker call before the run). @internal */
+  workerLineage?: { runId: string; rootRunId?: string };
   /** Where each run of the default session began (saved with the session). @internal */
   readonly runMarks: SessionRunMark[] = [];
   /** Tool calls finished in the current run; saved the moment each finishes so a crash never repeats them. @internal */
@@ -573,7 +575,7 @@ export class Agent {
       this.fixedList = entries.map((entry) =>
         "agent" in entry ? { name: entry.name, worker: entry.agent } : { name: entry.name, worker: entry }
       );
-      const subagentTools = buildAgentTools(entries, { chat: this.chat });
+      const subagentTools = buildAgentTools(entries, { chat: this.chat, lineage: () => this.runLineage() });
       for (const [toolName, toolDef] of Object.entries(subagentTools)) {
         this.tools[toolName] = toolDef;
       }
@@ -636,6 +638,12 @@ export class Agent {
   lockSessionFolder(): void {
     const dir = this.persistFolderFor(this.sessionId);
     if (dir) lockFolder(dir);
+  }
+
+  /** The lineage the workers this agent starts now get: its run in progress (for a worker, the call it answers) and the run at the top of the tree; empty outside a run. @internal */
+  runLineage(): { parentRunId?: string; rootRunId?: string } {
+    const runId = this.workerLineage?.runId ?? this.activeMark?.id;
+    return runId ? { parentRunId: runId, rootRunId: this.workerLineage?.rootRunId ?? runId } : {};
   }
 
   /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */

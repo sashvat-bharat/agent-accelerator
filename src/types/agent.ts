@@ -75,8 +75,11 @@ export interface HookContext {
 /** What `beforeTool` answers: nothing to let the call run, `{ block }` to refuse it (the reason is the call's error result), or `{ arguments }` to run it with other arguments (still validated against the tool's schema). */
 type BeforeToolDecision = void | undefined | { block: string } | { arguments: Record<string, unknown> };
 
-/** What `afterTool` answers: nothing to keep the result, or the new `result` and/or `isError`. */
-type AfterToolDecision = void | undefined | { result?: unknown; isError?: boolean };
+/**
+ * What `afterTool` answers: nothing to keep the result, or the new `result`, `parts` and/or `isError`. A new `result`
+ * drops the pictures and files the tool returned (`toolContent`); `parts` gives the media to send instead (`[]` = none).
+ */
+type AfterToolDecision = void | undefined | { result?: unknown; parts?: ContentPart[]; isError?: boolean };
 
 /**
  * What `beforeRequest` answers: nothing to send as is, the `messages` and/or `systemPrompt` to send instead (this turn
@@ -295,7 +298,8 @@ export interface AgentConfig {
   /**
    * Replaces single prompts the SDK puts in front of the model (the reasoning directive, tool refusals, the worker
    * headers, the tool manuals ...). Every prompt you leave out keeps its default; see `DEFAULT_PROMPTS` for the names, the
-   * shipped text and the `{{placeholders}}` the SDK fills in. Keeping the original text is recommended: it is what the SDK
+   * shipped text and the `{{placeholders}}` the SDK fills in (an override without a required one, such as `{{text}}` of
+   * `workerReplied`, throws `ConfigError`). Keeping the original text is recommended: it is what the SDK
    * is tested with, and a good reference for writing your own. Workers inherit it. A prompt is part of the cached prompt
    * prefix when it is in the system prompt or a tool description, so change it once, not per run.
    */
@@ -527,14 +531,14 @@ export interface BudgetState {
   startedAtMs: number;
 }
 
-/** Run and turn lineage attached to sub-agent metadata. */
+/** Run lineage attached to sub-agent metadata: a worker's own workers have its `runId` as their `parentRunId`. */
 export interface SubAgentRunIds {
-  /** Stable id for this worker batch/run (`newRunId`). */
+  /** The id of this worker call's run. */
   runId?: string;
-  /** Stable id for this worker turn (`newTurnId`). */
+  /** One more id of this worker call (`newTurnId`). */
   turnId?: string;
-  /** Parent run id when known (opaque, forwarded when the host exposes one). */
+  /** The run that started the worker: the calling agent's run in progress, or the calling worker's `runId`. Unset when the call came from outside a run. */
   parentRunId?: string;
-  /** Root run id when known (opaque, forwarded when the host exposes one). */
+  /** The run at the top of the worker tree: the run of the agent you called. Unset when the call came from outside a run. */
   rootRunId?: string;
 }

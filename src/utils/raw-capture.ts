@@ -1,4 +1,5 @@
 import type { ProviderRawData } from "../types/model.ts";
+import { redactUrlSecrets } from "./cache.ts";
 
 /** How much of the wire exchange `AgentResponse.raw` keeps (see `AgentConfig.captureRaw`). */
 export type CaptureRawMode = false | "redacted" | true;
@@ -53,8 +54,9 @@ function summarizeResponseBody(body: unknown): unknown {
 }
 
 /**
- * Applies the `captureRaw` policy to a provider audit record.
- * - `true`: keep everything (headers are always redacted by the adapters).
+ * Applies the `captureRaw` policy to a provider audit record. In every mode the request URL loses its secrets
+ * (credentials, and query values such as `?api-key=`), as headers always do in the adapters.
+ * - `true`: keep everything else.
  * - `"redacted"` (default): keep URL, method, headers and status, but replace
  *   request/response BODIES with a content-free summary. Prompts, files and
  *   model output never leak through `response.raw` / `toJSON()` into logs.
@@ -64,11 +66,13 @@ export function applyCaptureRaw(
   raw: ProviderRawData | undefined,
   mode: CaptureRawMode | undefined
 ): ProviderRawData | undefined {
-  if (!raw || mode === true) return raw;
+  if (!raw) return raw;
+  const url = typeof raw.request?.url === "string" ? redactUrlSecrets(raw.request.url) : raw.request?.url;
+  if (mode === true) return raw.request && url !== raw.request.url ? { ...raw, request: { ...raw.request, url } } : raw;
   const redactedMode = mode !== false; // undefined -> default "redacted"
   const request = raw.request
     ? {
-        url: raw.request.url,
+        url,
         method: raw.request.method,
         headers: redactedMode ? raw.request.headers : {},
         body: redactedMode ? summarizeRequestBody(raw.request.body) : null,
@@ -80,6 +84,7 @@ export function applyCaptureRaw(
         statusText: raw.response.statusText,
         headers: redactedMode ? raw.response.headers : {},
         body: redactedMode ? summarizeResponseBody(raw.response.body) : null,
+        ...(redactedMode && raw.response.badFrames !== undefined ? { badFrames: raw.response.badFrames } : {}),
       }
     : undefined;
   return { request, ...(response ? { response } : {}) } as ProviderRawData;

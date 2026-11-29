@@ -3,6 +3,7 @@ import type { ToolDefinition } from "../src/index.ts";
 import { tool } from "../src/index.ts";
 import { toStandardToolDeclarations } from "../src/tools/tool.ts";
 import { executeToolCalls } from "../src/tools/executor.ts";
+import { toJsonSafe } from "../src/utils/serialization.ts";
 import { z } from "zod";
 
 describe("Tools & Parallel Execution", () => {
@@ -317,6 +318,68 @@ describe("tool result hygiene", () => {
     expect(text).not.toContain('"stack"');
     expect(text).toContain("[redacted-path]");
     expect((r.result as any).errors[0].error.name).toBe("Error");
+  });
+});
+
+describe("a `__proto__` key in model output", () => {
+  const parsed = () => JSON.parse('{"__proto__":{"polluted":true},"a":2}');
+
+  it("stays a plain key when copied for a log, and sets no prototype", () => {
+    const out = toJsonSafe(parsed()) as Record<string, unknown>;
+    expect(Object.keys(out)).toEqual(["__proto__", "a"]);
+    expect(JSON.stringify(out)).toBe('{"__proto__":{"polluted":true},"a":2}');
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect((out as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
+  it("stays a plain key in a tool result the model sees", async () => {
+    const [r] = await executeToolCalls({
+      tools: { t: tool({ name: "t", description: "d", input: z.object({}), execute: () => ({ data: parsed() }) }) },
+      toolCalls: [{ id: "c1", name: "t", arguments: {} }],
+    });
+    const data = (r!.result as { data: Record<string, unknown> }).data;
+    expect(JSON.stringify(r!.result)).toBe('{"data":{"__proto__":{"polluted":true},"a":2}}');
+    expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
+  });
+});
+
+describe("absolute paths in tool errors", () => {
+  const leaks = [
+    "open '/tmp/upload-123/data.csv'",
+    "cannot write /var/lib/app/db.sqlite",
+    "at run (/app/src/worker.js:10:3)",
+    "EACCES /root/.ssh/id_rsa",
+    "mount=/mnt/data/x",
+    "/opt/models/m.bin missing",
+    "loading file:///srv/www/index.html",
+    "share \\\\fileserver\\finance\\q3.xlsx locked",
+    "C:\\Users\\ann\\key.pem and D:/work/a.txt",
+  ];
+  const secrets = ["/tmp/upload", "/var/lib", "/app/src", "/root/", "/mnt/data", "/opt/models", "/srv/www", "fileserver", "Users", "D:/work"];
+  const thrown = (message: string) =>
+    executeToolCalls({
+      tools: { t: tool({ name: "t", description: "d", input: z.object({}), execute: () => { throw new Error(message); } }) },
+      toolCalls: [{ id: "c1", name: "t", arguments: {} }],
+    }).then((r) => String(r[0]!.result));
+
+  it("are removed from a thrown error, whatever the system", async () => {
+    const text = await thrown(leaks.join("; "));
+    for (const s of secrets) expect(text).not.toContain(s);
+    expect(text.match(/\[redacted-path\]/g)?.length).toBe(10);
+    expect(text).toContain("[redacted-path]:10:3"); // the position after a path stays
+  });
+
+  it("are removed from errors nested in a result too", async () => {
+    const [r] = await executeToolCalls({
+      tools: { t: tool({ name: "t", description: "d", input: z.object({}), execute: () => ({ errors: [new Error("cannot open /var/run/app.sock")] }) }) },
+      toolCalls: [{ id: "c1", name: "t", arguments: {} }],
+    });
+    expect(JSON.stringify(r!.result)).toContain('"message":"cannot open [redacted-path]"');
+  });
+
+  it("leave web URLs, fractions and slashes between words alone", async () => {
+    const kept = "GET https://api.example.com/v1/models/home/x failed; 1/2 of the rows and/or columns";
+    expect(await thrown(kept)).toContain(kept);
   });
 });
 

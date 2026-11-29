@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "bun:test";
+import { describe, it, expect, afterEach, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,6 +6,8 @@ import { z } from "zod";
 import { Agent, tool, ValidationError, ConfigError, createGenericModelSpec } from "../src/index.ts";
 import { sessionDirFor } from "../src/session/store.ts";
 import { buildDynamicWorkerConfig, buildSubAgentConfig } from "../src/agent/worker.ts";
+import { reserveSpawn } from "../src/agent/delegation.ts";
+import { executeToolCalls } from "../src/tools/executor.ts";
 import { sseFrame } from "./helpers.ts";
 
 const roots: string[] = [];
@@ -18,6 +20,14 @@ afterEach(() => {
   while (roots.length) fs.rmSync(roots.pop()!, { recursive: true, force: true });
 });
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+// Removes the notes that the workers' runs ended, as a crash right after a worker saved its answer leaves its folder.
+const loseRunEnds = (root: string): void => {
+  const workers = path.join(sessionDirFor(root, "p1"), "workers");
+  for (const d of fs.readdirSync(workers)) {
+    const f = path.join(workers, d, "journal.ndjson");
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("\n").filter((l) => !l.startsWith('{"t":"end"')).join("\n"));
+  }
+};
 
 const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
 // The same text as a streamed or a plain reply, whichever the request asks for.
@@ -222,6 +232,31 @@ describe("worker registry: spawn, message, close, list", () => {
   });
 });
 
+describe("worker registry: maxTotalSubagents", () => {
+  it("does not count a spawn whose worker could not be made", async () => {
+    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 1 } });
+    const build = spyOn(Object.getPrototypeOf(parent.workers), "build").mockImplementationOnce(async () => {
+      throw new Error("no worker today");
+    });
+    try {
+      const failed = await parent.workers.spawn(spec).then(() => "spawned", (e: Error) => e.message);
+      expect(failed).toBe("no worker today");
+      expect((await parent.workers.spawn(spec)).text).toBe("echo:find x");
+    } finally {
+      build.mockRestore();
+    }
+  });
+
+  it("does not count a spawn refused for another budget", async () => {
+    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 2, maxTotalTokens: 10 } });
+    const state = reserveSpawn(parent, 0); // the parent's budget counters
+    state.totalTokens = 20;
+    const refused = await parent.workers.spawn(spec).then(() => undefined, (e: Error) => e);
+    expect(refused?.name).toBe("BudgetExceededError");
+    expect(state.spawned).toBe(0);
+  });
+});
+
 describe("worker registry: exactly once across a crash", () => {
   it("a replayed spawn finds its worker and returns the saved answer without running it again", async () => {
     const root = tmp();
@@ -255,6 +290,44 @@ describe("worker registry: exactly once across a crash", () => {
     expect(restarted.workers.list()).toHaveLength(1);
   });
 
+  it("a replayed spawn whose worker answered just before the crash returns that answer, not an error", async () => {
+    const root = tmp();
+    let requests = 0;
+    const handler: Handler = (body) => (requests++, reply("answer", body));
+    const first = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
+    loseRunEnds(root); // the answer was saved, the note that the run ended was not
+    const replay = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
+    expect([replay.id, replay.text, replay.error]).toEqual([first.id, "answer", undefined]);
+    expect(requests).toBe(1);
+  });
+
+  it("a replayed spawn whose worker a tool stopped gives the same reply, with or without the run's end saved", async () => {
+    const root = tmp();
+    let requests = 0;
+    const halt = tool({ description: "d", input: z.object({}), execute: (_i, c) => c.stop("enough") });
+    const handler: Handler = () => (requests++, json({ id: "r", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: "halting", tool_calls: [{ id: "h1", type: "function", function: { name: "halt", arguments: "{}" } }] } }], usage }));
+    const extra = { dynamicSubagents: { model: "groq/w", maxSpawn: 4, tools: { halt } } };
+    const stopped = { ...spec, tools: ["halt"] };
+    const first = await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" });
+    expect([first.text, first.error]).toEqual(["halting", undefined]);
+    expect((await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" })).text).toBe("halting");
+    loseRunEnds(root);
+    const replay = await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" });
+    expect([replay.text, replay.error, replay.metadata.finishReason]).toEqual(["halting", undefined, "stopped"]);
+    expect(requests).toBe(1);
+  });
+
+  it("a replayed message whose run failed is an error again, never the worker's earlier answer", async () => {
+    const root = tmp();
+    const handler: Handler = (body) =>
+      lastUser(body) === "break" ? new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 }) : reply("earlier", body);
+    const { id } = await mk(root, handler).workers.spawn(spec);
+    expect((await mk(root, handler).workers.message(id, "break", { callId: "m1" })).error).toBeDefined();
+    const replay = await mk(root, handler).workers.message(id, "break", { callId: "m1" });
+    expect(replay.text).not.toContain("earlier");
+    expect(replay.error).toContain("did not finish before the restart (failed)");
+  });
+
   it("a replayed message returns the answer already given, a new message with the same text runs", async () => {
     const root = tmp();
     let requests = 0;
@@ -285,6 +358,15 @@ const toolMessages = (body: any): string[] => body.messages.filter((m: any) => m
 const ctx = { toolCallId: "call_x", log: () => {}, stop: () => { throw new Error("stop"); } } as any;
 
 describe("the subagents tool", () => {
+  it("reports a bad request as an error result, with the same text for the model", async () => {
+    const parent = mk(undefined, echo);
+    const [r] = await executeToolCalls({
+      tools: { subagents: parent.tools["subagents"]! },
+      toolCalls: [{ id: "c1", name: "subagents", arguments: { command: "spawn", task: "x" } }],
+    });
+    expect([r?.isError, String(r?.result)]).toEqual([true, `Error: spawn needs "name". Example: {"command":"spawn","name":"researcher","task":"Do the work."}`]);
+  });
+
   it("lets the model spawn a worker: plain header + text back, usage rolled into the run", async () => {
     const seen: any[] = [];
     const parent = mk(tmp(), (body) => {
@@ -308,8 +390,8 @@ describe("the subagents tool", () => {
     const run = (args: Record<string, unknown>) => parent.tools["subagents"]!.execute(args, ctx) as Promise<unknown>;
 
     expect(await run({ command: "list" })).toBe("Open workers:\nnone\n\nFinished turns of this conversation (history: N copies turns 1 to N):\nnone yet");
-    expect(await run({ command: "spawn", task: "x" })).toContain('Error: spawn needs "name"');
-    expect(await run({ command: "message", id: "ghost-1", task: "x" })).toContain('Error: No worker with id "ghost-1"');
+    expect(String(await run({ command: "spawn", task: "x" }))).toContain('Error: spawn needs "name"');
+    expect(String(await run({ command: "message", id: "ghost-1", task: "x" }))).toContain('Error: No worker with id "ghost-1"');
 
     await parent.run("first question");
     const spawned = String(await run({ command: "spawn", name: "r", task: "hello", tools: ["lookup"], history: 1 }));

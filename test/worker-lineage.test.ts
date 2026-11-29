@@ -1,0 +1,124 @@
+import { describe, it, expect } from "bun:test";
+import { Agent, type StreamEvent, type SubAgentExecutionMetadata } from "../src/index.ts";
+import { sseFrame } from "./helpers.ts";
+
+// Worker events name the tool call that started the worker, and worker metadata carries its run lineage: the run that
+// started it (`parentRunId`) and the run at the top of the tree (`rootRunId`), handed down to the workers it starts.
+const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+type Call = { id: string; name: string; args: Record<string, unknown> };
+// One reply, streamed when the request asks for it: tool calls, or text.
+const reply = (body: any, answer: string | Call[]): Response => {
+  const calls = typeof answer === "string" ? undefined : answer.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } }));
+  const finish = calls ? "tool_calls" : "stop";
+  if (!body.stream)
+    return new Response(JSON.stringify({ id: "r", choices: [{ message: { role: "assistant", content: calls ? null : answer, ...(calls ? { tool_calls: calls } : {}) }, finish_reason: finish }], usage }), {
+      status: 200,
+    });
+  const delta = calls ? { tool_calls: calls.map((c, index) => ({ index, ...c })) } : { content: answer };
+  return new Response(sseFrame({ id: "r", choices: [{ delta }] }) + sseFrame({ id: "r", choices: [{ delta: {}, finish_reason: finish }], usage }) + "data: [DONE]\n\n", {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
+};
+const answered = (body: any) => body.messages.some((m: { role: string }) => m.role === "tool");
+const spawn = (id: string): Call => ({ id, name: "subagents", args: { command: "spawn", name: "digger", instructions: "Dig.", task: "dig" } });
+// Every model: the root ("p") makes `rootCalls` once; the helper ("h") calls `deep` once when `nested`; the others answer.
+const fetchFor = (rootCalls: Call[], nested = false) =>
+  (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    if (body.model === "p") return reply(body, answered(body) ? "done" : rootCalls);
+    if (body.model === "h") return reply(body, nested && !answered(body) ? [{ id: "call_deep", name: "deep", args: { task: "go deeper" } }] : "helped");
+    return reply(body, `${body.model} answer`);
+  }) as unknown as typeof fetch;
+const base = { apiKey: "k", baseUrl: "https://example.test/v1" };
+// The root agent: a fixed worker `helper` (with its own fixed worker `deep`) and dynamic workers.
+const setup = (rootCalls: Call[], nested = false) => {
+  const fetch = fetchFor(rootCalls, nested);
+  const envelopes: SubAgentExecutionMetadata[] = []; // what the helper's own workers report, seen by its afterTool hook
+  const deep = new Agent({ ...base, name: "deep", description: "d", model: "groq/d", fetch });
+  const helper = new Agent({
+    ...base,
+    name: "helper",
+    description: "h",
+    model: "groq/h",
+    fetch,
+    subagents: [deep],
+    hooks: { afterTool: (_call, r) => void envelopes.push(...((r.result as { _subagentMetadata?: SubAgentExecutionMetadata[] })._subagentMetadata ?? [])) },
+  });
+  const root = new Agent({ ...base, model: "groq/p", fetch, subagents: [helper], dynamicSubagents: { model: "groq/w", maxSpawn: 4 } });
+  return { root, envelopes };
+};
+const lastRunId = (agent: Agent) => agent.runMarks.at(-1)?.id;
+
+describe("worker events", () => {
+  it("name the tool call that started each worker, also for parallel calls of one worker", async () => {
+    const { root } = setup([
+      { id: "call_a", name: "helper", args: { task: "one" } },
+      { id: "call_b", name: "helper", args: { task: "two" } },
+      spawn("call_c"),
+    ]);
+    const events: StreamEvent[] = [];
+    await root.stream("go", { onEvent: (e) => events.push(e) }).result();
+    const complete = events.filter((e) => e.type === "subagent_complete");
+    expect(complete.map((e) => [e.subagent?.name, e.toolCallId]).sort()).toEqual([
+      ["digger", "call_c"],
+      ["helper", "call_a"],
+      ["helper", "call_b"],
+    ]);
+    for (const done of complete) {
+      const deltas = events.filter((e) => e.type === "subagent_delta" && e.subagentTrackingId === done.subagent?.trackingId);
+      expect(deltas.length).toBeGreaterThan(0);
+      expect(new Set(deltas.map((e) => e.toolCallId))).toEqual(new Set([done.toolCallId]));
+    }
+  });
+});
+
+describe("worker lineage", () => {
+  it("gives a fixed and a dynamic worker the run that started them as parent and root", async () => {
+    const { root } = setup([{ id: "call_a", name: "helper", args: { task: "one" } }, spawn("call_c")]);
+    const res = await root.run("go");
+    const runId = lastRunId(root);
+    expect(runId).toBeDefined();
+    expect(res.subagents.map((s) => [s.name, s.parentRunId, s.rootRunId])).toEqual([
+      ["helper", runId, runId],
+      ["digger", runId, runId],
+    ]);
+    expect(res.subagents.every((s) => typeof s.runId === "string" && s.runId !== runId)).toBe(true);
+  });
+
+  it("hands the root run down: a worker's own worker has the worker's run as parent", async () => {
+    const { root, envelopes } = setup([{ id: "call_a", name: "helper", args: { task: "one" } }], true);
+    const res = await root.run("go");
+    const helperRun = res.subagents[0]?.runId;
+    expect(envelopes.map((s) => [s.name, s.parentRunId, s.rootRunId])).toEqual([["deep", helperRun, lastRunId(root)]]);
+  });
+
+  it("hands the root run down through dynamic workers too", async () => {
+    const seen: SubAgentExecutionMetadata[] = []; // workers inherit the hook, so it sees every level
+    const lastUser = (body: any) => [...body.messages].reverse().find((m: { role: string }) => m.role === "user")?.content;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (body.model === "p") return reply(body, answered(body) ? "done" : [spawn("call_c")]);
+      const nest = lastUser(body) === "dig" && !answered(body);
+      return reply(body, nest ? [{ id: "call_n", name: "subagents", args: { command: "spawn", name: "deeper", instructions: "Dig.", task: "dig deeper" } }] : "found");
+    }) as unknown as typeof globalThis.fetch;
+    const root = new Agent({
+      ...base,
+      model: "groq/p",
+      fetch,
+      dynamicSubagents: { model: "groq/w", maxSpawn: 4 },
+      hooks: { afterTool: (_call, r) => void seen.push(...((r.result as { _subagentMetadata?: SubAgentExecutionMetadata[] })._subagentMetadata ?? [])) },
+    });
+    await root.run("go");
+    const digger = seen.find((s) => s.name === "digger");
+    const deeper = seen.find((s) => s.name === "deeper");
+    expect([digger?.parentRunId, digger?.rootRunId]).toEqual([lastRunId(root), lastRunId(root)]);
+    expect([deeper?.parentRunId, deeper?.rootRunId]).toEqual([digger?.runId, lastRunId(root)]);
+  });
+
+  it("is unset for a worker started outside a run", async () => {
+    const { root } = setup([]);
+    const r = await root.workers.spawn({ name: "digger", instructions: "Dig.", task: "dig" });
+    expect([typeof r.metadata.runId, r.metadata.parentRunId, r.metadata.rootRunId]).toEqual(["string", undefined, undefined]);
+  });
+});

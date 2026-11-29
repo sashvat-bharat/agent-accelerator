@@ -66,12 +66,19 @@ export function toJsonSafe(value: unknown, seen: WeakSet<object> = new WeakSet<o
 
     const output: Record<string, unknown> = {};
     for (const key of Object.keys(value as object)) {
-      output[key] = toJsonSafe((value as Error & Record<string, unknown>)[key], seen);
+      setOwn(output, key, toJsonSafe((value as Error & Record<string, unknown>)[key], seen));
     }
     return output;
   } finally {
     seen.delete(value as object);
   }
+}
+
+/** Sets `key` as an own property of `target`, also `__proto__` (a plain assignment would replace the object's prototype and drop the key). */
+export function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__")
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  else target[key] = value;
 }
 
 /**

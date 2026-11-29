@@ -93,8 +93,9 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
             return describeWorkers(agent);
         }
       } catch (err) {
-        // A bad request is feedback for the model; anything else (budget, configuration) is a real failure.
-        if (err instanceof ValidationError) return `Error: ${err.message}`;
+        // A bad request goes back to the model as an error result it can fix. Anything else (budget, configuration) is
+        // thrown, and the executor reports it as a tool error with its details.
+        if (err instanceof ValidationError) return makeSubagentResult(`Error: ${err.message}`, [], true);
         throw err;
       }
     },

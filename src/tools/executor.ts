@@ -1,7 +1,7 @@
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, ToolExecutionContext } from "../types/tool.ts";
 import { noop } from "../utils/noop.ts";
 import { makeMediaPart, mediaValueOf } from "../utils/media-part.ts";
-import { toJsonSafe } from "../utils/serialization.ts";
+import { setOwn, toJsonSafe } from "../utils/serialization.ts";
 import { ConfigError } from "../types/errors.ts";
 import { isTransientError } from "../utils/errors.ts";
 import { isSubagentResult, makeSubagentResult } from "./subagent-result.ts";
@@ -14,6 +14,8 @@ import { isTruncatedArguments } from "../types/tool.ts";
 import { telemetryBus } from "../telemetry.ts";
 import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
+import { TOOL_IDENTITY } from "./tool.ts";
+import { zodToJsonSchema } from "./schema.ts";
 
 export interface ExecuteToolsOptions {
   tools: Record<string, ToolDefinition>;
@@ -34,9 +36,10 @@ export interface ExecuteToolsOptions {
   onResult?: (result: ToolResultRecord) => void;
   /** Opens the log file of one call (only when the Agent persists to a folder); the executor writes its steps into it and `ctx.log` writes through it. */
   openToolLog?: (call: ToolCallRecord, sessionId: string | undefined) => ToolLogWriter | undefined;
-  /** Forwards live sub-agent deltas (realtime worker thinking/text) to the caller. */
+  /** Forwards live sub-agent deltas (realtime worker thinking/text) to the caller, each with the id of the tool call that started the worker. */
   onSubagentEvent?: (event: {
     trackingId: string;
+    toolCallId?: string;
     delta?: string;
     thinkingDelta?: string;
     partialText?: string;
@@ -146,23 +149,49 @@ function redactUrlCredentials(message: string): string {
 }
 
 /**
+ * An absolute path in an error message: a `file:` URL, a UNC path (`\\\\server\\share`), a drive path (`C:\\` or `C:/`),
+ * or a POSIX path (`/tmp/...`) where a path can begin (after a space, quote, bracket, `=`, `,`, `;` or `:`; never `//`,
+ * so a web URL and its path are kept). A path ends at a space, quote, bracket or `:` (a `:12:5` position stays).
+ */
+const ABSOLUTE_PATH =
+  /\bfile:[^\s"'`<>)\]},;]+|\\\\[^\s"'`<>\\]+\\[^\s"'`<>:;,)\]}]*|\b[A-Za-z]:[\\/][^\s"'`<>:;,)\]}]*|(?<=^|[\s"'`([{=<>,;:])\/(?!\/)[^\s"'`<>:;,)\]}]+/gi;
+
+/**
  * Redacts secrets and machine-local details from an error message before it
  * is sent back to the model: credentials in URLs/connection strings
- * (`scheme://...@` → `scheme://[redacted]@`) and absolute file paths
- * (`/home/...`, `/Users/...`, `C:\...` → `[redacted-path]`).
+ * (`scheme://...@` → `scheme://[redacted]@`) and every absolute file path
+ * (POSIX, Windows, UNC and `file:` → `[redacted-path]`).
  */
 function sanitizeErrorMessage(message: string): string {
-  let out = redactUrlCredentials(message);
-  out = out.replace(/\/home\/[^\s"'`:;,)]*/g, "[redacted-path]");
-  out = out.replace(/\/Users\/[^\s"'`:;,)]*/g, "[redacted-path]");
-  out = out.replace(/[A-Za-z]:\\[^\s"'`:;,)]*/g, "[redacted-path]");
-  return out;
+  return redactUrlCredentials(message).replace(ABSOLUTE_PATH, "[redacted-path]");
 }
 
-// The tool's `maxResultChars` or the 20000 default; in: runSingle, out: the cap on a result kept for the model.
+// The tool's `maxResultChars` (`Infinity` = no cap) or the 20000 default; in: runSingle, out: the cap on a result kept for the model.
 function resultCharLimit(toolDef: ToolDefinition): number {
+  if (Number(toolDef.maxResultChars) === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
   const configured = integerOption(toolDef.maxResultChars);
   return configured && configured > 0 ? configured : DEFAULT_MAX_RESULT_CHARS;
+}
+
+/** The JSON schema text of each Zod `input`, made once: what a schema error shows the model as the expected parameters. */
+const expectedSchemas = new WeakMap<object, string>();
+
+// The tool's parameters as JSON for a schema error, at most 800 characters: its `parameters`, else its Zod `input` converted (cached); in: runSingle, out: the `{{expected}}` of toolSchemaError.
+function expectedParameters(toolDef: ToolDefinition): string | undefined {
+  if (toolDef.parameters && typeof toolDef.parameters === "object")
+    return JSON.stringify(toolDef.parameters).slice(0, 800);
+  const input = toolDef.input;
+  if (!input || typeof input !== "object") return undefined;
+  let text = expectedSchemas.get(input);
+  if (text === undefined) {
+    try {
+      text = JSON.stringify(zodToJsonSchema(input)).slice(0, 800);
+    } catch {
+      text = ""; // a schema that cannot be converted: the error text alone still tells the model what is wrong
+    }
+    expectedSchemas.set(input, text);
+  }
+  return text || undefined;
 }
 
 // Cuts a string to the limit and appends a `[Truncated: ...]` note; in: runSingle, out: the capped result.
@@ -189,7 +218,7 @@ function scrubErrors(value: unknown, depth = 0): unknown {
       out[key] = sanitizeErrorMessage(v);
       continue;
     }
-    out[key] = scrubErrors(v, depth + 1);
+    setOwn(out, key, scrubErrors(v, depth + 1));
   }
   return out;
 }
@@ -216,7 +245,7 @@ function stableSerialize(value: unknown, seen = new Set<unknown>()): string {
 
 /** Fingerprint identifying an identical tool call (name + canonical args). */
 export function toolCallFingerprint(call: ToolCallRecord): string {
-  return `${call.name}\u0000${stableSerialize(call.arguments ?? {})}`;
+  return `${normalizeToolName(call.name)}\u0000${stableSerialize(call.arguments ?? {})}`;
 }
 
 /**
@@ -428,6 +457,20 @@ class Semaphore {
   }
 }
 
+/** The slots of each tool that sets `maxConcurrency`, for the whole process: every copy of one `tool()` definition shares them (a plain tool object, its `execute` function). */
+const toolSlots = new WeakMap<object, Semaphore>();
+
+// The slots a tool's calls share, created on first use; undefined for a tool without `maxConcurrency`; in: runSingle, out: the semaphore.
+function toolSlotsOf(def: ToolDefinition): Semaphore | undefined {
+  const limit = integerOption(def.maxConcurrency);
+  if (!limit || limit <= 0) return undefined;
+  const key: unknown = Reflect.get(def, TOOL_IDENTITY) ?? def.execute;
+  if (!key || (typeof key !== "object" && typeof key !== "function")) return undefined;
+  let slots = toolSlots.get(key);
+  if (!slots) toolSlots.set(key, (slots = new Semaphore(limit)));
+  return slots;
+}
+
 // Waits the retry backoff, rejecting `Tool execution aborted` as soon as the run aborts; in: runSingle's retry loop, out: nothing.
 function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -461,17 +504,30 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   });
 }
 
-// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal); in: runSingle, out: the tool's result or a thrown timeout/abort.
+// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), and calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends; in: runSingle, out: the tool's result or a thrown timeout/abort.
 async function executeAttempt(
   toolDef: ToolDefinition,
   parsedInput: unknown,
   context: ToolExecutionContext,
-  timeoutMs: number | undefined
+  timeoutMs: number | undefined,
+  onSettled?: () => void
 ): Promise<unknown> {
-  if (!timeoutMs || timeoutMs <= 0) {
-    return raceAbort(Promise.resolve(toolDef.execute(parsedInput as never, context)), context.signal);
-  }
+  // Starts the tool's own work; `onSettled` runs when that work really ends, also after a timeout or an abort stopped waiting for it.
+  const start = (ctx: ToolExecutionContext): Promise<unknown> => {
+    const running = (async () => toolDef.execute(parsedInput as never, ctx))();
+    if (onSettled) running.then(onSettled, onSettled);
+    return running;
+  };
+  if (!timeoutMs || timeoutMs <= 0) return raceAbort(start(context), context.signal);
+  return executeWithTimeout(start, context, timeoutMs);
+}
 
+// Runs one attempt against `timeoutMs`: the tool's signal aborts when the time is up or the run aborts; in: executeAttempt, out: the tool's result or a timeout error.
+async function executeWithTimeout(
+  start: (ctx: ToolExecutionContext) => Promise<unknown>,
+  context: ToolExecutionContext,
+  timeoutMs: number
+): Promise<unknown> {
   const controller = new AbortController();
   const parentAbort = () => controller.abort();
   context.signal?.addEventListener("abort", parentAbort, { once: true });
@@ -492,10 +548,7 @@ async function executeAttempt(
         reject(makeTimeoutError());
       }, timeoutMs);
     });
-    const result = await Promise.race([
-      raceAbort(Promise.resolve(toolDef.execute(parsedInput as never, executionContext)), context.signal),
-      timeout,
-    ]);
+    const result = await Promise.race([raceAbort(start(executionContext), context.signal), timeout]);
     // A resolved promise can beat a timer callback even when the event loop
     // has already crossed the deadline. Enforce the wall-clock deadline too.
     if (nowMs() - startedAt >= timeoutMs) {
@@ -537,7 +590,7 @@ async function resolveToolContent(
   return { text: truncateResultString(text, charLimit), parts };
 }
 
-// Runs the `afterTool` hook on one finished call: it may replace the result and/or `isError` (a delegation envelope keeps its brand and worker metadata); a failing hook keeps the original result and warns on the bus; in: runAndReport, out: the result record that is journaled and shown to the model.
+// Runs the `afterTool` hook on one finished call: it may replace the result (which drops the old media), the media (`parts`) and/or `isError` (a delegation envelope keeps its brand and worker metadata); a failing hook keeps the original result and warns on the bus; in: runAndReport, out: the result record that is journaled and shown to the model.
 async function applyAfterTool(
   hook: NonNullable<AgentHooks["afterTool"]>,
   call: ToolCallRecord,
@@ -555,6 +608,11 @@ async function applyAfterTool(
             result.result._subagentMetadata
           )
         : decision.result;
+      delete next.parts; // a replaced result never sends the old pictures (a hook that redacts a result redacts them too)
+    }
+    if (Array.isArray(decision.parts)) {
+      if (decision.parts.length > 0) next.parts = decision.parts;
+      else delete next.parts;
     }
     if (typeof decision.isError === "boolean") next.isError = decision.isError;
     return next;
@@ -594,17 +652,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
   } = options;
   assertNoToolCollisions(tools);
   const globalSemaphore = new Semaphore(DEFAULT_TOOL_CONCURRENCY);
-  const perToolSemaphores = new Map<string, Semaphore>();
-
-  const getToolSemaphore = (name: string, definition: ToolDefinition): Semaphore => {
-    const existing = perToolSemaphores.get(name);
-    if (existing) return existing;
-    const configured = integerOption(definition.maxConcurrency);
-    const limit = configured && configured > 0 ? configured : DEFAULT_TOOL_CONCURRENCY;
-    const semaphore = new Semaphore(limit);
-    perToolSemaphores.set(name, semaphore);
-    return semaphore;
-  };
 
   const scope = { agentName, sessionId };
   const hookCtx = { agentName, sessionId, signal };
@@ -653,7 +700,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     }
 
     let releaseGlobal: (() => void) | undefined;
-    let releaseTool: (() => void) | undefined;
+    let releaseSlot: (() => void) | undefined; // a `maxConcurrency` slot not yet handed to a running attempt
     let executionStartTime = startTime;
     // Set by `ctx.stop(reason)`: the call's result becomes the reason and the run ends after this batch.
     let stopReason: string | undefined;
@@ -716,14 +763,13 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       }
 
       releaseGlobal = await globalSemaphore.acquire(signal);
-      releaseTool = await getToolSemaphore(resolved.name, toolDef).acquire(signal);
 
       const context: ToolExecutionContext = {
         toolCallId: call.id,
         agentName,
         signal,
         sessionId,
-        onSubagentEvent,
+        ...(onSubagentEvent ? { onSubagentEvent: (event) => onSubagentEvent({ ...event, toolCallId: call.id }) } : {}),
         stop: (reason: string): never => {
           stopReason ??= String(reason);
           throw new ToolStopSignal();
@@ -745,10 +791,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             callArguments && typeof callArguments === "object" && !Array.isArray(callArguments)
               ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
               : typeof callArguments;
-          const expectedParams =
-            toolDef.parameters && typeof toolDef.parameters === "object"
-              ? JSON.stringify(toolDef.parameters).slice(0, 800)
-              : undefined;
+          const expectedParams = expectedParameters(toolDef);
           const detail = parseRes.error.message;
           const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
           trace("call_blocked", "warn", { reason: "schema_validation", detail: parseRes.error.message });
@@ -774,6 +817,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       const isIdempotent = toolDef.idempotent === true;
       const maxAttempts = configuredTries && configuredTries > 0 ? configuredTries : isIdempotent ? 3 : 1;
       const timeoutMs = numericOption(toolDef.timeoutMs);
+      // `maxConcurrency`: a slot shared by every agent of the process, taken only by a call that will run (a schema
+      // error never waits for one) and held until the tool's own work ends.
+      const slots = toolSlotsOf(toolDef);
+      releaseSlot = await slots?.acquire(signal);
       // Telemetry starts when the tool body is about to run, excluding queue
       // wait and schema validation. Retries/backoff remain part of this call.
       executionStartTime = nowMs();
@@ -785,7 +832,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         attempts = attempt;
         trace("attempt_started", "info", { attempt, maxAttempts });
         try {
-          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs);
+          releaseSlot ??= await slots?.acquire(signal); // a retry waits for a free slot again
+          const settled = releaseSlot;
+          releaseSlot = undefined; // from here the attempt frees it when the tool's own work ends
+          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled);
           break;
         } catch (caught) {
           const err = caught as ThrownError | undefined;
@@ -859,7 +909,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           id: call.id,
           name: resolved.name,
           result: rawResult,
-          isError: false,
+          isError: rawResult.isError === true,
           durationMs: elapsedMs(executionStartTime),
         };
       }
@@ -937,7 +987,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         durationMs: elapsedMs(executionStartTime),
       };
     } finally {
-      releaseTool?.();
+      releaseSlot?.();
       releaseGlobal?.();
     }
   };

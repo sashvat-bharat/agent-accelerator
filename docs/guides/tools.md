@@ -32,7 +32,7 @@ const res = await agent.run("Where is order A-1001?");
 console.log(res.text, res.toolCalls.length);
 ```
 
-Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. You can also pass an array of tools and give each a `name`. The name a model asks for is looked up among your own tools only, so a call to `constructor` or `toString` is an unknown tool.
+Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. A key is the name when the tool has none of its own, so it must match too: an agent with `tools: { "get.status": ... }` throws `ConfigError` when it is created. You can also pass an array of tools and give each a `name`. The name a model asks for is looked up among your own tools only, so a call to `constructor` or `toString` is an unknown tool.
 
 ## Tool options
 
@@ -44,10 +44,10 @@ Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. You ca
 | `timeoutMs` | A best-effort deadline for one attempt. Honour `ctx.signal` to really stop. |
 | `idempotent` | `true` if running it twice is harmless. It allows retries and safe replay. |
 | `maxAttempts` | How many attempts a transient failure gets. |
-| `maxConcurrency` | How many calls of this tool run at once. |
+| `maxConcurrency` | How many calls of this tool run at once in the whole process: across runs, sessions, agents and worker copies that share the tool. |
 | `repeatable` | Allow the same call several times in a row. |
 | `replay` | `"safe"` means it may run again after a crash. |
-| `maxResultChars` | Longest string result kept for the model. Default 20,000. |
+| `maxResultChars` | Longest string result kept for the model. Default 20,000. `Infinity` keeps the whole result. |
 | `redactError` | Rewrites an error message before the model sees it. |
 | `strict` | Passed on to providers that support strict schemas. |
 
@@ -56,13 +56,13 @@ Every option is in the [Reference](../reference.md#tool-definition). Your functi
 ## What happens when a tool is called
 
 1. **The name** is matched exactly, then ignoring case and format. A near miss tells the model "Did you mean…?".
-2. **The arguments** are checked against your schema. A failure goes back to the model so it can fix the call. A call whose streamed JSON was cut off never runs, also when the provider opened it with empty arguments (`{}`). Arguments that a server sends as an object instead of JSON text (some OpenAI-compatible servers do) are taken as they are; any other value (a list, a number) is unusable and the call never runs.
-3. **Concurrency.** Up to 8 tools run at once, plus your `maxConcurrency` per tool.
+2. **The arguments** are checked against your schema. A failure goes back to the model so it can fix the call, with the error and the parameters the tool expects (from `parameters`, or made from the Zod `input`). A call whose streamed JSON was cut off never runs, also when the provider opened it with empty arguments (`{}`). Arguments that a server sends as an object instead of JSON text (some OpenAI-compatible servers do) are taken as they are; any other value (a list, a number) is unusable and the call never runs.
+3. **Concurrency.** Up to 8 tools of one batch run at once. A tool with `maxConcurrency` shares that many slots across the whole process (every copy of one `tool()` counts as the same tool). A call takes a slot only once its arguments are valid, and keeps it until its `execute` really ends, also after `timeoutMs` gave up on it, so a tool that ignores `ctx.signal` never runs more often than its limit.
 4. **Attempts.** One attempt by default. `idempotent: true` allows up to 3 for transient failures, and an explicit `maxAttempts` wins. Timeouts are not retried unless you set `maxAttempts`.
-5. **The result** is made JSON-safe and capped. Secrets and file paths are removed from errors. A failure becomes `Error executing <name>: …` plus a short JSON block (error code, attempts, the last progress, a "do not repeat" hint), so the model fixes only what is left. Every result has a `durationMs`, and every call emits `tool.*` events on the telemetry bus.
+5. **The result** is made JSON-safe and capped. Secrets and absolute file paths (POSIX, Windows, UNC and `file:`) are removed from errors; web URLs are kept. A failure becomes `Error executing <name>: …` plus a short JSON block (error code, attempts, the last progress, a "do not repeat" hint), so the model fixes only what is left. Every result has a `durationMs`, and every call emits `tool.*` events on the telemetry bus.
 6. **A stop.** `ctx.stop(reason)` ends the run after the current batch. See [Ask for permission](#ask-for-permission).
 7. **A log.** With `persist: { dir }`, each call also writes `tool-logs/<n>-<tool>.ndjson` in the session folder, including your `ctx.log(message, data?)` lines. The model never sees it.
-8. **A repeat guard.** The third identical call in a row is answered with `repeat_blocked`. `idempotent` and `repeatable` tools are exempt.
+8. **A repeat guard.** The third identical call in a row is answered with `repeat_blocked`. A call is identical when its arguments are the same and its name matches ignoring case and format (`GetStatus` is `get_status`). `idempotent` and `repeatable` tools are exempt.
 
 ## Return an image to the model
 
@@ -194,7 +194,7 @@ const agent = new Agent({
 ```
 
 - **`beforeTool` fails closed.** If the hook throws, the call is blocked and the error is the reason. It runs before a concurrency slot is taken, so a slow approval holds none. A blocked call emits `tool.call_blocked` with `reason: "hook_blocked"`. The model reads `Blocked: <reason>` as an error result. Rewritten arguments are checked against the tool's schema.
-- **`afterTool`** gets a copy of the result and may return `{ result, isError }`. If it throws, the original result is kept and a `hook.error` warning goes to the bus.
+- **`afterTool`** gets a copy of the result and may return `{ result, parts, isError }`. A new `result` drops the pictures and files the tool returned with `toolContent`, so a hook that redacts a result never sends them; `parts` gives the media to send instead (`[]` sends none). If the hook throws, the original result is kept and a `hook.error` warning goes to the bus.
 - **`beforeRequest`** gets a copy of the message list and may return `{ messages, systemPrompt }`. Keep tool calls and their results together. Keep the start of the list stable if you want cache hits.
 - **`beforeRequest` can also replace the saved history** with `{ history }`. The new history is saved at once, sent this turn (unless you also return `messages`), and kept for every later turn and run. Tool calls and results are paired again (a result whose call you cut away is dropped). Messages you keep should be the same objects you were given, so the agent can keep track of where each run starts. A run with nothing left drops out of the turn list.
 - **`beforeRequest` and `onYield` see how full the context is.** `ctx.inputTokens` is the input of the last model request in this conversation (unset before this process made one), and `ctx.contextWindow` is the model's window from the catalog. Write your own policy with them:
