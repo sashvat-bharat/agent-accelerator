@@ -561,9 +561,11 @@ export function findInvalidMessage(messages: unknown): number {
   return -1;
 }
 
-/** Load limits for session snapshots (see {@link MAX_SESSION_MESSAGES} / {@link MAX_SESSION_JSON_BYTES}). */
+/** Load limits for session snapshots: a session over them throws `SessionLoadError` and is not touched. Unset = no limit (the default). */
 export interface SessionLimits {
+  /** Most messages a loaded session may have, the journal's included. */
   maxMessages?: number;
+  /** Largest `session.json` (or single session file) to read, in characters of JSON; the journal is not counted. */
   maxBytes?: number;
 }
 
@@ -581,8 +583,8 @@ function toCacheOption(raw: unknown): CacheOption | undefined {
 
 // Parses any supported snapshot shape (current, legacy pretty JSON, JSONL, ancient) or flags it over-limit; in: raw file text, out: a session, null or OVER_LIMIT.
 function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSession | null | typeof OVER_LIMIT {
-  const maxMessages = limits?.maxMessages ?? MAX_SESSION_MESSAGES;
-  const maxBytes = limits?.maxBytes ?? MAX_SESSION_JSON_BYTES;
+  const maxMessages = limits?.maxMessages ?? Number.POSITIVE_INFINITY;
+  const maxBytes = limits?.maxBytes ?? Number.POSITIVE_INFINITY;
   const text = (raw ?? "").trim();
   if (!text) return null;
   // Oversized payloads are rejected, but flagged as over-limit (NOT corrupt).
@@ -751,13 +753,16 @@ function isLoadableSession(raw: string): boolean {
  */
 function sessionFromPayload(raw: string, file: string, limits?: SessionLimits): PersistedAgentSession | null {
   const res = inspectSessionPayload(raw, limits);
-  if (res.status === "over_limit") {
-    throw new SessionLoadError(
-      `[Agent Accelerator] Session "${file}" exceeds the load limits (maxMessages ${limits?.maxMessages ?? MAX_SESSION_MESSAGES}, maxBytes ${limits?.maxBytes ?? MAX_SESSION_JSON_BYTES}). Raise them via the limits argument or archive the file; it was NOT modified.`,
-      { file }
-    );
-  }
+  if (res.status === "over_limit") throw overLimitError(file, limits);
   return res.session ?? null;
+}
+
+// The SessionLoadError of a session over its load limits (the files are never modified); in: sessionFromPayload and loadSessionDir after the journal, out: the error to throw.
+function overLimitError(file: string, limits: SessionLimits | undefined): SessionLoadError {
+  return new SessionLoadError(
+    `[Agent Accelerator] Session "${file}" exceeds the load limits (maxMessages ${limits?.maxMessages ?? "none"}, maxBytes ${limits?.maxBytes ?? "none"}). Raise them (\`persist.loadLimits\`, or the limits argument) or archive the file; it was NOT modified.`,
+    { file }
+  );
 }
 
 /** Public name of the durable writer (temp file, fsync, `.bak`, atomic rename): a crash or power cut never leaves half-written JSON. */
@@ -995,6 +1000,16 @@ export function resolveMediaPaths(messages: Message[], sessionDir: string): Mess
   return cloned;
 }
 
+// Resolves the `media/…` references of waiting prompts the way `resolveMediaPaths` does for messages (the journal saves their media as files too); in: loadSessionDir, out: the same prompts with absolute paths inside the folder.
+function resolvePendingMedia(pending: SessionPending, sessionDir: string): SessionPending {
+  const one = (w: SessionPendingPrompt): SessionPendingPrompt => {
+    if (typeof w.prompt === "string") return w;
+    const [msg] = resolveMediaPaths([{ role: "user", content: w.prompt }], sessionDir);
+    return msg ? { ...w, prompt: msg.content as ContentPart[] } : w;
+  };
+  return { steer: pending.steer.map(one), queue: pending.queue.map(one) };
+}
+
 /** `<rootDir>/<sessionId>` — one folder per session. Validates traversal. */
 export function sessionDirFor(rootDir: string, sessionId: string): string {
   assertValidSessionId(sessionId);
@@ -1044,7 +1059,7 @@ const JOURNAL_META_KEYS = [
   "subagents",
 ] as const;
 
-// Applies a journal to its snapshot: records of the snapshot's own epoch only, `msg` by index (already-present ones skipped), `run` adds a run boundary, `end` closes one, `usage` replaces the agent's spending totals, `tool` keeps a finished tool result, `pending` replaces the waiting prompts, `meta` replaces config fields, unknown record types ignored; a torn last line is dropped, damage earlier stops the replay with a bus warning; in: the parsed snapshot + journal text, out: loadSessionDir.
+// Applies a journal to its snapshot: records of the snapshot's own epoch only, `msg` by index (already-present ones skipped), `run` adds a run boundary and starts the tool results over (as the live run start does), `end` closes one, `usage` replaces the agent's spending totals, `tool` keeps a finished tool result, `pending` replaces the waiting prompts, `meta` replaces config fields, unknown record types ignored; a torn last line is dropped, damage earlier stops the replay with a bus warning; in: the parsed snapshot + journal text, out: loadSessionDir.
 function replayJournal(snapshot: PersistedAgentSession, text: string, file: string): PersistedAgentSession {
   if (!snapshot.epoch) return snapshot;
   const lines = text.split("\n");
@@ -1101,8 +1116,12 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
       typeof rec.i === "number" &&
       typeof rec.at === "number"
     ) {
-      if (!session.runs?.some((r) => r.id === rec.id))
+      if (!session.runs?.some((r) => r.id === rec.id)) {
         session.runs = [...(session.runs ?? []), { id: rec.id, i: rec.i, at: rec.at }];
+        // The results kept so far belong to earlier runs: with short ids (`call_0`) reused by every run, one of them
+        // would otherwise "finish" a call this run left open after a crash.
+        delete session.tools;
+      }
     } else if (rec.t === "end" && typeof rec.id === "string" && typeof rec.status === "string") {
       const marks = session.runs;
       const mark = marks?.find((r) => r.id === rec.id);
@@ -1150,7 +1169,7 @@ export interface LoadedSessionDir {
 
 /**
  * Loads a session folder (`<dir>/` or `<dir>/session.json`, plus legacy
- * single files). Relative `media/…` refs resolve against the folder.
+ * single files). Relative `media/…` refs resolve against the folder (in messages, and in waiting prompts from the journal).
  * Returns null when nothing loadable exists.
  */
 export function loadSessionDir(sessionPath: string, limits?: SessionLimits): LoadedSessionDir | null {
@@ -1183,7 +1202,9 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
       journal = undefined; // no journal: the snapshot is the whole session
     }
     const data = journal ? replayJournal(snapshot, journal, path.join(dir, JOURNAL_FILE)) : snapshot;
+    if (data.messages.length > (limits?.maxMessages ?? Number.POSITIVE_INFINITY)) throw overLimitError(file, limits); // the journal's messages count too
     data.messages = resolveMediaPaths(data.messages, dir);
+    if (data.pending) data.pending = resolvePendingMedia(data.pending, dir);
     return { session: data, dir };
   } catch (err) {
     if (err instanceof SessionLoadError) throw err;
@@ -1224,11 +1245,6 @@ export function findLatestSessionDir(rootDir: string): string | null {
 // size/version guards, no behavior change otherwise).
 // ---------------------------------------------------------------------------
 
-/** Default max messages accepted when loading a session snapshot (override via `SessionLimits`). */
-const MAX_SESSION_MESSAGES = 50_000;
-/** Default max raw JSON size accepted when loading a session snapshot (override via `SessionLimits`). */
-const MAX_SESSION_JSON_BYTES: number = 100 * 1024 * 1024;
-
 // A SessionLoadError with the SDK prefix; in: validateSessionData, out: the error.
 function sessionLoadError(message: string): SessionLoadError {
   return new SessionLoadError(`[Agent Accelerator] Invalid session: ${message}`);
@@ -1236,11 +1252,10 @@ function sessionLoadError(message: string): SessionLoadError {
 
 /**
  * Manual Zod-like validation for session snapshots (no new deps).
- * Checks `version===1`, string `sessionId`, array `messages`, and oversize
- * (more than `MAX_SESSION_MESSAGES` = 50,000 messages or `MAX_SESSION_JSON_BYTES` = 100 MB of JSON). Throws a `SessionLoadError`-named Error
- * on failure; returns the typed session on success.
+ * Checks `version===1`, string `sessionId`, array `messages`, that it serializes to JSON, and the optional `limits`
+ * (none by default). Throws a `SessionLoadError`-named Error on failure; returns the typed session on success.
  */
-export function validateSessionData(data: unknown): PersistedAgentSession {
+export function validateSessionData(data: unknown, limits?: SessionLimits): PersistedAgentSession {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw sessionLoadError("expected an object");
   }
@@ -1254,8 +1269,9 @@ export function validateSessionData(data: unknown): PersistedAgentSession {
   if (!Array.isArray(obj.messages)) {
     throw sessionLoadError("messages must be an array");
   }
-  if ((obj.messages as unknown[]).length > MAX_SESSION_MESSAGES) {
-    throw sessionLoadError(`too many messages (${(obj.messages as unknown[]).length} > ${MAX_SESSION_MESSAGES})`);
+  const maxMessages = limits?.maxMessages ?? Number.POSITIVE_INFINITY;
+  if ((obj.messages as unknown[]).length > maxMessages) {
+    throw sessionLoadError(`too many messages (${(obj.messages as unknown[]).length} > ${maxMessages})`);
   }
   let approxBytes = 0;
   try {
@@ -1263,8 +1279,9 @@ export function validateSessionData(data: unknown): PersistedAgentSession {
   } catch {
     throw sessionLoadError("session is not JSON-serializable");
   }
-  if (approxBytes > MAX_SESSION_JSON_BYTES) {
-    throw sessionLoadError(`session JSON too large (${approxBytes} > ${MAX_SESSION_JSON_BYTES} bytes)`);
+  const maxBytes = limits?.maxBytes ?? Number.POSITIVE_INFINITY;
+  if (approxBytes > maxBytes) {
+    throw sessionLoadError(`session JSON too large (${approxBytes} > ${maxBytes} bytes)`);
   }
   return data as PersistedAgentSession;
 }

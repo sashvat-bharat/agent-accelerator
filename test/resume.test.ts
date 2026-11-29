@@ -52,14 +52,16 @@ const mk = (root: string, fetchImpl: (body: any) => Promise<Response>, extra: Re
 const lastUser = (body: any): string => [...body.messages].reverse().find((m: any) => m.role === "user")?.content;
 
 describe("resume after a cut-off run", () => {
-  it("a clean run leaves nothing to resume and nothing is loaded", async () => {
+  it("a clean run leaves nothing to resume, and its conversation is loaded", async () => {
     const root = tmp();
     await mk(root, async () => textReply("hi")).run("one");
     await settle();
-    const again = mk(root, async () => textReply("never"));
+    let calls = 0;
+    const again = mk(root, async () => (calls++, textReply("never")));
     expect(again.interrupted()).toEqual([]);
-    expect(again.context.messages).toHaveLength(0);
+    expect(again.context.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(await again.resume()).toBeUndefined();
+    expect(calls).toBe(0);
   });
 
   it("the disk is up to date the moment `await run()` returns, including how the run ended", async () => {
@@ -115,6 +117,32 @@ describe("resume after a cut-off run", () => {
     expect(res!.toolResults.map((r) => r.name)).toEqual(["tool_a", "tool_b"]);
   });
 
+  it("a cut-off call never gets the saved result of an earlier run's call that had the same id", async () => {
+    const root = tmp();
+    let sends = 0;
+    let hang = false;
+    const tools = {
+      send_mail: tool({ description: "send", input: z.object({}), execute: async () => (hang ? never() : `sent #${++sends}`) }),
+    };
+    // Every run's call gets the same short id (`call_send_mail`), as some endpoints do with `call_0`.
+    const model = async (body: any) => (body.messages.at(-1).role === "user" ? callsReply(["send_mail"]) : textReply("ok"));
+    const first = mk(root, model, { tools, resume: "explicit" });
+    expect((await first.run("one")).text).toBe("ok");
+    hang = true;
+    first.run("two"); // its call hangs: the process 'dies' here
+    await settle();
+    expect(sends).toBe(1);
+    expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.tools ?? []).toEqual([]); // run one's result is not run two's
+    const seen: any[] = [];
+    const agent = mk(root, async (body) => (seen.push(body), textReply("done")), { tools, resume: "explicit" });
+    expect(agent.toolRecords).toEqual([]);
+    await agent.resume();
+    const results = seen[0].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content);
+    expect(results[0]).toBe("sent #1"); // run one's call, answered in its own run
+    expect(results.at(-1)).toMatch(/send_mail.*interrupted/); // run two's call: not "sent #1"
+    expect(sends).toBe(1); // not replay-safe: not sent again
+  });
+
   it("a cut-off call of a tool that is not replay-safe is NOT run again: the model gets an interrupted result", async () => {
     const root = tmp();
     const runs = { mail: 0, read: 0, safe: 0 };
@@ -159,6 +187,26 @@ describe("resume after a cut-off run", () => {
     expect(seen).toEqual(["busy", "steer text", "queued text", "typed right after the restart"]);
   });
 
+  it("persist.loadLimits refuses a bigger saved session at construction, and leaves its files alone", async () => {
+    const root = tmp();
+    const first = mk(root, () => never(), { resume: "explicit" });
+    first.context.messages.push({ role: "user", content: "earlier" });
+    first.run("busy"); // cut off with two messages saved
+    await settle();
+    const dir = sessionDirFor(root, "s1");
+    const before = fs.readdirSync(dir).map((f) => [f, fs.statSync(path.join(dir, f)).mtimeMs]);
+    let refused: unknown;
+    try {
+      mk(root, async () => textReply("x"), { resume: "explicit", persist: { dir: root, loadLimits: { maxMessages: 1 } } });
+    } catch (err) {
+      refused = err;
+    }
+    expect((refused as Error | undefined)?.name).toBe("SessionLoadError");
+    expect(fs.readdirSync(dir).map((f) => [f, fs.statSync(path.join(dir, f)).mtimeMs])).toEqual(before);
+    const roomy = mk(root, async () => textReply("x"), { resume: "explicit", persist: { dir: root, loadLimits: { maxMessages: 2 } } });
+    expect(roomy.interrupted().map((r) => r.prompt)).toEqual(["busy"]);
+  });
+
   it("a new run() in explicit mode closes the cut-off one as abandoned", async () => {
     const root = tmp();
     mk(root, () => never(), { resume: "explicit" }).run("lost");
@@ -168,6 +216,102 @@ describe("resume after a cut-off run", () => {
     await settle();
     expect(agent.interrupted()).toEqual([]);
     expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.runs!.map((r) => r.end)).toEqual(["abandoned", "done"]);
+  });
+
+  // A first process that dies busy, with a steer and a queued prompt waiting (both saved in the journal).
+  const dieWithWaitingPrompts = async (root: string): Promise<void> => {
+    const first = mk(root, () => never(), { resume: "explicit" });
+    first.run("busy");
+    await settle();
+    void first.steer("steer text");
+    void first.queue("queued text");
+    await settle();
+  };
+  const waitingEntry = (prompt: string) => ({ runId: "", startedAt: 0, prompt, pendingToolCalls: [], waiting: true });
+
+  it("explicit mode lists the prompts that were waiting after the cut-off run, and resume() runs them in that order", async () => {
+    const root = tmp();
+    await dieWithWaitingPrompts(root);
+    const seen: string[] = [];
+    const agent = mk(root, async (body) => (seen.push(lastUser(body)), textReply(`re: ${lastUser(body)}`)), { resume: "explicit" });
+    await settle();
+    expect(seen).toEqual([]); // explicit: nothing ran by itself
+    const listed = agent.interrupted();
+    expect(listed.map((r) => [r.prompt, r.waiting ?? false])).toEqual([["busy", false], ["steer text", true], ["queued text", true]]);
+    expect(listed.slice(1)).toEqual([waitingEntry("steer text"), waitingEntry("queued text")]);
+    expect(agent.pendingCount).toBe(2);
+    expect((await agent.resume())!.text).toBe("re: busy");
+    await settle();
+    expect(seen).toEqual(["busy", "steer text", "queued text"]);
+    expect([agent.interrupted(), agent.pendingCount]).toEqual([[], 0]);
+  });
+
+  it("explicit mode: prompts that were waiting wait for resume(), also behind a new run(), and stay saved", async () => {
+    const root = tmp();
+    await dieWithWaitingPrompts(root);
+    const seen: string[] = [];
+    const agent = mk(root, async (body) => (seen.push(lastUser(body)), textReply(`re: ${lastUser(body)}`)), { resume: "explicit" });
+    await agent.run("something else"); // closes the cut-off run as abandoned
+    await settle();
+    expect(seen).toEqual(["something else"]); // the waiting prompts did not run behind it
+    expect(agent.interrupted()).toEqual([waitingEntry("steer text"), waitingEntry("queued text")]);
+    expect(agent.pendingCount).toBe(2);
+    expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.pending!.queue.map((p) => p.prompt)).toEqual(["steer text", "queued text"]);
+    expect(await agent.resume()).toBeUndefined(); // nothing was cut off: it runs the waiting prompts
+    await settle();
+    expect(seen).toEqual(["something else", "steer text", "queued text"]);
+    expect(agent.interrupted()).toEqual([]);
+  });
+
+  it("waiting prompts with pictures come back with paths inside the session folder, and send the right bytes", async () => {
+    const root = tmp();
+    const first = mk(root, () => never(), { resume: "explicit" });
+    first.run("busy");
+    await settle();
+    const steerPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const queuePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+    void first.steer([{ type: "text", text: "steer picture" }, { type: "image", image: steerPng, mimeType: "image/png" }]);
+    void first.queue([{ type: "text", text: "queued picture" }, { type: "image", image: queuePng, mimeType: "image/png" }]);
+    await settle();
+    const dir = sessionDirFor(root, "s1");
+    const pending = loadSessionDir(dir)!.session.pending!;
+    const pathOf = (w: { prompt: unknown }) => (w.prompt as any[])[1].image as string;
+    for (const w of [...pending.steer, ...pending.queue]) {
+      expect(path.isAbsolute(pathOf(w))).toBe(true);
+      expect(path.dirname(pathOf(w))).toBe(path.join(dir, "media"));
+      expect(fs.existsSync(pathOf(w))).toBe(true);
+    }
+    const sent: string[] = [];
+    const agent = mk(
+      root,
+      async (body) => {
+        const last = [...body.messages].reverse().find((m: any) => m.role === "user");
+        if (Array.isArray(last.content)) sent.push(last.content.find((p: any) => p.type === "image_url").image_url.url);
+        return textReply("seen");
+      },
+      { resume: "explicit" }
+    );
+    const failures: string[] = [];
+    const off = telemetryBus.onEvent((e) => e.code === "agent.resume_failed" && failures.push(e.message));
+    try {
+      await agent.resume();
+      await settle(60);
+    } finally {
+      off();
+    }
+    expect(failures).toEqual([]);
+    const dataUrl = (bytes: Uint8Array) => `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`;
+    expect(sent).toEqual([dataUrl(steerPng), dataUrl(queuePng)]);
+  });
+
+  it("explicit mode: clearQueue() drops the prompts that were waiting", async () => {
+    const root = tmp();
+    await dieWithWaitingPrompts(root);
+    const agent = mk(root, async () => textReply("x"), { resume: "explicit" });
+    expect(agent.clearQueue()).toBe(2);
+    expect([agent.pendingCount, agent.interrupted().map((r) => r.prompt)]).toEqual([0, ["busy"]]);
+    await settle();
+    expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.pending).toBeUndefined();
   });
 
   it("a new run() after a cut-off batch tells the model the real result of a tool that finished", async () => {

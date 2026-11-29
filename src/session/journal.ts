@@ -43,13 +43,15 @@ function toolLine(t: SessionToolRecord): string {
   });
 }
 
+/** The name of a media file the journal writes: `<kind>-h<16 hex of the sha256>.<ext>` (content-addressed). */
+const HASHED_MEDIA = /(?:image|audio|video|file)-h[0-9a-f]{16}\.[a-z0-9]{1,5}/g;
+
 /** Persists one session folder (`sessions/<id>/`) step by step. */
 export class SessionJournal {
   /** Epoch of the snapshot the journal belongs to; unset until the first snapshot (and after a failed append). */
   private epoch: string | undefined;
-  /** How many messages are on disk, and the last one (identity check: history only grew since the last sync). */
-  private count = 0;
-  private last: Message | undefined;
+  /** The messages on disk, in order: each must still be the same object at its place for an append to be enough. */
+  private synced: Message[] = [];
   private lines = 0;
   private bytes = 0;
   /** JSON of the last written non-message state (config, system prompt, worker traces). */
@@ -69,9 +71,9 @@ export class SessionJournal {
   private toolCount = 0;
   private lastTool: unknown;
   /** Disk form of each message already prepared (media replaced by `media/` files, redundant raw arguments dropped). */
-  private readonly onDisk = new WeakMap<Message, Message>();
+  private onDisk = new WeakMap<Message, Message>();
   /** Same for waiting prompts made of content parts. */
-  private readonly promptOnDisk = new WeakMap<ContentPart[], ContentPart[]>();
+  private promptOnDisk = new WeakMap<ContentPart[], ContentPart[]>();
 
   constructor(readonly dir: string) {}
 
@@ -81,8 +83,7 @@ export class SessionJournal {
     const runs = agent.runMarks ?? [];
     const grew =
       this.epoch !== undefined &&
-      messages.length >= this.count &&
-      (this.count === 0 || messages[this.count - 1] === this.last) &&
+      this.keptOnDisk(messages) &&
       runs.length >= this.runCount &&
       (this.runCount === 0 || runs[this.runCount - 1] === this.lastRun);
     if (!grew) {
@@ -90,7 +91,7 @@ export class SessionJournal {
       return;
     }
     const records: string[] = [];
-    for (let i = this.count; i < messages.length; i++)
+    for (let i = this.synced.length; i < messages.length; i++)
       records.push(JSON.stringify({ t: "msg", i, m: this.toDisk(messages[i]!) }));
     for (let r = this.runCount; r < runs.length; r++)
       records.push(JSON.stringify({ t: "run", id: runs[r]!.id, i: runs[r]!.i, at: runs[r]!.at }));
@@ -123,8 +124,7 @@ export class SessionJournal {
       this.epoch = undefined; // a half-written line may be on disk: the next sync starts over with a snapshot
       throw err;
     }
-    this.count = messages.length;
-    this.last = messages[messages.length - 1];
+    for (const m of messages.slice(this.synced.length)) this.synced.push(m);
     this.meta = meta;
     this.runCount = runs.length;
     this.lastRun = runs[runs.length - 1];
@@ -149,7 +149,8 @@ export class SessionJournal {
       { ...agent, context: { ...agent.context, messages: messages.map((m) => this.toDisk(m)) } },
       null
     );
-    writeFileDurable(target, serializeSession({ ...data, epoch }) + "\n");
+    const text = serializeSession({ ...data, epoch }) + "\n";
+    writeFileDurable(target, text);
     const pending = this.pendingOf(agent);
     const tools = agent.toolRecords ?? [];
     // Waiting prompts and the current run's finished tool results live only in the journal, so a new journal starts with them.
@@ -159,13 +160,13 @@ export class SessionJournal {
       (pending === EMPTY_PENDING ? "" : `{"t":"pending","p":${pending}}\n`) +
       tools.map((t) => toolLine(t) + "\n").join("");
     writeFileDurable(path.join(this.dir, JOURNAL_FILE), header, { backup: false });
+    this.removeUnusedMedia(text + header); // never before session.json is replaced: a crash then loads the old one, which may name them
     this.epoch = epoch;
     this.pending = pending;
     this.usage = this.usageOf(agent); // the snapshot holds it
     this.fixed = this.fixedOf(agent); // and this
     this.runs(agent);
-    this.count = messages.length;
-    this.last = messages[messages.length - 1];
+    this.synced = messages.slice();
     this.lines = (pending === EMPTY_PENDING ? 0 : 1) + tools.length;
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
@@ -173,6 +174,41 @@ export class SessionJournal {
     for (const mark of agent.runMarks ?? []) if (mark.end) this.endsOnDisk.add(mark.id); // the snapshot holds them
     this.bytes = 0;
     this.meta = this.metaOf(agent);
+  }
+
+  // True when every message on disk is still the same object at its place (only new ones were added): an edit, a reorder or a replaced list shows here even when the length stays; in: sync, out: whether appending is enough.
+  private keptOnDisk(messages: Message[]): boolean {
+    if (messages.length < this.synced.length) return false;
+    for (let i = 0; i < this.synced.length; i++) if (messages[i] !== this.synced[i]) return false;
+    return true;
+  }
+
+  // Deletes the journal's own media files that the state just written no longer names (pictures of messages that a reset, a rollback, an import or an edit removed), keeping any file whose name appears in it, whatever the path form; files of `saveSessionDir` (numbered) are left alone; in: snapshot, with the new session.json and journal header, out: files removed from media/.
+  private removeUnusedMedia(written: string): void {
+    const mediaDir = path.join(this.dir, "media");
+    let files: string[];
+    try {
+      files = fs.readdirSync(mediaDir);
+    } catch {
+      return; // no media folder: nothing to remove
+    }
+    const named = new Set(written.match(HASHED_MEDIA) ?? []);
+    let removed = false;
+    for (const f of files) {
+      const own = f.match(HASHED_MEDIA);
+      if (own?.[0] !== f || named.has(f)) continue;
+      try {
+        fs.unlinkSync(path.join(mediaDir, f));
+        removed = true;
+      } catch {
+        // why: a file that cannot be removed is only wasted space; the next snapshot tries again.
+      }
+    }
+    // A remembered disk form may name a removed file (a message taken out and put back): the next write checks again.
+    if (removed) {
+      this.onDisk = new WeakMap();
+      this.promptOnDisk = new WeakMap();
+    }
   }
 
   // Remembers which run marks the snapshot already holds; in: snapshot, out: the next sync's "which marks are new".

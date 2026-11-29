@@ -8,7 +8,7 @@ import type {
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, StandardToolDeclaration } from "../types/tool.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { AgentHooks, AgentRunLimits, AgentRunOptions } from "../types/agent.ts";
-import type { ContentPart } from "../types/message.ts";
+import type { ContentPart, Message } from "../types/message.ts";
 import {
   AgentResponse,
   normalizeFinishReason,
@@ -56,6 +56,10 @@ export interface SteerEntry {
    * response instead of the finished one.
    */
   settle?: { resolve: (res: AgentResponse) => void; reject: (err: unknown) => void; deferredToQueue?: boolean };
+  /** @internal The caller's own stream of a streamed steer: if the steer becomes a follow-up, that run streams into it. */
+  stream?: AssistantMessageEventStream;
+  /** @internal Called once the prompt is in the conversation: a streamed steer starts carrying the run's events there. */
+  onInjected?: () => void;
 }
 
 interface AgentLoopConfig {
@@ -111,6 +115,8 @@ interface AgentLoopConfig {
   steerInbox?: SteerEntry[];
   /** Called after steer entries are injected (streaming loops also push `steer_injected` events). */
   onSteerInjected?: (injectedPrompts: string[]) => void;
+  /** Called when `beforeRequest` replaced the saved history (`{ history }`), with the old list and the new one: the Agent moves its run marks. */
+  onHistoryReplaced?: (old: Message[], next: Message[]) => void;
   /** The SDK prompts for this run (`AgentConfig.prompts` resolved); the shipped ones when unset. */
   prompts?: Prompts;
   /** The agent's hooks (`AgentConfig.hooks`): `beforeTool`/`afterTool` reach the executor, `beforeRequest` and `onYield` are called here. */
@@ -124,8 +130,9 @@ interface AgentLoopConfig {
 }
 
 /**
- * Drains pending steer entries into the conversation as new user messages.
- * Returns display previews for events/telemetry. Never throws: invalid
+ * Drains pending steer entries into the conversation as new user messages,
+ * telling each entry it joined (`onInjected`, so a streamed steer starts
+ * streaming the run). Returns display previews for events/telemetry. Never throws: invalid
  * entries are skipped so one bad steer cannot fail the active turn.
  */
 function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: Prompts = DEFAULT_PROMPTS): string[] {
@@ -143,6 +150,7 @@ function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: P
       }
       context.addUserMessage(prompt);
       injected.push(previewPrompt(entry.prompt));
+      entry.onInjected?.();
     } catch {
       continue;
     }
@@ -424,6 +432,13 @@ function attachPartial(error: unknown, partial: unknown): void {
   if (Reflect.get(error, "partial") == null) Reflect.set(error, "partial", partial);
 }
 
+// The error an aborted run fails with: the AbortError itself, or one made from what was thrown, carrying the run's whole progress (the check that threw knew only part of it, and a provider's abort error none); in: both loops' catch blocks, out: the error to throw or fail the stream with.
+function abortWithProgress(error: unknown, partial: ReturnType<typeof partialProgress>): Error {
+  const abort = error instanceof Error && error.name === "AbortError" ? error : makeAbortError(partial, error);
+  Reflect.set(abort, "partial", partial);
+  return abort;
+}
+
 // Throws the run's AbortError as soon as its signal is aborted; in: loop checkpoints, out: nothing or a thrown abort.
 function throwIfAborted(
   signal: AbortSignal | undefined,
@@ -669,6 +684,7 @@ function recordModelTurn(
 ): void {
   const serviceTier = config.options?.serviceTier;
   accumulateUsage(accumulated, usage, spec, serviceTier);
+  config.context.lastInputTokens = usage.inputTokens; // how full the context is, for the next turn's hooks
   try {
     config.onTurnUsage?.(usage, spec);
   } catch {
@@ -676,6 +692,28 @@ function recordModelTurn(
   }
   config.enforceBudget?.({ ...usage, cost: computeCostFromPricing(usage, spec, serviceTier) });
   checkTokenLimit(accumulated, maxTotalTokens);
+}
+
+// Asks `beforeRequest` what to send this turn. A returned `history` first replaces the saved conversation: its tool calls and results are paired again, the Agent moves its run marks, and it is saved; in: both loops before each model call, out: the system prompt and messages to send.
+async function requestWire(
+  config: AgentLoopConfig,
+  signal: AbortSignal | undefined,
+  turn: number
+): Promise<{ systemPrompt?: string; messages: Message[] }> {
+  const { context } = config;
+  const decision = await applyBeforeRequest(config.hooks, hookContext(config, signal, turn), context);
+  if (decision.history) {
+    const old = context.messages;
+    context.messages = [...decision.history];
+    ensureToolPairing(context, config.prompts);
+    try {
+      config.onHistoryReplaced?.(old, context.messages);
+    } catch {
+      // why: moving the run marks is bookkeeping; it must never fail the turn.
+    }
+    emitProgress(config);
+  }
+  return { systemPrompt: decision.systemPrompt, messages: decision.messages ?? context.messages };
 }
 
 // Emits the full reasoning text of a turn on the telemetry bus (observability only: never in wire bodies, history or files); in: both loops after each model turn, out: a `turn.thinking` event.
@@ -1039,7 +1077,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // A long-running call (e.g. Google long decode) times each HTTP request itself: no whole-call race.
       const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
-      const wire = await applyBeforeRequest(config.hooks, hookContext(config, runOptions?.signal, turns), context);
+      const wire = await requestWire(config, runOptions?.signal, turns);
       const genResult = await withProviderSlot(provider.id, runOptions?.signal, () =>
         generateWithTimeout(
           () =>
@@ -1078,8 +1116,9 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Mid-session steer: if new queries arrived during this provider turn,
       // inject them now. Tool turns still execute first (see below) so the
       // current action finishes before redirection.
+      // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
       const noToolSteered =
-        !genResult.toolCalls || genResult.toolCalls.length === 0
+        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns
           ? drainSteerInbox(context, config.steerInbox, config.prompts)
           : [];
 
@@ -1096,12 +1135,16 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         }
         emitProgress(config);
         if (noToolSteered.length > 0) continue;
-        // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit).
-        const more = await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
-          text: genResult.text,
-          thinking: genResult.thinking,
-          turns,
-        });
+        // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
+        // asked on the last allowed turn: no turn is left to answer its message.
+        const more =
+          turns < maxTurns
+            ? await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
+                text: genResult.text,
+                thinking: genResult.thinking,
+                turns,
+              })
+            : undefined;
         if (more !== undefined) {
           context.addUserMessage(more);
           emitProgress(config);
@@ -1164,8 +1207,8 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       }
       // Steer drain AFTER tool results so call/result pairs stay adjacent.
       // The next loop iteration sends the injected user message to the model
-      // within the same run (same usage/turn budget).
-      const toolSteered = drainSteerInbox(context, config.steerInbox, config.prompts);
+      // within the same run (same usage/turn budget). On the last turn the steer waits and becomes a follow-up run.
+      const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
       if (toolSteered.length > 0) {
         try {
           config.onSteerInjected?.(toolSteered);
@@ -1235,15 +1278,17 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         // why: rollback is best-effort — the original error takes precedence.
       }
     }
-    // Ensure aborts surface as AbortError with partial attached.
-    if (isAbort && (err as { name?: string } | null)?.name !== "AbortError") {
-      throw makeAbortError({ usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, turns: 0 }, err);
-    }
-    // Every failure carries its partial progress for observability.
-    attachPartial(
-      err,
-      partialProgress(accumulatedUsage, turns, allToolCalls, allToolResults, allSubagents, finalResult?.text)
+    // Every failure carries its partial progress for observability; an abort surfaces as AbortError with all of it.
+    const partial = partialProgress(
+      accumulatedUsage,
+      turns,
+      allToolCalls,
+      allToolResults,
+      allSubagents,
+      finalResult?.text
     );
+    if (isAbort) throw abortWithProgress(err, partial);
+    attachPartial(err, partial);
     throw err;
   }
 }
@@ -1383,7 +1428,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
 
         const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
         // The provider slot is held from the request until the stream ends, fails or is cancelled; first-byte and idle timers start after it is held.
-        const wire = await applyBeforeRequest(config.hooks, hookContext(config, linked.signal, turns), context);
+        const wire = await requestWire(config, linked.signal, turns);
         const turnResponse = await withProviderSlot(provider.id, linked.signal, async () => {
           const innerStream = provider.stream(
             modelId,
@@ -1484,8 +1529,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
 
         emitThinkingTrace(turnResponse, turns, provider.id, modelId, runOptions?.sessionId || options?.sessionId);
 
+        // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
         const noToolSteered =
-          !turnResponse.toolCalls || turnResponse.toolCalls.length === 0
+          (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) && turns < maxTurns
             ? drainSteerInbox(context, config.steerInbox, config.prompts)
             : [];
         if (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) {
@@ -1506,12 +1552,16 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           }
           emitProgress(config);
           if (noToolSteered.length > 0) continue;
-          // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit).
-          const more = await applyOnYield(config.hooks, hookContext(config, linked.signal, turns), {
-            text: turnResponse.text,
-            thinking: turnResponse.thinking,
-            turns,
-          });
+          // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
+          // asked on the last allowed turn: no turn is left to answer its message.
+          const more =
+            turns < maxTurns
+              ? await applyOnYield(config.hooks, hookContext(config, linked.signal, turns), {
+                  text: turnResponse.text,
+                  thinking: turnResponse.thinking,
+                  turns,
+                })
+              : undefined;
           if (more !== undefined) {
             context.addUserMessage(more);
             emitProgress(config);
@@ -1587,6 +1637,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         // Store tool results BEFORE the cancellation check.
         allToolResults.push(...sanitizedResults);
         context.addToolResults(sanitizedResults);
+        checkTokenLimit(accumulatedUsage, streamLimits.maxTotalTokens); // workers' tokens count too, before another paid turn
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
         emitTurn(runOptions, {
           turns,
@@ -1601,7 +1652,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           emitProgress(config);
           break;
         }
-        const toolSteered = drainSteerInbox(context, config.steerInbox, config.prompts);
+        // On the last turn the steer waits and becomes a follow-up run: no turn is left to answer it.
+        const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
         if (toolSteered.length > 0) {
           for (const preview of toolSteered) {
             try {
@@ -1617,6 +1669,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           }
         }
         emitProgress(config);
+        // An abort during this turn's callbacks fails the run, also on the last turn (the loop head would not see it).
+        throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
       }
 
       const lastToolCalls = lastResponse?.toolCalls ?? [];
@@ -1704,11 +1758,11 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         allSubagents,
         lastResponse?.text
       );
-      // Aborts always surface as AbortError with partial attached.
+      // Aborts always surface as AbortError, with all of the run's progress. The abort's own reason wins over the
+      // cancelled provider stream's generic "Stream aborted", as in run().
       if (isAbort) {
-        const abortErr = raw.name === "AbortError" ? raw : makeAbortError(partial, raw);
-        attachPartial(abortErr, partial);
-        outerStream.fail(abortErr);
+        const reason: unknown = linked.signal.aborted ? linked.signal.reason : undefined;
+        outerStream.fail(abortWithProgress(reason instanceof Error ? reason : raw, partial));
       } else {
         attachPartial(raw, partial);
         outerStream.fail(raw);

@@ -1,7 +1,7 @@
 /**
  * Restoring an Agent from a saved session snapshot (`Agent.importSession`): validates the messages, checks the models
- * against the allowed list, moves the agent to the snapshot's session folder and puts back its conversation, config,
- * traces, run marks and usage.
+ * against the allowed list, moves the agent to the snapshot's session folder (letting go of the old one) and puts back
+ * its conversation, config, traces, run marks, usage, and the tool results and waiting prompts it still had.
  */
 import type { Agent } from "./agent.ts";
 import type { ThinkingLevel } from "../types/core.ts";
@@ -80,6 +80,7 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
       self.sessionId = prevSid; // the session belongs to another process: keep ours untouched
       throw err;
     }
+    agent.leaveSession(prevSid);
     unregisterSessionFolder(prevSid);
     agent.registerTelemetryFolder();
   }
@@ -124,11 +125,8 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
     ...(data.runs ?? []).filter((r) => r.i < agent.context.messages.length)
   );
   agent.restoreUsage(data.usage, data.fixedUsage);
-  if (data.systemPrompt) {
-    agent.context.systemPrompt = data.systemPrompt;
-  } else {
-    agent.context.systemPrompt = agent.getFullInstructions();
-  }
+  agent.restoreWaitingWork(data);
+  agent.context.systemPrompt = agent.getFullInstructions(); // every run sets it from the instructions, so a saved one is never used
   // Importing a snapshot invalidates prior provider chaining/routing
   // for both the previous and the restored session.
   try {

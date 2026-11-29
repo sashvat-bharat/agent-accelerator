@@ -63,6 +63,13 @@ export interface HookContext {
   signal?: AbortSignal;
   /** 1-based model turn of the run (set by `beforeRequest` and `onYield`). */
   turn?: number;
+  /**
+   * Input tokens of the last model request in this conversation, as the provider counted them (set by `beforeRequest`
+   * and `onYield`; unset before this process made one): with `contextWindow`, how full the context is.
+   */
+  inputTokens?: number;
+  /** The model's context window in tokens, from the model catalog (set by `beforeRequest` and `onYield`; unset for a model the catalog does not know). */
+  contextWindow?: number;
 }
 
 /** What `beforeTool` answers: nothing to let the call run, `{ block }` to refuse it (the reason is the call's error result), or `{ arguments }` to run it with other arguments (still validated against the tool's schema). */
@@ -71,8 +78,12 @@ type BeforeToolDecision = void | undefined | { block: string } | { arguments: Re
 /** What `afterTool` answers: nothing to keep the result, or the new `result` and/or `isError`. */
 type AfterToolDecision = void | undefined | { result?: unknown; isError?: boolean };
 
-/** What `beforeRequest` answers: nothing to send as is, or the `messages` and/or `systemPrompt` to send instead (the saved history is not changed). */
-type BeforeRequestDecision = void | undefined | { messages?: Message[]; systemPrompt?: string };
+/**
+ * What `beforeRequest` answers: nothing to send as is, the `messages` and/or `systemPrompt` to send instead (this turn
+ * only, the saved history is not changed), or a `history` that replaces the saved conversation from now on (for
+ * example a summary plus the latest messages); it is saved, and sent unless `messages` is given too.
+ */
+type BeforeRequestDecision = void | undefined | { messages?: Message[]; systemPrompt?: string; history?: Message[] };
 
 /** What `onYield` answers: nothing to end the run, or `{ continue }`, a user message that keeps the run going (same budget and turn limit). */
 type OnYieldDecision = void | undefined | { continue: string | ContentPart[] };
@@ -171,6 +182,11 @@ export interface AgentConfig {
     onPersistError?: (error: unknown) => void;
     /** `true` also saves a `stateless` agent (it is skipped by default, since its history is cleared around every run). */
     allowStateless?: boolean;
+    /**
+     * Refuse to load a saved session bigger than this (this agent's own after a restart, and its workers'): it throws
+     * `SessionLoadError` and the files are not touched. No limit by default; positive numbers only.
+     */
+    loadLimits?: { maxMessages?: number; maxBytes?: number };
   };
   /**
    * How many times a run that FAILED for a transient reason (provider down or overloaded, timeouts, a cut stream, after
@@ -225,7 +241,7 @@ export interface AgentConfig {
   env?: Record<string, string>;
   /**
    * Functions that run at four points of a run: `beforeTool` (block a call or change its arguments: approval gates),
-   * `afterTool` (change a result: redaction), `beforeRequest` (reshape what is sent to the model, history is untouched) and
+   * `afterTool` (change a result: redaction), `beforeRequest` (reshape what is sent to the model, or replace the saved history) and
    * `onYield` (continue after a final answer). Workers inherit them. See {@link AgentHooks}.
    */
   hooks?: AgentHooks;
@@ -299,15 +315,18 @@ export interface EditableAgentConfig {
   tools?: string[];
 }
 
-/** A run that a crash cut off (see {@link Agent.interrupted}). */
+/** A run that a crash cut off, or a prompt that was still waiting to run (see {@link Agent.interrupted}). */
 export interface InterruptedRun {
+  /** The run's id; `""` for a waiting prompt, which never started. */
   runId: string;
-  /** Epoch ms when the run began. */
+  /** Epoch ms when the run began; `0` for a waiting prompt. */
   startedAt: number;
-  /** Preview of the prompt that started it. */
+  /** Preview of the prompt that started it, or of the waiting prompt. */
   prompt: string;
   /** Names of tool calls it had asked for that have no result yet. */
   pendingToolCalls: string[];
+  /** True for a prompt that was waiting (a steer or a queued follow-up) when the process stopped: `resume()` runs it after the cut-off runs. */
+  waiting?: boolean;
 }
 
 /** Per-request + run limits. */

@@ -6,6 +6,8 @@ import type { AgentHooks, HookContext } from "../types/agent.ts";
 import type { ContentPart, Message } from "../types/message.ts";
 import { ConfigError } from "../types/errors.ts";
 import { telemetryBus } from "../telemetry.ts";
+import { getModelFromCatalog } from "../models/catalog.ts";
+import { findInvalidMessage } from "../session/store.ts";
 
 const HOOK_NAMES = ["beforeTool", "afterTool", "beforeRequest", "onYield"] as const;
 
@@ -28,36 +30,60 @@ export function resolveHooks(raw: unknown): AgentHooks | undefined {
   return Object.keys(out).length > 0 ? (out as AgentHooks) : undefined;
 }
 
-/** The context a hook gets for a model turn of a loop. */
+/** The context a hook gets for a model turn of a loop, with how full the conversation's context is (the last request's input tokens and the model's window). */
 export function hookContext(
-  config: { agentName?: string; runOptions?: { sessionId?: string }; options?: { sessionId?: string } },
+  config: {
+    agentName?: string;
+    runOptions?: { sessionId?: string };
+    options?: { sessionId?: string };
+    context?: { lastInputTokens?: number };
+    provider?: { id: string };
+    modelId?: string;
+  },
   signal: AbortSignal | undefined,
   turn: number
 ): HookContext {
+  const inputTokens = config.context?.lastInputTokens;
+  const contextWindow =
+    config.provider && config.modelId
+      ? getModelFromCatalog(config.provider.id, config.modelId)?.contextWindow
+      : undefined;
   return {
     agentName: config.agentName,
     sessionId: config.runOptions?.sessionId || config.options?.sessionId,
     signal,
     turn,
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
 }
 
-/** Runs `beforeRequest`: the messages (and system prompt) to send this turn, the run's own history untouched. The hook gets a shallow copy of the list; a returned `messages` must be an array. */
+/** Runs `beforeRequest` on a shallow copy of the history: the system prompt to send, the hook's own `messages` for this turn (unset = the history), and a checked `history` that should replace the saved one. */
 export async function applyBeforeRequest(
   hooks: AgentHooks | undefined,
   ctx: HookContext,
   context: { systemPrompt?: string; messages: Message[] }
-): Promise<{ systemPrompt?: string; messages: Message[] }> {
-  if (!hooks?.beforeRequest) return { systemPrompt: context.systemPrompt, messages: context.messages };
+): Promise<{ systemPrompt?: string; messages?: Message[]; history?: Message[] }> {
+  if (!hooks?.beforeRequest) return { systemPrompt: context.systemPrompt };
   const decision = await hooks.beforeRequest([...context.messages], ctx);
-  if (!decision) return { systemPrompt: context.systemPrompt, messages: context.messages };
+  if (!decision) return { systemPrompt: context.systemPrompt };
   if (decision.messages !== undefined && !Array.isArray(decision.messages))
     throw new ConfigError("[Agent Accelerator] The beforeRequest hook must return { messages: Message[] } (an array).");
   if (decision.systemPrompt !== undefined && typeof decision.systemPrompt !== "string")
     throw new ConfigError("[Agent Accelerator] The beforeRequest hook returned a systemPrompt that is not a string.");
+  if (decision.history !== undefined) {
+    const bad = Array.isArray(decision.history) ? findInvalidMessage(decision.history) : 0;
+    if (bad !== -1)
+      throw new ConfigError(
+        Array.isArray(decision.history)
+          ? `[Agent Accelerator] The beforeRequest hook returned a history whose message ${bad} is not a valid message.`
+          : "[Agent Accelerator] The beforeRequest hook must return { history: Message[] } (an array)."
+      );
+  }
   return {
     systemPrompt: decision.systemPrompt ?? context.systemPrompt,
-    messages: decision.messages ?? context.messages,
+    ...(decision.messages ? { messages: decision.messages } : {}),
+    ...(decision.history ? { history: decision.history } : {}),
   };
 }
 

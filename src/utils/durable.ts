@@ -101,8 +101,8 @@ export function readWithBackup(
 // One process per folder (used for session folders)
 // ---------------------------------------------------------------------------
 
-/** Folders this process already holds (the lock is re-entrant: many Agents share one home). */
-const heldFolders = new Set<string>();
+/** Folders this process holds, with how many holders each (the lock is re-entrant: many Agents share one home). */
+const heldFolders = new Map<string, number>();
 let exitHookInstalled = false;
 
 // Blocks the thread for `ms` (a lock file being written by another process is the only reason to wait); in: a short delay, out: nothing.
@@ -125,7 +125,7 @@ function installExitHook(): void {
   if (exitHookInstalled) return;
   exitHookInstalled = true;
   process.once("exit", () => {
-    for (const dir of heldFolders) {
+    for (const dir of heldFolders.keys()) {
       try {
         fs.rmSync(path.join(dir, ".lock"), { force: true });
       } catch {
@@ -163,7 +163,11 @@ function sweepTempFiles(dir: string): void {
  */
 export function lockFolder(folder: string): void {
   const dir = path.resolve(folder);
-  if (heldFolders.has(dir)) return;
+  const holds = heldFolders.get(dir);
+  if (holds !== undefined) {
+    heldFolders.set(dir, holds + 1);
+    return;
+  }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockFile = path.join(dir, ".lock");
   const mine = JSON.stringify({ pid: process.pid, host: os.hostname(), startedAt: new Date().toISOString() });
@@ -176,7 +180,7 @@ export function lockFolder(folder: string): void {
       } finally {
         fs.closeSync(fd);
       }
-      heldFolders.add(dir);
+      heldFolders.set(dir, 1);
       installExitHook();
       sweepTempFiles(dir);
       return;
@@ -221,6 +225,35 @@ export function lockFolder(folder: string): void {
     } catch {
       // why: it vanished: the next loop turn creates it.
     }
+  }
+}
+
+/**
+ * Lets go of one hold that `lockFolder` gave. The last holder in this process removes the lock file (when it is still
+ * this process's), so another process may open the folder, and with `removeIfEmpty` also the folder when nothing is
+ * left in it. A folder this process does not hold is left alone.
+ */
+export function unlockFolder(folder: string, opts?: { removeIfEmpty?: boolean }): void {
+  const dir = path.resolve(folder);
+  const holds = heldFolders.get(dir);
+  if (holds === undefined) return;
+  if (holds > 1) {
+    heldFolders.set(dir, holds - 1);
+    return;
+  }
+  heldFolders.delete(dir);
+  const lockFile = path.join(dir, ".lock");
+  try {
+    if ((JSON.parse(fs.readFileSync(lockFile, "utf8")) as { pid?: unknown }).pid === process.pid)
+      fs.rmSync(lockFile, { force: true });
+  } catch {
+    // why: a lock that is gone or unreadable is not this process's to remove.
+  }
+  if (!opts?.removeIfEmpty) return;
+  try {
+    fs.rmdirSync(dir); // fails on a folder that holds anything
+  } catch {
+    // why: the folder holds files (a saved session), or is gone: it stays as it is.
   }
 }
 

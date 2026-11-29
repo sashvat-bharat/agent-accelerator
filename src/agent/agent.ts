@@ -22,10 +22,10 @@ import {
   type CacheOption,
   type ServiceTier,
 } from "../types/core.ts";
-import type { ContentPart } from "../types/message.ts";
+import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
-import { AgentContext } from "./context.ts";
+import { AgentContext, deepCloneValue } from "./context.ts";
 import { resolveModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
@@ -40,10 +40,10 @@ import {
   resolveMainModel,
 } from "./worker.ts";
 import * as path from "node:path";
-import { registerAgent, ScheduledActions } from "../scheduler/scheduler.ts";
+import { registerAgent, ScheduledActions, unregisterAgent } from "../scheduler/scheduler.ts";
 import { resolveHome } from "../utils/home.ts";
 import { persistTelemetry, registerSessionFolder, unregisterSessionFolder } from "../telemetry-file.ts";
-import { lockFolder } from "../utils/durable.ts";
+import { lockFolder, unlockFolder } from "../utils/durable.ts";
 import { createScheduledActionsTool, getDatetimeTool } from "../scheduler/tool.ts";
 import { fillPrompt, resolvePrompts, type Prompts } from "../prompts/prompts.ts";
 import {
@@ -96,6 +96,7 @@ import {
 import {
   sessionDirFor,
   loadSessionDir,
+  loadSessionFile,
   priceUsage,
   telemetryBus,
   type SessionRunMark,
@@ -302,6 +303,8 @@ export class Agent {
   private readonly resumeMode: "automatic" | "explicit";
   /** How often a failed run is tried again (see `AgentConfig.runRetries`). */
   private readonly runRetries: number;
+  /** Set by `close()`: the agent runs nothing more. */
+  private closed = false;
   /** The resume in flight, so a second `resume()` returns the same promise. */
   private resuming?: Promise<AgentResponse | undefined>;
   private workerRegistry?: WorkerRegistry;
@@ -484,7 +487,6 @@ export class Agent {
     const self = this;
     this.rc = new RunControl({
       persistNow: () => this.persistNow(),
-      run: (prompt, options) => this.run(prompt, options),
       startNonStreamingRun: (prompt, options) => this.startNonStreamingRun(prompt, options),
       startStreamingRun: (prompt, options) => this.startStreamingRun(prompt, options),
       get midSessionConfig() {
@@ -511,6 +513,13 @@ export class Agent {
       );
     }
     this.cache = config.cache;
+    for (const [key, value] of Object.entries(config.persist?.loadLimits ?? {})) {
+      if (value !== undefined && !(typeof value === "number" && value > 0)) {
+        throw new ConfigError(
+          `[Agent Accelerator] Invalid persist.loadLimits.${key} ${JSON.stringify(value)}: expected a positive number, or leave it out for no limit.`
+        );
+      }
+    }
     if (config.resume !== undefined && config.resume !== "automatic" && config.resume !== "explicit") {
       throw new ConfigError(
         `[Agent Accelerator] Invalid resume ${JSON.stringify(config.resume)}: expected "automatic" (default) or "explicit".`
@@ -609,21 +618,85 @@ export class Agent {
     return (this.scheduledActions ??= new ScheduledActions(this));
   }
 
-  // Takes the one-process lock of the folder this Agent persists to: its own session folder, or the folder of a single `persist.file`; throws ConfigError when another live process holds it; in: the constructor and importSession (a new session id is a new folder), out: a `.lock` file there.
-  lockSessionFolder(): void {
+  // The folder this Agent persists to for `sessionId`: its session folder, or the folder of a single `persist.file`; undefined when it saves nothing (or the id is not usable as a folder name, so nothing is saved under it either); in: lockSessionFolder and leaveSession, out: a folder path.
+  private persistFolderFor(sessionId: string): string | undefined {
     const cfg = this.persistConfig;
-    if (!cfg || this.stateless) return;
+    if (!cfg || this.stateless) return undefined;
     if (cfg.dir) {
-      let dir: string;
       try {
-        dir = sessionDirFor(cfg.dir, this.sessionId);
+        return sessionDirFor(cfg.dir, sessionId);
       } catch {
-        return; // not a usable session id for a folder name, so nothing is saved under it either
+        return undefined;
       }
-      lockFolder(dir);
-    } else if (cfg.file) {
-      lockFolder(path.dirname(path.resolve(cfg.file)));
     }
+    return cfg.file ? path.dirname(path.resolve(cfg.file)) : undefined;
+  }
+
+  // Takes the one-process lock of the folder this Agent persists to; throws ConfigError when another live process holds it; in: the constructor and importSession (a new session id is a new folder), out: a `.lock` file there.
+  lockSessionFolder(): void {
+    const dir = this.persistFolderFor(this.sessionId);
+    if (dir) lockFolder(dir);
+  }
+
+  /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
+  leaveSession(sessionId: string): void {
+    this.workerRegistry?.closeLive();
+    this.workerRegistry = undefined;
+    const dir = this.persistFolderFor(sessionId);
+    if (dir) unlockFolder(dir, { removeIfEmpty: this.persistConfig?.dir !== undefined });
+  }
+
+  /** True once `close()` was called: the agent runs nothing more. */
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  /**
+   * Lets go of everything this agent holds, for good: its session folder lock (and the folder when nothing was saved
+   * there), its open workers, the provider state of its sessions (Google chains, routing), its telemetry folder and its
+   * scheduled-action registration. A save still pending is written first and nothing is written afterwards, so a new `Agent` on
+   * the same `sessionId` continues it, as after a restart. A run that is still active is aborted (`AbortError`), and
+   * prompts that are still waiting are rejected the same way (the saved session keeps them). Later calls that start
+   * work throw `ValidationError`. A second `close()` does nothing. Call it when an agent is done, for example after each
+   * request in a server that creates one agent per request.
+   */
+  close(): void {
+    if (this.closed) return;
+    if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
+    this.closed = true;
+    this.rc.closeAll(abortError("Agent closed"));
+    this.workerRegistry?.closeLive();
+    const dir = this.persistFolderFor(this.sessionId);
+    if (dir) unlockFolder(dir, { removeIfEmpty: this.persistConfig?.dir !== undefined });
+    unregisterSessionFolder(this.sessionId);
+    clearInteractionChains(this.sessionId);
+    clearSessionRouting(this.sessionId);
+    this.named.clear(); // and the provider state of every named session
+    unregisterAgent(this);
+  }
+
+  // Throws once the agent is closed; in: every call that starts work (run, stream, steer, queue, resume, importSession), out: nothing or a ValidationError.
+  private assertOpen(): void {
+    if (this.closed)
+      throw new ValidationError("[Agent Accelerator] This agent is closed (close() was called): create a new Agent.");
+  }
+
+  /** Puts back what a saved session still had to do: the saved results of the calls its last turn left open (so they are not run again), and its waiting prompts, held until `resume()`; replaces what was there. @internal */
+  restoreWaitingWork(session: Pick<PersistedAgentSession, "tools" | "pending">): void {
+    const open = new Set(unfinishedToolCalls(this.context.messages).map((c) => c.id));
+    this.toolRecords.splice(0, this.toolRecords.length, ...(session.tools ?? []).filter((t) => open.has(t.id)));
+    const waiting = [...(session.pending?.steer ?? []), ...(session.pending?.queue ?? [])];
+    this.rc.held.splice(
+      0,
+      this.rc.held.length,
+      ...waiting.map((w) => ({
+        prompt: w.prompt,
+        options: w.additionalContext ? { additionalContext: w.additionalContext } : undefined,
+        isStream: false,
+        resolve: noop,
+        reject: (err: unknown) => this.reportResumeFailure(err),
+      }))
+    );
   }
 
   // Tells the telemetry sink where this Agent's session folder is (only for a session persisted to a folder), so its events are written next to its journal; in: the constructor and importSession, out: the telemetry routing map.
@@ -637,35 +710,31 @@ export class Agent {
     }
   }
 
-  // Loads a persisted session that a crash cut off (a run without an ending) or that still had waiting prompts, so it can be resumed; true when there is something to resume; in: the session folder of `persist.dir`, out: context, runMarks, toolRecords, pendingQueue.
+  // Continues the conversation saved for this agent: its history, run marks, spending, worker traces, the results of a cut-off run's finished tool calls and the prompts that were waiting (held until resume()), so an Agent opened on its session never starts empty and overwrites it; true when something should be resumed (a cut-off run or waiting prompts, folder mode only); in: the session folder of `persist.dir`, or the `persist.file`, out: context, runMarks, usage, traces, toolRecords and the held prompts.
   private recoverSession(): boolean {
-    const root = this.persistConfig?.dir;
-    if (!root || this.stateless) return false;
-    let dir: string;
-    try {
-      dir = sessionDirFor(root, this.sessionId);
-    } catch {
-      return false; // not a usable session id for a folder name: nothing was ever saved under it
+    const cfg = this.persistConfig;
+    if (!cfg || this.stateless) return false;
+    let session: PersistedAgentSession | undefined;
+    if (cfg.dir) {
+      let dir: string;
+      try {
+        dir = sessionDirFor(cfg.dir, this.sessionId);
+      } catch {
+        return false; // not a usable session id for a folder name: nothing was ever saved under it
+      }
+      session = loadSessionDir(dir, cfg.loadLimits)?.session; // over `persist.loadLimits`: SessionLoadError, better than overwriting it
+    } else if (cfg.file) {
+      session = loadSessionFile(cfg.file, cfg.loadLimits) ?? undefined;
     }
-    const session = loadSessionDir(dir)?.session; // a session over the load limits throws SessionLoadError: better than overwriting it
     if (!session) return false;
-    const waiting = [...(session.pending?.steer ?? []), ...(session.pending?.queue ?? [])];
-    if (!(session.runs ?? []).some((r) => !r.end) && waiting.length === 0) return false;
     this.context.messages = session.messages;
     this.runMarks.splice(0, this.runMarks.length, ...(session.runs ?? []));
     this.restoreUsage(session.usage, session.fixedUsage);
-    const open = new Set(unfinishedToolCalls(this.context.messages).map((c) => c.id));
-    this.toolRecords.splice(0, this.toolRecords.length, ...(session.tools ?? []).filter((t) => open.has(t.id)));
-    for (const w of waiting) {
-      this.rc.queue.push({
-        prompt: w.prompt,
-        options: w.additionalContext ? { additionalContext: w.additionalContext } : undefined,
-        isStream: false,
-        resolve: noop,
-        reject: (err) => this.reportResumeFailure(err),
-      });
-    }
-    return true;
+    if (session.subagents) this.subagentTraces = deepCloneValue(session.subagents) as Record<string, SubAgentTrace>;
+    this.restoreWaitingWork(session);
+    if (!cfg.dir) return false; // a single file keeps no tool results or waiting prompts: nothing runs by itself
+    const waiting = (session.pending?.steer.length ?? 0) + (session.pending?.queue.length ?? 0);
+    return (session.runs ?? []).some((r) => !r.end) || waiting > 0;
   }
 
   // Puts saved spending back after a restart or import (zeros when the file has none): this agent's own totals and what its fixed workers spent; in: a loaded session's `usage` and `fixedUsage`, out: this.usageTotals and the fixed workers' copied spending.
@@ -844,10 +913,14 @@ export class Agent {
     );
   }
 
-  /** Runs that a crash cut off (they began, never ended and are not running now), oldest first. Needs `persist: { dir }` and the same `sessionId` as before the restart. */
+  /**
+   * What `resume()` would continue, in the order it runs them: the runs that a crash cut off (they began, never ended
+   * and are not running now), oldest first, then the prompts that were waiting when the process stopped
+   * (`waiting: true`). Needs `persist: { dir }` and the same `sessionId` as before the restart.
+   */
   interrupted(): InterruptedRun[] {
     const calls = unfinishedToolCalls(this.context.messages).map((c) => c.name);
-    return this.runMarks
+    const runs: InterruptedRun[] = this.runMarks
       .filter((m) => !m.end && m !== this.activeMark)
       .map((m) => ({
         runId: m.id,
@@ -855,18 +928,29 @@ export class Agent {
         prompt: previewPrompt((this.context.messages[m.i]?.content ?? "") as string | ContentPart[]),
         pendingToolCalls: calls,
       }));
+    const waiting = this.rc.held.map((q) => ({
+      runId: "",
+      startedAt: 0,
+      prompt: previewPrompt(q.prompt),
+      pendingToolCalls: [],
+      waiting: true,
+    }));
+    return [...runs, ...waiting];
   }
 
   /**
    * Continues the run a crash cut off, without a new prompt: tool calls that already have a saved result are NOT run
    * again (only calls with no result are), then the model carries on from the saved conversation, and prompts that
-   * were waiting run afterwards. Resolves to that run's response, or `undefined` when nothing was cut off. Returns the
-   * same promise while a resume is in flight. With `resume: "automatic"` (default) the constructor already did this.
+   * were waiting run afterwards (until then they wait, even behind a new `run()`). Resolves to that run's response, or
+   * `undefined` when nothing was cut off. Returns the same promise while a resume is in flight. With
+   * `resume: "automatic"` (default) the constructor already did this.
    */
   resume(): Promise<AgentResponse | undefined> {
+    this.assertOpen();
     if (this.resuming) return this.resuming;
     if (this.rc.current)
       throw new ValidationError("[Agent Accelerator] resume() needs an idle agent: a run is already active.");
+    this.rc.releaseHeld();
     const mark = this.runMarks.filter((m) => !m.end && m !== this.activeMark).pop();
     const last = this.context.messages[this.context.messages.length - 1];
     const nothingOpen = unfinishedToolCalls(this.context.messages).length === 0;
@@ -996,12 +1080,12 @@ export class Agent {
     return this.named.contextFor(sessionId);
   }
 
-  /** Rejects + drops all queued follow-ups. Returns the cleared count. */
+  /** Rejects + drops all queued follow-ups, and the prompts that were waiting before a restart. Returns the cleared count. */
   clearQueue(): number {
-    const n = this.rc.queue.length;
+    const n = this.rc.held.length + this.rc.queue.length;
     if (n === 0) return 0;
     const err = abortError("Queue cleared");
-    const pending = this.rc.queue.splice(0);
+    const pending = [...this.rc.held.splice(0), ...this.rc.queue.splice(0)];
     for (const entry of pending) {
       try {
         entry.reject(err);
@@ -1026,9 +1110,9 @@ export class Agent {
     return this.rc.current !== null;
   }
 
-  /** Number of queued follow-up requests waiting for the active run to finish. */
+  /** Number of queued follow-up requests waiting for the active run to finish, or (from before a restart) for `resume()`. */
   get pendingCount(): number {
-    return this.rc.queue.length;
+    return this.rc.held.length + this.rc.queue.length;
   }
 
   /** Number of steer messages buffered for injection into the active turn. */
@@ -1117,6 +1201,7 @@ export class Agent {
    * streaming follow-up use `stream(prompt, { enqueue: "steer" })`.
    */
   steer(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> {
+    this.assertOpen();
     this.assertPromptValid(prompt);
     if (options?.stream === true) {
       throw new ValidationError(
@@ -1151,6 +1236,7 @@ export class Agent {
    * `stream(prompt, { enqueue: "queue" })`.
    */
   queue(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> {
+    this.assertOpen();
     this.assertPromptValid(prompt);
     if (options?.stream === true) {
       throw new ValidationError(
@@ -1463,6 +1549,9 @@ export class Agent {
         ...(resumeMark ? { resume: { stored: this.storedToolResults() } } : {}),
         steerInbox,
         onSteerInjected: () => this.persistNow(),
+        onHistoryReplaced: (old: Message[], next: Message[]) => {
+          if (targetContext === this.context) this.moveRunMarks(old, next);
+        },
         // Loop enforces these (plus local timeout races).
         limits: { ...this.runLimits },
         prompts: this.prompts,
@@ -1567,6 +1656,9 @@ export class Agent {
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
       steerInbox,
       onSteerInjected: () => this.persistNow(),
+      onHistoryReplaced: (old: Message[], next: Message[]) => {
+        if (targetContext === this.context) this.moveRunMarks(old, next);
+      },
       // Loop enforces these (plus local timeout races).
       limits: { ...this.runLimits },
       prompts: this.prompts,
@@ -1579,6 +1671,7 @@ export class Agent {
       sessionId: options?.sessionId || this.sessionId,
       steerInbox,
       outerStream: s,
+      runPromise: s.result(),
       abortController: runController,
     };
     s.result().then(
@@ -1691,14 +1784,16 @@ export class Agent {
   }
 
   /**
-   * Restores conversation + config from `exportSession` / `loadSessionFile`.
-   * Restores messages, system prompt, cached content id, sub-agent traces,
-   * and (when present) session id, model, thinking level, instructions,
-   * cache, and worker model. No-ops on nullish input.
+   * Restores conversation + config from `exportSession` / `loadSessionFile` / `loadSessionDir`.
+   * Restores messages, run marks, spending, sub-agent traces, and (when present) session id, model, thinking level,
+   * instructions, cache and worker model. A session loaded with `loadSessionDir` also brings what it still had to do:
+   * the saved results of a cut-off run's finished tool calls and the prompts that were waiting, held until `resume()`.
+   * Moving to another session id lets go of the old one: its folder lock and its workers. No-ops on nullish input.
    *
    * @example `const saved = loadSessionFile(".session.json"); if (saved) agent.importSession(saved);`
    */
   importSession(data?: PersistedAgentSession | null): void {
+    this.assertOpen();
     importSessionInto(this, data);
   }
 
@@ -1740,6 +1835,28 @@ export class Agent {
     return mark;
   }
 
+  // Moves each run mark to where its run now starts after `beforeRequest` replaced the history: the first of the run's old messages that the new history still holds (the same object). A finished run with none left is dropped (its turn is gone); the running one is kept, at the start if nothing of it is left; in: the loop's onHistoryReplaced, out: runMarks.
+  private moveRunMarks(old: Message[], next: Message[]): void {
+    const at = new Map<Message, number>();
+    next.forEach((m, i) => {
+      if (!at.has(m)) at.set(m, i);
+    });
+    const sorted = [...this.runMarks].sort((a, b) => a.i - b.i);
+    const gone = new Set<SessionRunMark>();
+    sorted.forEach((mark, k) => {
+      const end = Math.min(sorted[k + 1]?.i ?? old.length, old.length);
+      let first: number | undefined;
+      for (let j = Math.max(0, mark.i); j < end && first === undefined; j++) {
+        const m = old[j];
+        if (m) first = at.get(m);
+      }
+      if (first !== undefined) mark.i = first;
+      else if (mark === this.activeMark) mark.i = 0;
+      else gone.add(mark);
+    });
+    if (gone.size > 0) this.runMarks.splice(0, this.runMarks.length, ...this.runMarks.filter((m) => !gone.has(m)));
+  }
+
   // Records where a run of the default session begins. A cut-off run it replaces is closed as abandoned, and the saved results of that run's finished tool calls go into the conversation first, so the model is told what really ran; a call with no saved result is answered "interrupted"; in: prepareTurn with the default session's context, out: runMarks and the conversation, saved by the session journal.
   private markRunStart(ctx: AgentContext): SessionRunMark {
     for (const old of this.runMarks) if (!old.end) old.end = "abandoned"; // a newer run replaces a cut-off one
@@ -1757,7 +1874,10 @@ export class Agent {
       prompt: e.prompt,
       ...(e.options?.additionalContext ? { additionalContext: e.options.additionalContext } : {}),
     });
-    return { steer: (this.rc.current?.steerInbox ?? []).map(pack), queue: this.rc.queue.map(pack) };
+    return {
+      steer: (this.rc.current?.steerInbox ?? []).map(pack),
+      queue: [...this.rc.held, ...this.rc.queue].map(pack),
+    };
   }
 
   /**
@@ -1777,6 +1897,7 @@ export class Agent {
   run(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> | AssistantMessageEventStream {
     // Prompt validation throws synchronously in both run() and
     // stream() (same timing; async work starts only after validation).
+    this.assertOpen();
     this.assertPromptValid(prompt);
     const isStream = options?.stream === true;
     if (isStream) {
@@ -1896,6 +2017,7 @@ export class Agent {
    */
   stream(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream {
     // Same sync validation timing as run().
+    this.assertOpen();
     this.assertPromptValid(prompt);
     if (options?.requestId !== undefined)
       throw new ValidationError(
@@ -1910,55 +2032,11 @@ export class Agent {
       const mode = urgent || otherSession ? "queue" : this.rc.resolveEnqueueMode(requestedStream);
       if (mode === "steer") {
         this.assertPromptValid(prompt);
-        this.rc.assertSteerRoom(this.rc.current.steerInbox);
-        this.rc.current.steerInbox.push({ prompt, options });
-        this.persistNow();
-        const activeStream = this.rc.current.outerStream;
-        if (activeStream) {
-          this.wireStreamCallbacks(activeStream, options);
-          return activeStream;
-        }
-        // Active run is non-streaming: attach a lightweight stream that ends
-        // with the same final response so streaming callers still get events.
-        const stub = new AssistantMessageEventStream();
-        this.wireStreamCallbacks(stub, options);
-        const activePromise = this.rc.current.runPromise;
-        if (activePromise) {
-          activePromise.then(
-            (res) => {
-              try {
-                stub.push({
-                  type: "done",
-                  delta: "",
-                  usage: res.usage,
-                  finishReason: res.finishReason,
-                  responseId: res.responseId,
-                });
-              } catch {
-                // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-              }
-              try {
-                stub.end(res);
-              } catch {
-                // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-              }
-            },
-            (err) => {
-              try {
-                stub.fail(err instanceof Error ? err : new Error(String(err)));
-              } catch {
-                // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-              }
-            }
-          );
-        } else {
-          try {
-            stub.fail(new ValidationError("[Agent Accelerator] No active run to steer."));
-          } catch {
-            // why: a promise or stream that has already settled cannot be settled twice, and that is fine.
-          }
-        }
-        return stub;
+        // Its own stream: the run's events from the moment the steer joins, or the follow-up run that answers it.
+        const own = new AssistantMessageEventStream();
+        this.wireStreamCallbacks(own, options);
+        void this.rc.steerInto(this.rc.current, prompt, options, own);
+        return own;
       }
       if (!urgent && !otherSession && this.midSessionConfig.mode === "steer") {
         throw new ConfigError(

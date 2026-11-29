@@ -51,6 +51,78 @@ describe("session journal", () => {
     expect(loadSessionDir(t.dir)!.session.messages.map((m) => m.content)).toEqual(["one", "two", "three", "four"]);
   });
 
+  it("writes an edit that keeps the length: a replaced message, or the same messages in another order", async () => {
+    const t = persisted();
+    const [a, b, c] = [user("a"), user("b"), user("c")];
+    t.agent.context.messages.push(a, b, c);
+    await t.flush();
+    const load = () => loadSessionDir(t.dir)!.session.messages.map((m) => m.content);
+    t.agent.context.messages[1] = user("b edited"); // same length, same last message
+    await t.flush();
+    expect(load()).toEqual(["a", "b edited", "c"]);
+    t.agent.context.messages = [t.agent.context.messages[1]!, a, c]; // a new list, same length and last message
+    await t.flush();
+    expect(load()).toEqual(["b edited", "a", "c"]);
+    const snapshot = t.snapshot();
+    t.agent.context.messages.push(user("d")); // a plain append is still one line, the snapshot untouched
+    await t.flush();
+    expect(t.snapshot()).toBe(snapshot);
+    expect(t.journal().at(-1)).toContain('"i":3');
+    expect(load()).toEqual(["b edited", "a", "c", "d"]);
+  });
+
+  // A user message with an embedded picture (one byte decides the file's hash).
+  const picture = (n: number) => ({
+    role: "user" as const,
+    content: [{ type: "image" as const, image: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, n]), mimeType: "image/png" }],
+  });
+  const mediaFiles = (dir: string): string[] => (fs.existsSync(path.join(dir, "media")) ? fs.readdirSync(path.join(dir, "media")).sort() : []);
+
+  it("deletes the pictures no message names any more when it writes the next snapshot", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(picture(1), picture(2));
+    await t.flush();
+    expect(mediaFiles(t.dir)).toHaveLength(2);
+    t.agent.context.messages.splice(0, 1); // the first picture leaves the conversation
+    await t.flush();
+    expect(mediaFiles(t.dir)).toHaveLength(1);
+    t.agent.reset();
+    await t.flush();
+    expect(mediaFiles(t.dir)).toEqual([]);
+  });
+
+  it("keeps pictures that are still named, also by an absolute path after a reload, and saveSessionDir's own files", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(picture(1), user("text"));
+    await t.flush();
+    fs.writeFileSync(path.join(t.dir, "media", "image-3.png"), "numbered"); // a file of saveSessionDir
+    t.agent.context.messages[1] = user("edited"); // forces a snapshot
+    await t.flush();
+    const [kept] = mediaFiles(t.dir).filter((f) => f.includes("-h"));
+    expect(mediaFiles(t.dir)).toEqual([kept!, "image-3.png"].sort());
+    const again = new Agent({ model, persist: { dir: t.root }, sessionId: t.agent.sessionId });
+    again.importSession(loadSessionDir(t.dir)!.session); // its messages name the file by an absolute path
+    expect(JSON.stringify(again.context.messages)).toContain(path.join(t.dir, "media", kept!));
+    again.context.messages[1] = user("edited again");
+    again.persistNow();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mediaFiles(t.dir)).toEqual([kept!, "image-3.png"].sort());
+  });
+
+  it("writes a picture again when its message comes back after the file was deleted", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(picture(1));
+    await t.flush();
+    const saved = t.agent.context.messages.slice();
+    t.agent.context.messages = [];
+    await t.flush();
+    expect(mediaFiles(t.dir)).toEqual([]);
+    t.agent.context.messages = saved; // the same message object, put back
+    await t.flush();
+    const image = (loadSessionDir(t.dir)!.session.messages[0]!.content as Array<{ image: string }>)[0]!.image;
+    expect(fs.existsSync(image)).toBe(true);
+  });
+
   it("appends a meta record when the system prompt or config changes, and replays it", async () => {
     const t = persisted();
     t.agent.context.messages.push(user("one"));
@@ -219,6 +291,22 @@ describe("run marks and waiting prompts", () => {
   const mk = (root: string, fetchImpl: () => Promise<Response>) =>
     new Agent({ model: "groq/test-model", apiKey: "k", baseUrl: "https://example.test/v1", fetch: fetchImpl as unknown as typeof fetch, persist: { dir: root } });
   const settle = () => new Promise((r) => setTimeout(r, 15));
+
+  it("saves the tool-pairing repair of a run, which reorders results without changing the length", async () => {
+    const root = tmp();
+    const agent = mk(root, async () => ok());
+    const call = (id: string) => ({ type: "tool_call" as const, id, name: "t", arguments: {} });
+    const result = (id: string) => ({ role: "tool" as const, name: "t", content: [{ type: "tool_result" as const, id, name: "t", result: id }] });
+    agent.context.messages.push(user("u"), { role: "assistant", content: [call("x"), call("y")] }, result("y"), result("x"));
+    agent.persistNow();
+    await settle();
+    await agent.run("next"); // the run puts each result right after its call, in call order
+    await settle();
+    const saved = loadSessionDir(sessionDirFor(root, agent.sessionId))!.session.messages;
+    const ids = saved.filter((m) => m.role === "tool").map((m) => (m.content as Array<{ id: string }>)[0]!.id);
+    expect(ids).toEqual(["x", "y"]);
+    expect(saved.map((m) => m.role)).toEqual(agent.context.messages.map((m) => m.role));
+  });
 
   it("marks where each run began, saves it, and importSession restores it", async () => {
     const root = tmp();

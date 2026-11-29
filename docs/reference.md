@@ -26,7 +26,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `maxTurns` | Model calls per run. `0` or omitted means unlimited. | [Limits and retries](guides/limits-and-retries.md) |
 | `stateless` | Clear the conversation around every run. | [Agents](guides/agents.md) |
 | `midSession` | What to do with a message while busy. Keys below. | [Streaming and steering](guides/streaming-and-steering.md) |
-| `persist` | Where to save sessions. `{ dir?, file?, onPersistError?, allowStateless? }`. | [Sessions](guides/sessions.md) |
+| `persist` | Where to save sessions. `{ dir?, file?, onPersistError?, allowStateless?, loadLimits? }`. `loadLimits: { maxMessages?, maxBytes? }` refuses bigger saved sessions; no limit by default. | [Sessions](guides/sessions.md) |
 | `resume` | `"automatic"` (default) or `"explicit"`: whether a run that a crash cut off continues when the agent is created. | [Sessions](guides/sessions.md) |
 | `home` | The folder for everything the SDK stores. Code only. | [Sessions](guides/sessions.md) |
 | `toolChoice` | `"auto"`, `"none"`, `"required"`, `"validated"` or `{ tool }`. | [Tools](guides/tools.md) |
@@ -41,7 +41,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `budget`, `limits`, `usageLimit` | Caps. Keys below. | [Limits and retries](guides/limits-and-retries.md) |
 | `prompts` | Replace single SDK prompts. An unknown name or empty text throws `ConfigError`. Workers inherit it. | [Prompts](guides/prompts.md) |
 | `telemetry` | `{ persist: true }` appends telemetry events to files. Off by default. | [Errors and telemetry](guides/errors-and-telemetry.md) |
-| `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. | [Tools](guides/tools.md#hooks) |
+| `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. `beforeRequest` may return `{ history }` to replace the saved conversation; `beforeRequest` and `onYield` get `ctx.inputTokens` and `ctx.contextWindow`. | [Tools](guides/tools.md#hooks) |
 
 Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects are merged key by key.
 
@@ -170,7 +170,7 @@ A `Message` is `{ role, content, name?, thoughtSignature?, providerSteps? }`. `r
 
 A `ProviderContext` is `{ systemPrompt?, messages, tools? }`.
 
-An agent's conversation is `agent.context.messages` (for a named session, `agent.session(id).context.messages`), and its system prompt is `agent.context.systemPrompt`. Read them, but do not edit them: change a conversation with `importSession`, `reset()` or a new run.
+An agent's conversation is `agent.context.messages` (for a named session, `agent.session(id).context.messages`), and its system prompt is `agent.context.systemPrompt`. Read them, but do not edit them: change a conversation with `importSession`, `reset()` or a new run. A saved session notices a message replaced by another object (`messages[3] = { ... }`) or a new list, and saves it at the next step, but not a field changed inside a message object.
 
 | Part | Fields |
 |---|---|
@@ -274,7 +274,7 @@ All extend `AgentAccelError`, which has `code`, `retryable` and `context`.
 | `ModelNotAllowedError` | A model outside your `setModels` list. A `ConfigError`, never retried. `model` and `allowed` say what was asked and what is available. |
 | `ThinkingLevelError` | A level the model does not support. A `ConfigError`. `allowedLevels` lists the valid ones. |
 | `SubAgentModelError` | Workers or scheduling without a worker model. |
-| `SessionLoadError` | A valid session file is over the load limits. It is never quarantined. |
+| `SessionLoadError` | A valid session is over the load limits you set (`persist.loadLimits`, or the `limits` argument of `loadSessionDir`/`loadSessionFile`). It is never quarantined. |
 | `SecurityPolicyError`, `RemoteFetchError` | A file root or private-address policy refused a path or URL. |
 
 `isAbortError(err)` is true only when `name === "AbortError"`. It never reads message text, and a signal's `aborted` flag alone is not checked.

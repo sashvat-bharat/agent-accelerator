@@ -23,14 +23,18 @@ const res = await agent.run("Continue our conversation.");
 console.log(res.text);
 ```
 
+With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. The example above finds the latest session when you do not know its id.
+
 Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), and a `media/` folder for images and audio.
+
+`importSession` moves the agent to the saved session. It lets go of the session it had: its folder lock, and its folder too when nothing was saved there yet (like the random session id above). It loads that session's workers. A session from `loadSessionDir` also brings what it still had to do: the saved results of a cut-off run's finished tool calls, and the prompts that were waiting. `resume()` then continues it without repeating work.
 
 ## Where it is saved
 
 | `persist` | What it writes |
 |---|---|
-| `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. |
-| `{ file }` | One JSON file, rewritten at each step. Media is inlined as data URLs. No journal. |
+| `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. Each fold deletes the `media/` files that nothing saved names any more (after a `reset()`, a rollback, an import or an edit), once the new snapshot is in place. |
+| `{ file }` | One JSON file, rewritten at each step. Media is inlined as data URLs. No journal. A new agent with the same file continues the conversation in it. |
 | `{}` | The same as `{ dir }`, with `dir` set to `<home>/sessions`. |
 
 Other `persist` keys: `onPersistError(error)` is called when a save fails, and `allowStateless: true` also saves a `stateless` agent. Saves are batched and never fail a turn.
@@ -69,9 +73,9 @@ const agent = new Agent({
 - Sub-agent usage of a call that finished before the crash is not counted twice.
 - Prompts that were waiting run afterwards. Steers go first, in order.
 - A resume that fails is reported on the bus (`agent.resume_failed`). It does not throw from the constructor.
-- It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits, the constructor throws `SessionLoadError` instead of overwriting it. Media in the session must still be allowed by `fileAccess.roots`, if you set it.
+- It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits you set (`persist.loadLimits`), the constructor throws `SessionLoadError` instead of overwriting it. Media in the session must still be allowed by `fileAccess.roots`, if you set it.
 
-To decide yourself, set `resume: "explicit"`. The state loads and nothing runs. `agent.interrupted()` lists the cut-off runs (`runId`, `startedAt`, `prompt`, `pendingToolCalls`), and `await agent.resume()` continues them. It resolves to the run's response, or `undefined` when nothing was cut off. A new `run()` closes the old one as `abandoned`. The tool calls it left open are answered first: a call that finished gets its saved result, so the model knows it ran, and the others get an "interrupted" error. Nothing runs again.
+To decide yourself, set `resume: "explicit"`. The state loads and nothing runs. `agent.interrupted()` lists what `resume()` would continue, in that order: the cut-off runs (`runId`, `startedAt`, `prompt`, `pendingToolCalls`), then the prompts that were waiting (`waiting: true`, with an empty `runId` and `startedAt: 0`, since they never started). `await agent.resume()` continues them all. It resolves to the cut-off run's response, or `undefined` when nothing was cut off. The waiting prompts run only after `resume()`, and `pendingCount` counts them until then. `clearQueue()` drops them. A new `run()` closes the old run as `abandoned`, but the waiting prompts keep waiting for `resume()`. The tool calls it left open are answered first: a call that finished gets its saved result, so the model knows it ran, and the others get an "interrupted" error. Nothing runs again.
 
 ## One process per session
 
@@ -79,14 +83,14 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 
 - A second process that opens the same session fails at once with a `ConfigError` that names the owner.
 - Different sessions in the same home do not interfere.
-- The lock is shared by all agents in one process. It is held until the process exits. A lock left by a process that was killed is taken over, and leftover temp files in the folder are removed.
+- The lock is shared by all agents in one process. It is held until the process exits, or until the last agent of the process that uses the folder closes (`close()`) or moves to another session with `importSession`. A lock left by a process that was killed is taken over, and leftover temp files in the folder are removed.
 - Everything else in a home is safe to share: scheduled actions use one folder and a short lock per action, telemetry is appended one line at a time, and the model catalog is written atomically.
 - Local disks only. Other processes may read the files, but must not write session files.
 
 ## What is saved
 
 - Each run's start is recorded in `runs` (run id, index of its user message, time), so turns can be counted later.
-- Prompts still waiting in the steer inbox or the queue are saved in `pending`, in the journal only. Media in them becomes a file under `media/`. `loadSessionDir(dir).session.pending` shows what was waiting when the process stopped.
+- Prompts still waiting in the steer inbox or the queue are saved in `pending`, in the journal only. Media in them becomes a file under `media/`. `loadSessionDir(dir).session.pending` shows what was waiting when the process stopped, with media paths inside the session folder, as in the messages.
 - Each tool call writes `tool-logs/<n>-<tool>.ndjson` next to the session. The session itself keeps only a `logFile` reference on the result. See [Tools](tools.md).
 - Sub-agent traces are saved too.
 - The spending of fixed workers (`subagents: [...]`) and of the workers their copies started is saved as `fixedUsage`. The journal gets a line for it only when it changes. A fixed worker that started 1,000 workers adds about 350 KB to that line.
@@ -94,7 +98,7 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 
 Saves are durable: a temp file, `fsync` of the file and the folder, the last good version kept as `session.json.bak`, and an atomic rename. A crash or power cut never leaves a half-written file. A damaged `session.json` loads from its `.bak`.
 
-Loading checks the shape of the messages. A corrupt file is renamed `*.corrupt-<time>`. A valid file over the limits (50,000 messages or 100 MB) throws `SessionLoadError` and is never touched. Older pretty-printed and JSONL files still load. Importing a session that points at local files warns with `session.local_media_paths` unless you set `fileAccess.roots`.
+Loading checks the shape of the messages. A corrupt file is renamed `*.corrupt-<time>`. There is no size limit by default: a conversation can grow as long as you let it. To refuse bigger ones, set `persist: { dir, loadLimits: { maxMessages, maxBytes } }`: `maxMessages` counts every loaded message, the journal's included, and `maxBytes` is the size of `session.json`. Workers use their parent's limits. A valid session over them throws `SessionLoadError` and is never touched. `loadSessionDir` and `loadSessionFile` take the same limits as a second argument. Older pretty-printed and JSONL files still load. Importing a session that points at local files warns with `session.local_media_paths` unless you set `fileAccess.roots`.
 
 ## Functions
 

@@ -17,7 +17,8 @@ interface ActiveRun {
   sessionId: string;
   steerInbox: SteerEntry[];
   outerStream?: AssistantMessageEventStream;
-  runPromise?: Promise<AgentResponse>;
+  /** Settles with the run: the task of a `run()`, the `result()` of a stream. */
+  runPromise: Promise<AgentResponse>;
   abortController: AbortController;
 }
 
@@ -36,7 +37,6 @@ export interface QueuedPrompt {
 /** What the run control needs from its Agent. */
 interface RunHost {
   persistNow(): void;
-  run(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse>;
   startNonStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse>;
   startStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream;
   readonly midSessionConfig: Required<Pick<MidSessionConfig, "mode">> & MidSessionConfig;
@@ -57,6 +57,8 @@ export class RunControl {
   current: ActiveRun | null = null;
   /** Prompts waiting behind it (urgent ones first). */
   readonly queue: QueuedPrompt[] = [];
+  /** Prompts that were waiting when the process stopped, held back until `resume()` releases them (oldest first). */
+  readonly held: QueuedPrompt[] = [];
 
   constructor(private readonly host: RunHost) {}
 
@@ -93,6 +95,24 @@ export class RunControl {
     }
   }
 
+  // Stops everything for good: every waiting prompt (the active run's steers, the queue) is rejected with `reason`, the held ones are let go (the saved session keeps them), and the active run is aborted; in: Agent.close, out: settled callers.
+  closeAll(reason: Error): void {
+    for (const steer of this.current?.steerInbox.splice(0) ?? []) steer.settle?.reject(reason); // a streamed steer's stream fails with it
+    for (const entry of this.queue.splice(0)) {
+      entry.reject(reason);
+      entry.deferredStream?.fail(reason);
+    }
+    this.held.length = 0;
+    this.abortActive(reason);
+  }
+
+  // Moves the held prompts to the front of the queue (behind urgent ones), oldest first: they were typed before anything queued since; in: Agent.resume, out: the queue.
+  releaseHeld(): void {
+    if (this.held.length === 0) return;
+    const firstOrdinary = this.queue.findIndex((e) => !e.urgent);
+    this.queue.splice(firstOrdinary < 0 ? this.queue.length : firstOrdinary, 0, ...this.held.splice(0));
+  }
+
   // Puts a prompt ahead of everything waiting (behind earlier interrupts) and aborts the active run, so it starts as soon as that run has settled; ignores midSession mode and maxQueued; in: run()/stream() with enqueue "interrupt", out: pendingQueue + the abort.
   queueUrgent(entry: QueuedPrompt): void {
     entry.urgent = true;
@@ -106,20 +126,25 @@ export class RunControl {
    * Buffers a steer prompt into the active run and returns a promise for ITS
    * reply: the active run's response when the prompt is injected, or (if the
    * run ends first and the prompt becomes a queued follow-up) the follow-up
-   * run's response, so a late steer's answer is never lost.
+   * run's response, so a late steer's answer is never lost. Given a `stream`
+   * (a streamed steer), that stream carries the same answer: see `bindSteerStream`.
    */
-  steerInto(active: ActiveRun, prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse> {
+  steerInto(
+    active: ActiveRun,
+    prompt: string | ContentPart[],
+    options?: AgentRunOptions,
+    stream?: AssistantMessageEventStream
+  ): Promise<AgentResponse> {
     this.assertSteerRoom(active.steerInbox);
-    const runDone = active.runPromise ?? active.outerStream?.result();
-    if (!runDone) return this.host.run(prompt, options) as Promise<AgentResponse>;
     const entry: SteerEntry = { prompt, options };
     const reply = new Promise<AgentResponse>((resolve, reject) => {
       entry.settle = { resolve, reject };
     });
     reply.catch(noop); // a fire-and-forget caller must not trigger an unhandled rejection
+    if (stream) this.bindSteerStream(active, entry, reply, stream);
     active.steerInbox.push(entry);
     this.host.persistNow();
-    runDone.then(
+    active.runPromise.then(
       (res) => {
         if (!entry.settle?.deferredToQueue) entry.settle?.resolve(res);
       },
@@ -128,6 +153,46 @@ export class RunControl {
       }
     );
     return reply;
+  }
+
+  // Gives a streamed steer its own stream: once the prompt joins the run it carries the run's events and ends with the run's response; a steer the run never reached becomes a streaming follow-up (finishCurrentRun) that pumpQueue pipes in. Cancelling it removes a steer that still waits and never stops the run it joined; in: steerInto, out: the stream's events and its end.
+  private bindSteerStream(
+    active: ActiveRun,
+    entry: SteerEntry,
+    reply: Promise<AgentResponse>,
+    stream: AssistantMessageEventStream
+  ): void {
+    let sawDone = false;
+    const forward = (e: StreamEvent): void => {
+      if (e.type === "done") sawDone = true;
+      stream.push(e);
+    };
+    entry.stream = stream;
+    entry.onInjected = () => active.outerStream?.on("*", forward);
+    stream.onCancel(() => {
+      active.outerStream?.off("*", forward);
+      const inbox = active.steerInbox.indexOf(entry);
+      if (inbox >= 0) active.steerInbox.splice(inbox, 1);
+      const queued = this.queue.findIndex((q) => q.deferredStream === stream);
+      if (queued >= 0) this.queue.splice(queued, 1);
+      if (inbox >= 0 || queued >= 0) this.host.persistNow(); // a steer that still waited leaves the saved session too
+    });
+    // A follow-up run that answered the steer has ended its stream already (pumpQueue), and a finished stream ignores this.
+    reply.then(
+      (res) => {
+        if (!sawDone) {
+          stream.push({
+            type: "done",
+            delta: "",
+            usage: res.usage,
+            finishReason: res.finishReason,
+            responseId: res.responseId,
+          });
+        }
+        stream.end(res);
+      },
+      (err) => stream.fail(err instanceof Error ? err : new Error(String(err)))
+    );
   }
 
   // Starts the next waiting prompt (urgent ones first, aborted ones rejected) as a streaming or non-streaming run once the agent is idle; in: finishCurrentRun and queue changes, out: a new run whose result settles the queued caller.
@@ -261,12 +326,13 @@ export class RunControl {
             continue;
           }
           // The steer was never injected: it now runs as a follow-up, and the
-          // caller's promise resolves with that run's response.
+          // caller's promise resolves with that run's response (a streamed steer's stream carries that run).
           if (entry.settle) entry.settle.deferredToQueue = true;
           lateSteers.push({
             prompt: entry.prompt,
             options: entry.options,
-            isStream: false,
+            isStream: entry.stream !== undefined,
+            ...(entry.stream ? { deferredStream: entry.stream } : {}),
             resolve: entry.settle?.resolve ?? noop,
             reject: entry.settle?.reject ?? noop,
           });

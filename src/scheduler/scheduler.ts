@@ -930,6 +930,12 @@ export function registerAgent(agent: Agent): void {
   s.ensureRunning();
 }
 
+/** Stops `agent` being the live runner of its actions (`Agent.close`): they wait for the next Agent of that name, as after a restart. */
+export function unregisterAgent(agent: Agent): void {
+  const s = schedulers.get(agent.home);
+  if (s && s.agents.get(agent.name)?.deref() === agent) s.agents.delete(agent.name);
+}
+
 // ---------------------------------------------------------------------------
 // Public functions (exported from the barrel; the LLM tool is a thin wrapper)
 // ---------------------------------------------------------------------------

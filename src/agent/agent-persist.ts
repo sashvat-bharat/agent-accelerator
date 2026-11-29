@@ -17,6 +17,7 @@ function journalFor(agent: Agent, root: string): SessionJournal {
 function shouldPersist(agent: Agent): boolean {
   const cfg = agent.persistConfig;
   if (!cfg || (!cfg.dir && !cfg.file)) return false;
+  if (agent.isClosed) return false; // close() saved it last and let go of the folder
   try {
     if (agent.stateless && !cfg.allowStateless) return false;
   } catch {
