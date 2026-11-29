@@ -156,6 +156,39 @@ describe("what takes the lock", () => {
     expect(agent.sessionId).toBe("mine");
   });
 
+  it("importSession into another session releases the old folder, and removes it when it holds nothing", async () => {
+    const dir = tmp();
+    const fresh = new Agent({ model, persist: { dir } }); // a random session id: an empty, locked folder
+    const freshDir = path.join(dir, fresh.sessionId);
+    expect(fs.readdirSync(freshDir)).toEqual([".lock"]);
+    fresh.importSession({ sessionId: "latest", messages: [] } as never);
+    expect(fs.existsSync(freshDir)).toBe(false);
+
+    const used = new Agent({ model, sessionId: "used", persist: { dir } });
+    used.context.messages.push({ role: "user", content: "hi" });
+    used.persistNow();
+    await new Promise((r) => setTimeout(r, 0)); // persistNow writes on the next tick
+    used.importSession({ sessionId: "next", messages: [] } as never);
+    expect(fs.existsSync(path.join(dir, "used", "session.json"))).toBe(true); // a saved session stays
+    expect(fs.existsSync(path.join(dir, "used", ".lock"))).toBe(false);
+    await otherProcessHolding(path.join(dir, "used")); // another process may open it now
+  });
+
+  it("a folder stays locked while another Agent of this process still uses it", async () => {
+    const dir = tmp();
+    const a = new Agent({ model, sessionId: "shared", persist: { dir } });
+    const b = new Agent({ model, sessionId: "shared", persist: { dir } });
+    a.importSession({ sessionId: "a-next", messages: [] } as never);
+    expect(fs.existsSync(path.join(dir, "shared", ".lock"))).toBe(true);
+    const refused = await otherProcessHolding(path.join(dir, "shared")).then(
+      () => "locked",
+      (err: Error) => err.message
+    );
+    expect(refused).toContain("child exited before locking");
+    b.importSession({ sessionId: "b-next", messages: [] } as never); // the last holder leaves
+    expect(fs.existsSync(path.join(dir, "shared"))).toBe(false);
+  });
+
   it("an Agent that writes nothing, or is stateless, never takes a lock", async () => {
     const dir = tmp();
     await otherProcessHolding(path.join(dir, "s"));

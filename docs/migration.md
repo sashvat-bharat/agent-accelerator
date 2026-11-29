@@ -4,7 +4,7 @@
 
 ## Upgrading to 0.9.6
 
-0.9.6 keeps every steer's answer. Nothing was removed. If you stream steers, use `onYield` with `maxTurns`, or use `resume: "explicit"`, read the list below.
+0.9.6 keeps every steer's answer. Nothing was removed. If you stream steers, use `onYield` with `maxTurns`, use `resume: "explicit"`, or call `importSession`, read the list below.
 
 **Behavior that changed**
 
@@ -13,6 +13,9 @@
 - With `resume: "explicit"`, prompts that were waiting when the process stopped (a steer or a queued follow-up) now wait for `resume()`. `interrupted()` lists them after the cut-off runs, with `waiting: true`, an empty `runId` and `startedAt: 0`. `pendingCount` counts them, and `clearQueue()` drops them. Before, `interrupted()` did not show them (it returned `[]` when no run was cut off), and they ran by themselves after the next `run()`, with nobody waiting for their answers. If you check `interrupted().length` before calling `resume()`, it now also counts these prompts. Automatic mode is unchanged.
 - After a crash, a tool call that a run left open is no longer "finished" with the saved result of an earlier run's call that had the same id. Some endpoints give every run's calls the same short ids (`call_0`). When a run cut off such a call, loading the session took the earlier run's result for it, and `resume()` gave that old result to the model. A tool that is not replay-safe now gets the "interrupted" result, and a replay-safe one runs again, as for any other cut-off call.
 - A waiting prompt with a picture or other media now comes back after a restart with the path of its file inside the session folder, as messages do. Before, `loadSessionDir(dir).session.pending` and the restored prompt kept the saved relative path (`media/image-h….png`). It was read against the current folder of the process, so the prompt failed to run (the file was not there, or `fileAccess.roots` refused it) or read another file.
+- `importSession` into another session id now lets go of the old session. Its folder lock is removed once no other agent of the process uses it, so another process may open that conversation. Its folder is removed too when nothing was saved there, so `new Agent({ persist })` followed by `importSession(...)` no longer leaves an empty, locked `sessions/<random id>/` folder behind on every start. `agent.workers` lists the workers of the imported session instead of the old one's. Before, the old folder stayed locked until the process exited, and the old workers stayed.
+- `importSession` with a session from `loadSessionDir` now takes the saved results of a cut-off run's finished tool calls and the prompts that were waiting. Like after a restart, the waiting prompts wait for `resume()`, which no longer repeats a finished tool call. Before, both were ignored: `resume()` gave finished calls an "interrupted" result or ran them again, and the waiting prompts were lost.
+- After `importSession`, `agent.context.systemPrompt` holds the agent's own instructions, as every run sets it. Before, it held the saved `systemPrompt` until the next run replaced it, so an `exportSession()` in between saved the old one.
 
 ## Upgrading to 0.9.5
 

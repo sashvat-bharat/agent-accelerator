@@ -43,7 +43,7 @@ import * as path from "node:path";
 import { registerAgent, ScheduledActions } from "../scheduler/scheduler.ts";
 import { resolveHome } from "../utils/home.ts";
 import { persistTelemetry, registerSessionFolder, unregisterSessionFolder } from "../telemetry-file.ts";
-import { lockFolder } from "../utils/durable.ts";
+import { lockFolder, unlockFolder } from "../utils/durable.ts";
 import { createScheduledActionsTool, getDatetimeTool } from "../scheduler/tool.ts";
 import { fillPrompt, resolvePrompts, type Prompts } from "../prompts/prompts.ts";
 import {
@@ -608,21 +608,49 @@ export class Agent {
     return (this.scheduledActions ??= new ScheduledActions(this));
   }
 
-  // Takes the one-process lock of the folder this Agent persists to: its own session folder, or the folder of a single `persist.file`; throws ConfigError when another live process holds it; in: the constructor and importSession (a new session id is a new folder), out: a `.lock` file there.
-  lockSessionFolder(): void {
+  // The folder this Agent persists to for `sessionId`: its session folder, or the folder of a single `persist.file`; undefined when it saves nothing (or the id is not usable as a folder name, so nothing is saved under it either); in: lockSessionFolder and leaveSession, out: a folder path.
+  private persistFolderFor(sessionId: string): string | undefined {
     const cfg = this.persistConfig;
-    if (!cfg || this.stateless) return;
+    if (!cfg || this.stateless) return undefined;
     if (cfg.dir) {
-      let dir: string;
       try {
-        dir = sessionDirFor(cfg.dir, this.sessionId);
+        return sessionDirFor(cfg.dir, sessionId);
       } catch {
-        return; // not a usable session id for a folder name, so nothing is saved under it either
+        return undefined;
       }
-      lockFolder(dir);
-    } else if (cfg.file) {
-      lockFolder(path.dirname(path.resolve(cfg.file)));
     }
+    return cfg.file ? path.dirname(path.resolve(cfg.file)) : undefined;
+  }
+
+  // Takes the one-process lock of the folder this Agent persists to; throws ConfigError when another live process holds it; in: the constructor and importSession (a new session id is a new folder), out: a `.lock` file there.
+  lockSessionFolder(): void {
+    const dir = this.persistFolderFor(this.sessionId);
+    if (dir) lockFolder(dir);
+  }
+
+  /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
+  leaveSession(sessionId: string): void {
+    this.workerRegistry = undefined;
+    const dir = this.persistFolderFor(sessionId);
+    if (dir) unlockFolder(dir, { removeIfEmpty: this.persistConfig?.dir !== undefined });
+  }
+
+  /** Puts back what a saved session still had to do: the saved results of the calls its last turn left open (so they are not run again), and its waiting prompts, held until `resume()`; replaces what was there. @internal */
+  restoreWaitingWork(session: Pick<PersistedAgentSession, "tools" | "pending">): void {
+    const open = new Set(unfinishedToolCalls(this.context.messages).map((c) => c.id));
+    this.toolRecords.splice(0, this.toolRecords.length, ...(session.tools ?? []).filter((t) => open.has(t.id)));
+    const waiting = [...(session.pending?.steer ?? []), ...(session.pending?.queue ?? [])];
+    this.rc.held.splice(
+      0,
+      this.rc.held.length,
+      ...waiting.map((w) => ({
+        prompt: w.prompt,
+        options: w.additionalContext ? { additionalContext: w.additionalContext } : undefined,
+        isStream: false,
+        resolve: noop,
+        reject: (err: unknown) => this.reportResumeFailure(err),
+      }))
+    );
   }
 
   // Tells the telemetry sink where this Agent's session folder is (only for a session persisted to a folder), so its events are written next to its journal; in: the constructor and importSession, out: the telemetry routing map.
@@ -653,17 +681,7 @@ export class Agent {
     this.context.messages = session.messages;
     this.runMarks.splice(0, this.runMarks.length, ...(session.runs ?? []));
     this.restoreUsage(session.usage, session.fixedUsage);
-    const open = new Set(unfinishedToolCalls(this.context.messages).map((c) => c.id));
-    this.toolRecords.splice(0, this.toolRecords.length, ...(session.tools ?? []).filter((t) => open.has(t.id)));
-    for (const w of waiting) {
-      this.rc.held.push({
-        prompt: w.prompt,
-        options: w.additionalContext ? { additionalContext: w.additionalContext } : undefined,
-        isStream: false,
-        resolve: noop,
-        reject: (err) => this.reportResumeFailure(err),
-      });
-    }
+    this.restoreWaitingWork(session);
     return true;
   }
 
@@ -1705,10 +1723,11 @@ export class Agent {
   }
 
   /**
-   * Restores conversation + config from `exportSession` / `loadSessionFile`.
-   * Restores messages, system prompt, cached content id, sub-agent traces,
-   * and (when present) session id, model, thinking level, instructions,
-   * cache, and worker model. No-ops on nullish input.
+   * Restores conversation + config from `exportSession` / `loadSessionFile` / `loadSessionDir`.
+   * Restores messages, run marks, spending, sub-agent traces, and (when present) session id, model, thinking level,
+   * instructions, cache and worker model. A session loaded with `loadSessionDir` also brings what it still had to do:
+   * the saved results of a cut-off run's finished tool calls and the prompts that were waiting, held until `resume()`.
+   * Moving to another session id lets go of the old one: its folder lock and its workers. No-ops on nullish input.
    *
    * @example `const saved = loadSessionFile(".session.json"); if (saved) agent.importSession(saved);`
    */
