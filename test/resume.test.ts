@@ -52,14 +52,16 @@ const mk = (root: string, fetchImpl: (body: any) => Promise<Response>, extra: Re
 const lastUser = (body: any): string => [...body.messages].reverse().find((m: any) => m.role === "user")?.content;
 
 describe("resume after a cut-off run", () => {
-  it("a clean run leaves nothing to resume and nothing is loaded", async () => {
+  it("a clean run leaves nothing to resume, and its conversation is loaded", async () => {
     const root = tmp();
     await mk(root, async () => textReply("hi")).run("one");
     await settle();
-    const again = mk(root, async () => textReply("never"));
+    let calls = 0;
+    const again = mk(root, async () => (calls++, textReply("never")));
     expect(again.interrupted()).toEqual([]);
-    expect(again.context.messages).toHaveLength(0);
+    expect(again.context.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(await again.resume()).toBeUndefined();
+    expect(calls).toBe(0);
   });
 
   it("the disk is up to date the moment `await run()` returns, including how the run ended", async () => {

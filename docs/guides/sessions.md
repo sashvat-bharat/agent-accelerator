@@ -23,6 +23,8 @@ const res = await agent.run("Continue our conversation.");
 console.log(res.text);
 ```
 
+With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. The example above finds the latest session when you do not know its id.
+
 Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), and a `media/` folder for images and audio.
 
 `importSession` moves the agent to the saved session. It lets go of the session it had: its folder lock, and its folder too when nothing was saved there yet (like the random session id above). It loads that session's workers. A session from `loadSessionDir` also brings what it still had to do: the saved results of a cut-off run's finished tool calls, and the prompts that were waiting. `resume()` then continues it without repeating work.
@@ -32,7 +34,7 @@ Use one `sessionId` per conversation. A session folder holds `session.json` (the
 | `persist` | What it writes |
 |---|---|
 | `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. Each fold deletes the `media/` files that nothing saved names any more (after a `reset()`, a rollback, an import or an edit), once the new snapshot is in place. |
-| `{ file }` | One JSON file, rewritten at each step. Media is inlined as data URLs. No journal. |
+| `{ file }` | One JSON file, rewritten at each step. Media is inlined as data URLs. No journal. A new agent with the same file continues the conversation in it. |
 | `{}` | The same as `{ dir }`, with `dir` set to `<home>/sessions`. |
 
 Other `persist` keys: `onPersistError(error)` is called when a save fails, and `allowStateless: true` also saves a `stateless` agent. Saves are batched and never fail a turn.

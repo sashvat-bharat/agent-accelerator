@@ -25,7 +25,7 @@ import {
 import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
-import { AgentContext } from "./context.ts";
+import { AgentContext, deepCloneValue } from "./context.ts";
 import { resolveModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
@@ -96,6 +96,7 @@ import {
 import {
   sessionDirFor,
   loadSessionDir,
+  loadSessionFile,
   priceUsage,
   telemetryBus,
   type SessionRunMark,
@@ -709,25 +710,31 @@ export class Agent {
     }
   }
 
-  // Loads a persisted session that a crash cut off (a run without an ending) or that still had waiting prompts, so it can be resumed; true when there is something to resume; in: the session folder of `persist.dir`, out: context, runMarks, toolRecords and the held prompts (they wait for resume()).
+  // Continues the conversation saved for this agent: its history, run marks, spending, worker traces, the results of a cut-off run's finished tool calls and the prompts that were waiting (held until resume()), so an Agent opened on its session never starts empty and overwrites it; true when something should be resumed (a cut-off run or waiting prompts, folder mode only); in: the session folder of `persist.dir`, or the `persist.file`, out: context, runMarks, usage, traces, toolRecords and the held prompts.
   private recoverSession(): boolean {
-    const root = this.persistConfig?.dir;
-    if (!root || this.stateless) return false;
-    let dir: string;
-    try {
-      dir = sessionDirFor(root, this.sessionId);
-    } catch {
-      return false; // not a usable session id for a folder name: nothing was ever saved under it
+    const cfg = this.persistConfig;
+    if (!cfg || this.stateless) return false;
+    let session: PersistedAgentSession | undefined;
+    if (cfg.dir) {
+      let dir: string;
+      try {
+        dir = sessionDirFor(cfg.dir, this.sessionId);
+      } catch {
+        return false; // not a usable session id for a folder name: nothing was ever saved under it
+      }
+      session = loadSessionDir(dir, cfg.loadLimits)?.session; // over `persist.loadLimits`: SessionLoadError, better than overwriting it
+    } else if (cfg.file) {
+      session = loadSessionFile(cfg.file, cfg.loadLimits) ?? undefined;
     }
-    const session = loadSessionDir(dir, this.persistConfig?.loadLimits)?.session; // over `persist.loadLimits`: SessionLoadError, better than overwriting it
     if (!session) return false;
-    const waiting = [...(session.pending?.steer ?? []), ...(session.pending?.queue ?? [])];
-    if (!(session.runs ?? []).some((r) => !r.end) && waiting.length === 0) return false;
     this.context.messages = session.messages;
     this.runMarks.splice(0, this.runMarks.length, ...(session.runs ?? []));
     this.restoreUsage(session.usage, session.fixedUsage);
+    if (session.subagents) this.subagentTraces = deepCloneValue(session.subagents) as Record<string, SubAgentTrace>;
     this.restoreWaitingWork(session);
-    return true;
+    if (!cfg.dir) return false; // a single file keeps no tool results or waiting prompts: nothing runs by itself
+    const waiting = (session.pending?.steer.length ?? 0) + (session.pending?.queue.length ?? 0);
+    return (session.runs ?? []).some((r) => !r.end) || waiting > 0;
   }
 
   // Puts saved spending back after a restart or import (zeros when the file has none): this agent's own totals and what its fixed workers spent; in: a loaded session's `usage` and `fixedUsage`, out: this.usageTotals and the fixed workers' copied spending.
