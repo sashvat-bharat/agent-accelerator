@@ -120,7 +120,7 @@ The fields of `usage` and the report from `agent.usageReport()` are in [Usage an
 | `raw` | The wire exchange, according to `captureRaw`. |
 | `steps` | The step log, one `SubAgentStep` per entry. |
 
-A `SubAgentStep` is `{ turn, type, name?, text?, thinking?, thoughtSignature?, isError?, timestamp, partial? }`. `type` is `"assistant"`, `"tool_call"` or `"tool_result"`. `partial` is `true` while the worker is still streaming that step. `agent.track(id)` returns the steps live.
+A `SubAgentStep` is `{ turn, type, name?, text?, thinking?, thoughtSignature?, isError?, timestamp, partial? }`. `type` is `"assistant"`, `"tool_call"` or `"tool_result"`. `partial` is `true` while the worker is still streaming that step. Each model turn of the worker has its own steps, and a finished step keeps the first 2,000 characters of its `text` and `thinking`. `agent.track(id)` returns the steps live.
 
 `finishReason` is `"stopped"` when a tool ended the run with `ctx.stop(reason)`. It is `"max_turns"` when a finite `maxTurns` stopped the run with tool calls still pending. An `agent.max_turns_truncated` warning then names the dropped tools.
 
@@ -135,7 +135,7 @@ Every event (a `StreamEvent`) has a `type`. The other fields depend on it.
 | `thinking_delta` | Reasoning. | `thinkingDelta`, `partialThinking` |
 | `tool_call_complete` | The model finished a tool call. | `toolCall` |
 | `tool_start`, `tool_result`, `tool_end` | Your tools run: the batch starts, one result, the batch ends. | `toolCalls`, `toolResult`, `toolResults` |
-| `subagent_delta` | A worker streams. | `subagentTrackingId`, `delta`, `thinkingDelta`, `partialText`, `partialThinking` |
+| `subagent_delta` | A worker streams. `partialText` and `partialThinking` hold the worker's current turn so far. | `subagentTrackingId`, `delta`, `thinkingDelta`, `partialText`, `partialThinking` |
 | `subagent_complete` | A worker finished. | `subagent` |
 | `steer_injected` | A `steer()` was applied. | `injectedPrompt` |
 | `queued` | A follow-up was queued. | `queuedPrompt`, `queueLength` |

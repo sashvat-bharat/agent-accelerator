@@ -346,6 +346,9 @@ export function buildSubAgentConfig(parent: Agent, spec: SubAgentSpec, position:
 // Shared live worker state machine (single home for fixed + dynamic workers)
 // ---------------------------------------------------------------------------
 
+/** The most text (and thinking) a finished step keeps. */
+const MAX_STEP_TEXT = 2000;
+
 /** Turn summary fed into the live worker trace (mirrors `AgentRunOptions.onTurn`). */
 interface LiveWorkerTurn {
   turns: number;
@@ -404,16 +407,20 @@ export function createLiveWorker(
 
   const onWorkerTurn = (turn: LiveWorkerTurn): void => {
     try {
-      liveTurn = turn.turns;
       const timestamp = Date.now();
-      const partialEntry = findPartial(liveTurn);
+      const partialEntry = findPartial(turn.turns);
       if (partialEntry) {
-        if (turn.text) partialEntry.text = turn.text;
-        if (turn.thinking) partialEntry.thinking = turn.thinking;
+        partialEntry.text = (turn.text || partialEntry.text || "").slice(0, MAX_STEP_TEXT);
+        const thinking = turn.thinking || partialEntry.thinking;
+        if (thinking) partialEntry.thinking = thinking.slice(0, MAX_STEP_TEXT);
         delete (partialEntry as { partial?: boolean }).partial;
       } else if (turn.text) {
-        trace.steps.push({ turn: turn.turns, type: "assistant", text: turn.text.slice(0, 2000), timestamp });
+        trace.steps.push({ turn: turn.turns, type: "assistant", text: turn.text.slice(0, MAX_STEP_TEXT), timestamp });
       }
+      // The next turn streams into a step of its own, starting empty.
+      liveTurn = turn.turns + 1;
+      partialText = "";
+      partialThinking = "";
       for (const tc of turn.toolCalls ?? []) {
         trace.steps.push({ turn: turn.turns, type: "tool_call", name: tc.name, timestamp });
       }

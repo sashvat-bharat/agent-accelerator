@@ -9,6 +9,7 @@
 **Behavior that changed**
 
 - A worker call replayed after a crash (`workers.spawn` or `workers.message` with the same `callId`, which the `subagents` tool passes) now returns the answer the worker had already saved. Before, when the process stopped after the worker saved its answer but before the note that its run ended, or when a tool had ended the worker's run with `ctx.stop`, the call failed with "the worker had nothing to resume", and the parent's model was told that work which had finished had failed. A replayed call whose run failed or was aborted now returns an error again. Before, it returned the worker's answer to an earlier call as if it were the reply.
+- A worker's live trace now keeps each model turn in steps of its own. Before, from the worker's second turn on, the text and thinking it streamed went into an extra step marked with the turn before, which also held the earlier turns' text and stayed `partial: true` after the run ended. `subagent_delta` events had the same problem: `partialText` and `partialThinking` held every turn so far instead of the current one. A finished step now keeps the first 2,000 characters of its text and of its thinking. Before, only a step that was never streamed was cut.
 
 ## Upgrading to 0.9.6
 
