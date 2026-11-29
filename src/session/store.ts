@@ -1044,7 +1044,7 @@ const JOURNAL_META_KEYS = [
   "subagents",
 ] as const;
 
-// Applies a journal to its snapshot: records of the snapshot's own epoch only, `msg` by index (already-present ones skipped), `run` adds a run boundary, `end` closes one, `usage` replaces the agent's spending totals, `tool` keeps a finished tool result, `pending` replaces the waiting prompts, `meta` replaces config fields, unknown record types ignored; a torn last line is dropped, damage earlier stops the replay with a bus warning; in: the parsed snapshot + journal text, out: loadSessionDir.
+// Applies a journal to its snapshot: records of the snapshot's own epoch only, `msg` by index (already-present ones skipped), `run` adds a run boundary and starts the tool results over (as the live run start does), `end` closes one, `usage` replaces the agent's spending totals, `tool` keeps a finished tool result, `pending` replaces the waiting prompts, `meta` replaces config fields, unknown record types ignored; a torn last line is dropped, damage earlier stops the replay with a bus warning; in: the parsed snapshot + journal text, out: loadSessionDir.
 function replayJournal(snapshot: PersistedAgentSession, text: string, file: string): PersistedAgentSession {
   if (!snapshot.epoch) return snapshot;
   const lines = text.split("\n");
@@ -1101,8 +1101,12 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
       typeof rec.i === "number" &&
       typeof rec.at === "number"
     ) {
-      if (!session.runs?.some((r) => r.id === rec.id))
+      if (!session.runs?.some((r) => r.id === rec.id)) {
         session.runs = [...(session.runs ?? []), { id: rec.id, i: rec.i, at: rec.at }];
+        // The results kept so far belong to earlier runs: with short ids (`call_0`) reused by every run, one of them
+        // would otherwise "finish" a call this run left open after a crash.
+        delete session.tools;
+      }
     } else if (rec.t === "end" && typeof rec.id === "string" && typeof rec.status === "string") {
       const marks = session.runs;
       const mark = marks?.find((r) => r.id === rec.id);

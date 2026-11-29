@@ -115,6 +115,32 @@ describe("resume after a cut-off run", () => {
     expect(res!.toolResults.map((r) => r.name)).toEqual(["tool_a", "tool_b"]);
   });
 
+  it("a cut-off call never gets the saved result of an earlier run's call that had the same id", async () => {
+    const root = tmp();
+    let sends = 0;
+    let hang = false;
+    const tools = {
+      send_mail: tool({ description: "send", input: z.object({}), execute: async () => (hang ? never() : `sent #${++sends}`) }),
+    };
+    // Every run's call gets the same short id (`call_send_mail`), as some endpoints do with `call_0`.
+    const model = async (body: any) => (body.messages.at(-1).role === "user" ? callsReply(["send_mail"]) : textReply("ok"));
+    const first = mk(root, model, { tools, resume: "explicit" });
+    expect((await first.run("one")).text).toBe("ok");
+    hang = true;
+    first.run("two"); // its call hangs: the process 'dies' here
+    await settle();
+    expect(sends).toBe(1);
+    expect(loadSessionDir(sessionDirFor(root, "s1"))!.session.tools ?? []).toEqual([]); // run one's result is not run two's
+    const seen: any[] = [];
+    const agent = mk(root, async (body) => (seen.push(body), textReply("done")), { tools, resume: "explicit" });
+    expect(agent.toolRecords).toEqual([]);
+    await agent.resume();
+    const results = seen[0].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content);
+    expect(results[0]).toBe("sent #1"); // run one's call, answered in its own run
+    expect(results.at(-1)).toMatch(/send_mail.*interrupted/); // run two's call: not "sent #1"
+    expect(sends).toBe(1); // not replay-safe: not sent again
+  });
+
   it("a cut-off call of a tool that is not replay-safe is NOT run again: the model gets an interrupted result", async () => {
     const root = tmp();
     const runs = { mail: 0, read: 0, safe: 0 };
