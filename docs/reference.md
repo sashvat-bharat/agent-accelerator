@@ -170,7 +170,7 @@ A `Message` is `{ role, content, name?, thoughtSignature?, providerSteps? }`. `r
 
 A `ProviderContext` is `{ systemPrompt?, messages, tools? }`.
 
-An agent's conversation is `agent.context.messages` (for a named session, `agent.session(id).context.messages`), and its system prompt is `agent.context.systemPrompt`. Read them, but do not edit them: change a conversation with `importSession`, `reset()` or a new run.
+An agent's conversation is `agent.context.messages` (for a named session, `agent.session(id).context.messages`), and its system prompt is `agent.context.systemPrompt`. Read them, but do not edit them: change a conversation with `importSession`, `reset()` or a new run. A saved session notices a message replaced by another object (`messages[3] = { ... }`) or a new list, and saves it at the next step, but not a field changed inside a message object.
 
 | Part | Fields |
 |---|---|

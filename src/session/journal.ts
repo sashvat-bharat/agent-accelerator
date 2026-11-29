@@ -47,9 +47,8 @@ function toolLine(t: SessionToolRecord): string {
 export class SessionJournal {
   /** Epoch of the snapshot the journal belongs to; unset until the first snapshot (and after a failed append). */
   private epoch: string | undefined;
-  /** How many messages are on disk, and the last one (identity check: history only grew since the last sync). */
-  private count = 0;
-  private last: Message | undefined;
+  /** The messages on disk, in order: each must still be the same object at its place for an append to be enough. */
+  private synced: Message[] = [];
   private lines = 0;
   private bytes = 0;
   /** JSON of the last written non-message state (config, system prompt, worker traces). */
@@ -81,8 +80,7 @@ export class SessionJournal {
     const runs = agent.runMarks ?? [];
     const grew =
       this.epoch !== undefined &&
-      messages.length >= this.count &&
-      (this.count === 0 || messages[this.count - 1] === this.last) &&
+      this.keptOnDisk(messages) &&
       runs.length >= this.runCount &&
       (this.runCount === 0 || runs[this.runCount - 1] === this.lastRun);
     if (!grew) {
@@ -90,7 +88,7 @@ export class SessionJournal {
       return;
     }
     const records: string[] = [];
-    for (let i = this.count; i < messages.length; i++)
+    for (let i = this.synced.length; i < messages.length; i++)
       records.push(JSON.stringify({ t: "msg", i, m: this.toDisk(messages[i]!) }));
     for (let r = this.runCount; r < runs.length; r++)
       records.push(JSON.stringify({ t: "run", id: runs[r]!.id, i: runs[r]!.i, at: runs[r]!.at }));
@@ -123,8 +121,7 @@ export class SessionJournal {
       this.epoch = undefined; // a half-written line may be on disk: the next sync starts over with a snapshot
       throw err;
     }
-    this.count = messages.length;
-    this.last = messages[messages.length - 1];
+    for (const m of messages.slice(this.synced.length)) this.synced.push(m);
     this.meta = meta;
     this.runCount = runs.length;
     this.lastRun = runs[runs.length - 1];
@@ -164,8 +161,7 @@ export class SessionJournal {
     this.usage = this.usageOf(agent); // the snapshot holds it
     this.fixed = this.fixedOf(agent); // and this
     this.runs(agent);
-    this.count = messages.length;
-    this.last = messages[messages.length - 1];
+    this.synced = messages.slice();
     this.lines = (pending === EMPTY_PENDING ? 0 : 1) + tools.length;
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
@@ -173,6 +169,13 @@ export class SessionJournal {
     for (const mark of agent.runMarks ?? []) if (mark.end) this.endsOnDisk.add(mark.id); // the snapshot holds them
     this.bytes = 0;
     this.meta = this.metaOf(agent);
+  }
+
+  // True when every message on disk is still the same object at its place (only new ones were added): an edit, a reorder or a replaced list shows here even when the length stays; in: sync, out: whether appending is enough.
+  private keptOnDisk(messages: Message[]): boolean {
+    if (messages.length < this.synced.length) return false;
+    for (let i = 0; i < this.synced.length; i++) if (messages[i] !== this.synced[i]) return false;
+    return true;
   }
 
   // Remembers which run marks the snapshot already holds; in: snapshot, out: the next sync's "which marks are new".

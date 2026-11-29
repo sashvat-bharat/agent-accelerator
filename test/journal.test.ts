@@ -51,6 +51,26 @@ describe("session journal", () => {
     expect(loadSessionDir(t.dir)!.session.messages.map((m) => m.content)).toEqual(["one", "two", "three", "four"]);
   });
 
+  it("writes an edit that keeps the length: a replaced message, or the same messages in another order", async () => {
+    const t = persisted();
+    const [a, b, c] = [user("a"), user("b"), user("c")];
+    t.agent.context.messages.push(a, b, c);
+    await t.flush();
+    const load = () => loadSessionDir(t.dir)!.session.messages.map((m) => m.content);
+    t.agent.context.messages[1] = user("b edited"); // same length, same last message
+    await t.flush();
+    expect(load()).toEqual(["a", "b edited", "c"]);
+    t.agent.context.messages = [t.agent.context.messages[1]!, a, c]; // a new list, same length and last message
+    await t.flush();
+    expect(load()).toEqual(["b edited", "a", "c"]);
+    const snapshot = t.snapshot();
+    t.agent.context.messages.push(user("d")); // a plain append is still one line, the snapshot untouched
+    await t.flush();
+    expect(t.snapshot()).toBe(snapshot);
+    expect(t.journal().at(-1)).toContain('"i":3');
+    expect(load()).toEqual(["b edited", "a", "c", "d"]);
+  });
+
   it("appends a meta record when the system prompt or config changes, and replays it", async () => {
     const t = persisted();
     t.agent.context.messages.push(user("one"));
@@ -219,6 +239,22 @@ describe("run marks and waiting prompts", () => {
   const mk = (root: string, fetchImpl: () => Promise<Response>) =>
     new Agent({ model: "groq/test-model", apiKey: "k", baseUrl: "https://example.test/v1", fetch: fetchImpl as unknown as typeof fetch, persist: { dir: root } });
   const settle = () => new Promise((r) => setTimeout(r, 15));
+
+  it("saves the tool-pairing repair of a run, which reorders results without changing the length", async () => {
+    const root = tmp();
+    const agent = mk(root, async () => ok());
+    const call = (id: string) => ({ type: "tool_call" as const, id, name: "t", arguments: {} });
+    const result = (id: string) => ({ role: "tool" as const, name: "t", content: [{ type: "tool_result" as const, id, name: "t", result: id }] });
+    agent.context.messages.push(user("u"), { role: "assistant", content: [call("x"), call("y")] }, result("y"), result("x"));
+    agent.persistNow();
+    await settle();
+    await agent.run("next"); // the run puts each result right after its call, in call order
+    await settle();
+    const saved = loadSessionDir(sessionDirFor(root, agent.sessionId))!.session.messages;
+    const ids = saved.filter((m) => m.role === "tool").map((m) => (m.content as Array<{ id: string }>)[0]!.id);
+    expect(ids).toEqual(["x", "y"]);
+    expect(saved.map((m) => m.role)).toEqual(agent.context.messages.map((m) => m.role));
+  });
 
   it("marks where each run began, saves it, and importSession restores it", async () => {
     const root = tmp();
