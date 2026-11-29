@@ -995,6 +995,16 @@ export function resolveMediaPaths(messages: Message[], sessionDir: string): Mess
   return cloned;
 }
 
+// Resolves the `media/…` references of waiting prompts the way `resolveMediaPaths` does for messages (the journal saves their media as files too); in: loadSessionDir, out: the same prompts with absolute paths inside the folder.
+function resolvePendingMedia(pending: SessionPending, sessionDir: string): SessionPending {
+  const one = (w: SessionPendingPrompt): SessionPendingPrompt => {
+    if (typeof w.prompt === "string") return w;
+    const [msg] = resolveMediaPaths([{ role: "user", content: w.prompt }], sessionDir);
+    return msg ? { ...w, prompt: msg.content as ContentPart[] } : w;
+  };
+  return { steer: pending.steer.map(one), queue: pending.queue.map(one) };
+}
+
 /** `<rootDir>/<sessionId>` — one folder per session. Validates traversal. */
 export function sessionDirFor(rootDir: string, sessionId: string): string {
   assertValidSessionId(sessionId);
@@ -1154,7 +1164,7 @@ export interface LoadedSessionDir {
 
 /**
  * Loads a session folder (`<dir>/` or `<dir>/session.json`, plus legacy
- * single files). Relative `media/…` refs resolve against the folder.
+ * single files). Relative `media/…` refs resolve against the folder (in messages, and in waiting prompts from the journal).
  * Returns null when nothing loadable exists.
  */
 export function loadSessionDir(sessionPath: string, limits?: SessionLimits): LoadedSessionDir | null {
@@ -1188,6 +1198,7 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
     }
     const data = journal ? replayJournal(snapshot, journal, path.join(dir, JOURNAL_FILE)) : snapshot;
     data.messages = resolveMediaPaths(data.messages, dir);
+    if (data.pending) data.pending = resolvePendingMedia(data.pending, dir);
     return { session: data, dir };
   } catch (err) {
     if (err instanceof SessionLoadError) throw err;

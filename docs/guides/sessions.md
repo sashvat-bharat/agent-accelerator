@@ -86,7 +86,7 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 ## What is saved
 
 - Each run's start is recorded in `runs` (run id, index of its user message, time), so turns can be counted later.
-- Prompts still waiting in the steer inbox or the queue are saved in `pending`, in the journal only. Media in them becomes a file under `media/`. `loadSessionDir(dir).session.pending` shows what was waiting when the process stopped.
+- Prompts still waiting in the steer inbox or the queue are saved in `pending`, in the journal only. Media in them becomes a file under `media/`. `loadSessionDir(dir).session.pending` shows what was waiting when the process stopped, with media paths inside the session folder, as in the messages.
 - Each tool call writes `tool-logs/<n>-<tool>.ndjson` next to the session. The session itself keeps only a `logFile` reference on the result. See [Tools](tools.md).
 - Sub-agent traces are saved too.
 - The spending of fixed workers (`subagents: [...]`) and of the workers their copies started is saved as `fixedUsage`. The journal gets a line for it only when it changes. A fixed worker that started 1,000 workers adds about 350 KB to that line.

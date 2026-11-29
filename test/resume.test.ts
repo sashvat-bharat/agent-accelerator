@@ -241,6 +241,47 @@ describe("resume after a cut-off run", () => {
     expect(agent.interrupted()).toEqual([]);
   });
 
+  it("waiting prompts with pictures come back with paths inside the session folder, and send the right bytes", async () => {
+    const root = tmp();
+    const first = mk(root, () => never(), { resume: "explicit" });
+    first.run("busy");
+    await settle();
+    const steerPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const queuePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+    void first.steer([{ type: "text", text: "steer picture" }, { type: "image", image: steerPng, mimeType: "image/png" }]);
+    void first.queue([{ type: "text", text: "queued picture" }, { type: "image", image: queuePng, mimeType: "image/png" }]);
+    await settle();
+    const dir = sessionDirFor(root, "s1");
+    const pending = loadSessionDir(dir)!.session.pending!;
+    const pathOf = (w: { prompt: unknown }) => (w.prompt as any[])[1].image as string;
+    for (const w of [...pending.steer, ...pending.queue]) {
+      expect(path.isAbsolute(pathOf(w))).toBe(true);
+      expect(path.dirname(pathOf(w))).toBe(path.join(dir, "media"));
+      expect(fs.existsSync(pathOf(w))).toBe(true);
+    }
+    const sent: string[] = [];
+    const agent = mk(
+      root,
+      async (body) => {
+        const last = [...body.messages].reverse().find((m: any) => m.role === "user");
+        if (Array.isArray(last.content)) sent.push(last.content.find((p: any) => p.type === "image_url").image_url.url);
+        return textReply("seen");
+      },
+      { resume: "explicit" }
+    );
+    const failures: string[] = [];
+    const off = telemetryBus.onEvent((e) => e.code === "agent.resume_failed" && failures.push(e.message));
+    try {
+      await agent.resume();
+      await settle(60);
+    } finally {
+      off();
+    }
+    expect(failures).toEqual([]);
+    const dataUrl = (bytes: Uint8Array) => `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`;
+    expect(sent).toEqual([dataUrl(steerPng), dataUrl(queuePng)]);
+  });
+
   it("explicit mode: clearQueue() drops the prompts that were waiting", async () => {
     const root = tmp();
     await dieWithWaitingPrompts(root);
