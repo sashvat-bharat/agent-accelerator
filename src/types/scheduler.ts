@@ -16,7 +16,8 @@ export interface ScheduleSpec {
   /** Extra attempts after a run that failed for a reason that may pass (provider down, a timeout), 5 s, 15 s, then 45 s apart, only while the next attempt can start before delivery (a run started by hand: within its time limit). Default 0. */
   retries?: number;
   /**
-   * What happens when the host program was not running at a delivery time. `"skip"`: move on to the next time (a one-shot
+   * What happens when the host program was not running at a delivery time (it was stopped, or could not start the run until
+   * more than a minute after that time, as when the machine slept). `"skip"`: move on to the next time (a one-shot
    * is done). `"run"`: run it as soon as the program is back. Omitted: the action is marked `missed` and waits for
    * `agent.scheduled.run` or `agent.scheduled.skip`.
    */

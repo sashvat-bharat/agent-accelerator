@@ -22,7 +22,7 @@ SCHEDULED_ACTION FIELDS
 - repeatEvery (optional): "DD:HH:MM" gap between deliveries. "01:00:00" = every day, "07:00:00" = every week. Omit to run once.
 - timeoutMs (optional, a top-level field of create and update, not inside scheduled_action): stop a run that takes longer than this many milliseconds. Omit it for no limit of your own; the host program may set a maximum that this cannot exceed.
 - retries (optional): extra attempts if a run fails for a reason that may pass (the provider is down, a timeout), 5 s, 15 s, then 45 s apart, only while there is still time before delivery. A bad request or a missing tool is never retried. Default 0.
-- onMissed (optional): what to do when the host program was not running at delivery time. "skip" = move on to the next time. "run" = run it when the program is back. Omit it to be told (state missed) and decide with run_now or skip.
+- onMissed (optional): what to do when the host program was not running at delivery time (stopped, or the computer was asleep). "skip" = move on to the next time. "run" = run it when the program is back. Omit it to be told (state missed) and decide with run_now or skip.
 
 EXAMPLES
 Daily brief, first delivery tomorrow at 7:00 AM, starting 30 minutes ahead:

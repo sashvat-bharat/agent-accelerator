@@ -82,7 +82,7 @@ telemetryBus.onEvent((e) => {
 - **Time limit.** An action can carry its own `timeoutMs`, at the top level of the action (not inside `scheduled_action`). A run that takes longer is stopped and recorded as failed. There is no limit by default.
   - `dynamicSubagents.workerTimeoutMs` is an optional ceiling. An action cannot ask for more, and it is the limit for actions that set none.
   - `0` and `Infinity` mean no ceiling.
-- **Missed runs.** If your process was down at the time, the SDK emits `missed` once. By default nothing runs by itself. Call `agent.scheduled.run(id)` or `agent.scheduled.skip(id)`.
+- **Missed runs.** If your process was down at the time, or could not start a run until more than a minute after its delivery time (for example, the machine slept), the SDK emits `missed` once. By default nothing runs by itself. Call `agent.scheduled.run(id)` or `agent.scheduled.skip(id)`.
   - Set `onMissed` on an action to decide in advance. `"skip"` moves to the next time (a one-shot becomes `done`). `"run"` runs it when the program is back.
   - This also covers a run that a crash cut off.
   - An action whose creating agent is gone stays `missed`.

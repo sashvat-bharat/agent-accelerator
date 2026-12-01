@@ -1105,6 +1105,69 @@ describe("scheduler startup sweep", () => {
     expect(calls).toHaveLength(0);
   });
 
+  describe("a run overdue while the process runs (the machine slept)", () => {
+    // An hourly action (delivery 19:00, cooking from 18:50); the first tick at 15:00 has passed, then nothing ticks until 22:00:30.
+    const asleep = (onMissed?: "skip" | "run") => {
+      const h = harness();
+      const m = mockFetch(() => chatReply());
+      const rec = createScheduledAction(h.agent(m.fn), input({ repeatEvery: "00:01:00", ...(onMissed ? { onMissed } : {}) }));
+      h.s.tick();
+      const events = capture();
+      h.set(22, 0, 30);
+      return { h, rec, calls: m.calls, ...events };
+    };
+
+    it("is missed (reason process_down, as after a restart), and without onMissed it waits for run_now or skip", async () => {
+      const { h, calls, of } = asleep();
+      h.s.tick();
+      await h.settle();
+      h.s.tick();
+      expect(of("scheduled_action.missed").map((e) => e.data)).toEqual([expect.objectContaining({ reason: "process_down" })]);
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "missed" });
+      expect(calls).toHaveLength(0);
+    });
+
+    it("onMissed run: runs once and moves to the next time ahead, never once per tick for each passed hour", async () => {
+      const { h, calls, of } = asleep("run");
+      for (let i = 0; i < 4; i++) {
+        h.s.tick();
+        await h.settle();
+      }
+      expect(calls).toHaveLength(1);
+      expect(of("scheduled_action.missed")[0]!.data).toMatchObject({ reason: "process_down", onMissed: "run" });
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(23, 0), lastRun: { status: "ok", late: true } });
+    });
+
+    it("onMissed skip: moves to the next time ahead without running", () => {
+      const { h, calls, codes } = asleep("skip");
+      h.s.tick();
+      expect(codes()).toEqual(["scheduled_action.missed", "scheduled_action.skipped"]);
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(23, 0) });
+      expect(calls).toHaveLength(0);
+    });
+
+    it("a tick that comes up to a minute after the delivery time still starts the run", async () => {
+      const h = harness();
+      const { fn, calls } = mockFetch(() => chatReply());
+      createScheduledAction(h.agent(fn), input({ repeatEvery: "00:01:00" }));
+      h.s.tick();
+      h.set(19, 0, 45);
+      h.s.tick();
+      await h.settle();
+      expect(calls).toHaveLength(1);
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(20, 0) });
+
+      const h2 = harness();
+      const late = mockFetch(() => chatReply());
+      createScheduledAction(h2.agent(late.fn), input({ repeatEvery: "00:01:00" }));
+      h2.s.tick();
+      h2.set(19, 1, 30);
+      h2.s.tick();
+      expect(late.calls).toHaveLength(0);
+      expect(readTasks(h2.home)[0]).toMatchObject({ state: "missed" });
+    });
+  });
+
   it("without onMissed a missed run still waits for run_now or skip", () => {
     const h = harness();
     const { fn, calls } = mockFetch(() => chatReply());

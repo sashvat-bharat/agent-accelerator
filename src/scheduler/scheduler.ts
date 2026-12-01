@@ -76,6 +76,8 @@ const HEARTBEAT_STALE_MS = 60_000;
 const HEARTBEAT_EVERY_MS = 5_000;
 /** How often a live process looks for runs whose owner process died. */
 const DEAD_SWEEP_EVERY_MS = 15_000;
+/** A waiting run whose delivery time passed longer ago than this (the machine slept, the process stalled) is missed, as after a restart: deliveries have one-minute resolution. */
+const OVERDUE_MS = 60_000;
 /** The waits before the 2nd, 3rd and later attempts of a run that failed for a transient reason, in ms (tests shorten them). Internal. */
 export const SCHEDULED_RETRY_DELAYS_MS: number[] = [5_000, 15_000, 45_000];
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -525,7 +527,7 @@ export class Scheduler {
 
   // ----- starting runs -----------------------------------------------------
 
-  // Starts waiting actions whose cook time has come and skips the overlap of those still cooking; in: tick, out: startCook/skipOverlap calls.
+  // Starts waiting actions whose cook time has come, marks one whose delivery time passed over a minute ago missed (its onMissed rule applies, as after a restart), and skips the overlap of those still cooking; in: tick, out: startCook/markMissed/skipOverlap calls.
   private startDue(now: Date): void {
     for (const t of this.snapshot().live) {
       if (!this.ownsHere(t.agent)) {
@@ -536,8 +538,12 @@ export class Scheduler {
         continue;
       }
       if (!t.nextCookAt || parseLocalIso(t.nextCookAt).getTime() > now.getTime()) continue;
-      if (t.state === "waiting") this.startCook(t.id, false);
-      else if (t.state === "cooking") this.skipOverlap(t.id, now);
+      if (t.state === "waiting") {
+        // Over a minute past its delivery time (the machine slept): missed as after a restart, with the same reason, so the event contract is unchanged.
+        const overdue = t.nextDeliverAt && now.getTime() - parseLocalIso(t.nextDeliverAt).getTime() > OVERDUE_MS;
+        if (overdue) this.markMissed(t.id, "process_down", "waiting", t.schedule.onMissed);
+        else this.startCook(t.id, false);
+      } else if (t.state === "cooking") this.skipOverlap(t.id, now);
     }
   }
 
