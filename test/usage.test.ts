@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "bun:test";
+import { describe, it, expect, afterEach, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -201,6 +201,36 @@ describe("agent.usageReport()", () => {
     expect(restored.workers[0]).toMatchObject({ id: top.id, turns: 2, model: "groq/w" });
     expect(restored.workers[0]!.workers[0]).toMatchObject({ turns: 1, status: "open" });
     expect(restored.total.cost.totalUsd).toBeCloseTo(live.total.cost.totalUsd!, 9);
+  });
+
+  it("after a restart reads each saved worker from disk once, and a worker messaged again counts live", async () => {
+    price("p");
+    price("w");
+    const root = tmp();
+    const handler: Handler = (body) => reply("ok", body);
+    const before = mk(handler, { persist: { dir: root } });
+    const a = await before.workers.spawn({ name: "a", instructions: "You are A.", task: "go" });
+    const b = await before.workers.spawn({ name: "b", instructions: "You are B.", task: "go" });
+    before.workers.close(a.id);
+    const after = mk(handler, { persist: { dir: root } }); // a new process: nothing is in memory
+    const spy = spyOn(fs, "readFileSync");
+    const workerReads = () => spy.mock.calls.filter((c) => String(c[0]).includes(`${path.sep}workers${path.sep}`)).length;
+    let first: ReturnType<Agent["usageReport"]>;
+    try {
+      first = after.usageReport();
+      expect(workerReads()).toBeGreaterThan(0);
+      spy.mockClear();
+      expect(after.usageReport().workers).toEqual(first.workers);
+      expect(workerReads()).toBe(0); // the closed and the open worker both come from memory now
+    } finally {
+      spy.mockRestore();
+    }
+    const turnsById = (r: ReturnType<Agent["usageReport"]>) => Object.fromEntries(r.workers.map((w) => [w.id, w.turns]));
+    expect(turnsById(first)).toEqual({ [a.id]: 1, [b.id]: 1 });
+    await after.workers.message(b.id, "again");
+    expect(turnsById(after.usageReport())).toEqual({ [a.id]: 1, [b.id]: 2 });
+    after.workers.close(b.id); // closing keeps its live numbers, not the ones read before it ran again
+    expect(turnsById(after.usageReport())).toEqual({ [a.id]: 1, [b.id]: 2 });
   });
 
   it("includes fixed `subagents` workers, each call's copy folded into its worker", async () => {
