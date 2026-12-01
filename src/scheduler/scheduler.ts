@@ -89,6 +89,12 @@ interface HomeOptions {
 
 type PoolTools = Record<string, ToolDefinition>;
 type Outcome = ({ res: AgentResponse } | { error: string }) & { usage?: UsageTotals };
+/** What one tick reads once: the valid records, the saved deliveries, and each action's owning agent name as stored (invalid records included). */
+interface Snapshot {
+  live: ScheduledActionRecord[];
+  pending: PendingDelivery[];
+  owners: Map<string, unknown>;
+}
 interface RunningEntry {
   /** Aborted by `delete`; every attempt of the run listens to it. */
   controller: AbortController;
@@ -276,7 +282,7 @@ export class Scheduler {
   private lastBeat = 0;
   /** True while `tick()` runs; only then is `cache` kept. */
   private ticking = false;
-  private cache: { live: ScheduledActionRecord[]; pending: PendingDelivery[] } | undefined;
+  private cache: Snapshot | undefined;
   private readonly warned = new Set<string>();
 
   constructor(readonly home: string) {}
@@ -341,7 +347,7 @@ export class Scheduler {
   }
 
   /** Valid records and deliveries (invalid ones are reported once and left untouched in their file); read once per tick and again only after a step changed a file. */
-  private snapshot(): { live: ScheduledActionRecord[]; pending: PendingDelivery[] } {
+  private snapshot(): Snapshot {
     if (this.ticking && this.cache) return this.cache;
     const fresh = this.readSnapshot();
     if (this.ticking) this.cache = fresh;
@@ -349,9 +355,11 @@ export class Scheduler {
   }
 
   // Takes every valid record and delivery from the file index (unchanged files are not read again); the records are shared, so steps only read them; in: snapshot, out: the valid ones.
-  private readSnapshot(): { live: ScheduledActionRecord[]; pending: PendingDelivery[] } {
+  private readSnapshot(): Snapshot {
     const live: ScheduledActionRecord[] = [];
+    const owners = new Map<string, unknown>();
     for (const { record, problem } of readTasksIndexed(this.home)) {
+      owners.set(record.id, (record as { agent?: unknown }).agent); // also of an invalid record, whose deliveries stay with its owner
       if (problem) this.warnInvalid(String((record as { id?: unknown }).id), problem);
       else live.push(record);
     }
@@ -360,7 +368,7 @@ export class Scheduler {
       if (problem) this.warnInvalid(String((entry as { id?: unknown }).id), problem, "delivery.json");
       else pending.push(entry);
     }
-    return { live, pending };
+    return { live, pending, owners };
   }
 
   // True while anything keeps the clock useful (a run in flight, a saved delivery, a waiting or cooking action); in: ensureRunning and tick, out: start/stop of the interval.
@@ -477,12 +485,13 @@ export class Scheduler {
 
   // ----- delivery ----------------------------------------------------------
 
-  // Delivers every saved run whose delivery time has come; in: tick, out: deliver calls.
+  // Delivers every saved run whose delivery time has come, in the process that owns its action (the owner comes from the tick's records, so task.json is not read again for each delivery); in: tick, out: deliver calls.
   private deliverDue(now: Date): void {
-    for (const entry of this.snapshot().pending) {
+    const { pending, owners } = this.snapshot();
+    for (const entry of pending) {
       if (parseLocalIso(entry.deliverAt).getTime() > now.getTime()) continue;
-      const owner = readTask(this.home, entry.id)?.agent; // the delivered event must fire in the process that owns the action
-      if (owner === undefined || this.ownsHere(owner)) this.deliver(entry, now);
+      const owner = owners.get(entry.id); // the delivered event must fire in the process that owns the action
+      if (owner === undefined || (typeof owner === "string" && this.ownsHere(owner))) this.deliver(entry, now);
     }
   }
 
@@ -820,7 +829,8 @@ export class Scheduler {
       });
     });
     updateTask(this.home, task.id, (t) => {
-      if (!t || t.state !== "cooking") return;
+      // Only this run: after a 60 s stall another process may have recovered the action and started a new run.
+      if (!t || t.state !== "cooking" || t.current?.cookStartedAt !== startedAt) return;
       delete t.current;
       t.state = t.nextDeliverAt ? "waiting" : "done";
     });

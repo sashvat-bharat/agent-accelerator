@@ -24,7 +24,9 @@ import { resolveHome } from "../src/utils/home.ts";
 import { scheduledRunTimeoutMs } from "../src/agent/worker.ts";
 import {
   readDeliveries,
+  readDeliveriesIndexed,
   readRun,
+  readTask,
   readTasks,
   indexSize,
   clearIndex,
@@ -334,6 +336,57 @@ describe("scheduled actions store", () => {
     expect(codes()).toContain("scheduled_action.store_corrupt");
   });
 
+  it("moves a damaged file aside only under the action's mutex: a file another process wrote meanwhile is kept", () => {
+    const h = harness();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input());
+    const dir = path.join(h.home, "scheduled", rec.id);
+    const entry = (n: number) => ({ id: rec.id, file: `${rec.id}/run-${n}.md`, status: "ok" as const, readyAt: iso(14, 0), deliverAt: iso(14, n) });
+    editTask(h.home, (t) => void (t.name = "Saved")); // task.json.bak now holds a good copy
+    updateDeliveries(h.home, rec.id, (p) => void p.push(entry(1)));
+    updateDeliveries(h.home, rec.id, (p) => void p.push(entry(2))); // delivery.json.bak too
+    const realRead = fs.readFileSync;
+    // A hand edit damaged `file`; the reader sees the damage, and before it can move the file aside another process writes a good one.
+    const race = (file: string, good: string, read: () => unknown): unknown => {
+      fs.writeFileSync(file, "{damaged");
+      let once = false;
+      const spy = spyOn(fs, "readFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+        const text = realRead(p, o as BufferEncoding);
+        if (!once && String(p) === file) {
+          once = true;
+          fs.writeFileSync(file, good);
+        }
+        return text;
+      }) as typeof fs.readFileSync);
+      try {
+        return read();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const taskFile = path.join(dir, "task.json");
+    const goodTask = realRead(taskFile, "utf8").replace('"Saved"', '"Written meanwhile"');
+    expect(race(taskFile, goodTask, () => readTask(h.home, rec.id)?.name)).toBe("Written meanwhile");
+    const deliveryFile = path.join(dir, "delivery.json");
+    const goodDeliveries = JSON.stringify({ version: 2, pending: [entry(1), entry(2), entry(3)] });
+    expect(race(deliveryFile, goodDeliveries, () => readDeliveries(h.home).length)).toBe(3);
+    expect(race(deliveryFile, goodDeliveries, () => readDeliveriesIndexed(h.home).length)).toBe(3);
+    expect(fs.readdirSync(dir).filter((f) => f.includes(".corrupt-"))).toEqual([]); // nothing good was moved aside
+    expect(realRead(taskFile, "utf8")).toContain("Written meanwhile");
+  });
+
+  it("a change under the mutex moves a damaged task.json aside itself and goes on from its backup", () => {
+    const h = harness();
+    const { codes } = capture();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input());
+    editTask(h.home, (t) => void (t.name = "Saved")); // task.json.bak now holds a good copy
+    const dir = path.join(h.home, "scheduled", rec.id);
+    fs.writeFileSync(path.join(dir, "task.json"), "{damaged");
+    expect(updateTask(h.home, rec.id, (t) => t?.name)).toBe("Check Portfolio"); // the backup is the version before "Saved"
+    expect(fs.readdirSync(dir).some((f) => f.startsWith("task.json.corrupt-"))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "task.json"), "utf8")).task.name).toBe("Check Portfolio");
+    expect(codes()).toContain("scheduled_action.store_corrupt");
+  });
+
   it("flags an invalid record instead of throwing, and the clock skips it", () => {
     const h = harness();
     const { of } = capture();
@@ -508,6 +561,22 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
     const t = readTasks(h.home)[0]!;
     expect(t.state).toBe("waiting");
     expect(readDeliveries(h.home)[0]).toMatchObject({ deliverAt: iso(19, 0), readyAt: iso(19, 30) });
+  });
+
+  it("a run that ends after another process took the action over leaves that process's run alone", async () => {
+    const h = harness();
+    const g = gate();
+    const { fn, calls } = mockFetch(async () => (await g.open, chatReply()));
+    createScheduledAction(h.agent(fn), input({ repeatEvery: "00:01:00" }));
+    h.set(18, 50);
+    h.s.tick();
+    await until(() => calls.length === 1);
+    // This process stalled for over a minute: another one recovered the action and is cooking its own run now.
+    editTask(h.home, (t) => void (t.current = { cookStartedAt: iso(18, 52), deliverAt: iso(19, 0) }));
+    g.release();
+    await h.settle();
+    expect(readTasks(h.home)[0]).toMatchObject({ state: "cooking", current: { cookStartedAt: iso(18, 52) } });
+    expect(readDeliveries(h.home)).toHaveLength(1); // this run's own result is still saved
   });
 
   it("retries a run that failed for a transient reason, after a growing wait, while there is still time before delivery", async () => {
@@ -927,6 +996,40 @@ describe("scheduler tick reads", () => {
     walk(path.join(home, "scheduled"));
   };
   const liveNames = (h: Harness): string[] => (h.s as any).snapshot().live.map((t: any) => t.name);
+
+  it("a due delivery that another process must deliver is not read again from task.json on every tick", () => {
+    const h = harness();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input({ timeToDeliver: "05:07:00" }));
+    editTask(h.home, (t) => void (t.agent = "Elsewhere")); // its Agent lives in another process
+    updateDeliveries(h.home, rec.id, (p) => void p.push({ id: rec.id, file: `${rec.id}/run.md`, status: "ok", readyAt: iso(14, 0), deliverAt: iso(14, 0) }));
+    backdate(h.home, 3600);
+    h.set(15, 0, 5);
+    h.s.tick(); // fills the index
+    const spy = spyOn(fs, "readFileSync");
+    try {
+      for (let s = 6; s < 9; s++) {
+        h.set(15, 0, s);
+        h.s.tick();
+      }
+      expect(spy.mock.calls.filter((c) => /(task|delivery)\.json$/.test(String(c[0])))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readDeliveries(h.home)).toHaveLength(1); // still waiting for its owner
+  });
+
+  it("a due delivery of an invalid record still waits for the process that owns the action", () => {
+    const h = harness();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input({ timeToDeliver: "05:07:00" }));
+    editTask(h.home, (t) => {
+      t.agent = "Elsewhere";
+      (t as { tools: unknown }).tools = "not a list"; // a hand edit made the record invalid
+    });
+    updateDeliveries(h.home, rec.id, (p) => void p.push({ id: rec.id, file: `${rec.id}/run.md`, status: "ok", readyAt: iso(14, 0), deliverAt: iso(14, 0) }));
+    h.set(15, 0, 5);
+    h.s.tick();
+    expect(readDeliveries(h.home)).toHaveLength(1);
+  });
 
   it("an idle tick over unchanged files reads none of them (the index serves them)", () => {
     const h = harness();

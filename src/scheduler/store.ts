@@ -188,12 +188,21 @@ function parsePending(text: string): Raw[] | undefined {
 /**
  * Reads one JSON file of an action. Missing = undefined. A damaged file is renamed `*.corrupt-<ts>`; if its `.bak`
  * (the last good version) is valid it is restored and returned, else undefined (the action is treated as absent).
+ * A caller that does not hold the action's mutex passes it as `mutex`: a damaged file is then read again and moved aside
+ * only under it, so a file another process has just written is never moved aside in its place.
  */
-function readShard<T>(file: string, parse: (text: string) => T | undefined): T | undefined {
+function readShard<T>(file: string, parse: (text: string) => T | undefined, mutex?: string): T | undefined {
   const read = readWithBackup(file, (t) => parse(t) !== undefined);
   if (!read) return undefined;
   const value = parse(read.text);
   if (value !== undefined && !read.fromBackup) return value;
+  if (mutex) {
+    try {
+      return withFileMutex(mutex, () => readShard(file, parse));
+    } catch {
+      return value; // no lock (the action was deleted, or its holder hangs): this read uses the backup, nothing is moved
+    }
+  }
   const moved = `${file}.corrupt-${Date.now()}`;
   try {
     fs.renameSync(file, moved);
@@ -252,13 +261,18 @@ function byCreation(a: ScheduledActionRecord, b: ScheduledActionRecord): number 
 
 /** One action as stored (`task.json`), or undefined when it does not exist or `id` is not an action id. May be invalid: check with {@link validateRecord}. */
 export function readTask(home: string, id: string): ScheduledActionRecord | undefined {
+  return readTaskIn(home, id, false);
+}
+
+// One action's record, read by a caller that holds the action's mutex (`locked`) or not (a damaged file is then moved aside under it); in: readTask and updateTask, out: the record or undefined.
+function readTaskIn(home: string, id: string, locked: boolean): ScheduledActionRecord | undefined {
   let dir: string;
   try {
     dir = taskDir(home, id);
   } catch {
     return undefined;
   }
-  const raw = readShard(taskFile(dir), parseTask);
+  const raw = readShard(taskFile(dir), parseTask, locked ? undefined : mutexFile(dir));
   // why: `raw` is the parsed task.json; its shape is checked by validateRecord before this line is reached.
   return raw && inOwnFolder(taskFile(dir), id, raw["id"]) ? (raw as unknown as ScheduledActionRecord) : undefined;
 }
@@ -290,7 +304,7 @@ export function updateTask<T>(home: string, id: string, fn: (rec: ScheduledActio
   try {
     return withFileMutex(mutexFile(dir), () => {
       sweepShardTemps(dir);
-      const rec = readTask(home, id);
+      const rec = readTaskIn(home, id, true);
       const before = rec ? JSON.stringify(rec) : "";
       const result = fn(rec);
       if (rec && JSON.stringify(rec) !== before)
@@ -362,9 +376,10 @@ export function readDeliveries(home: string): PendingDelivery[] {
   const out: PendingDelivery[] = [];
   for (const folder of actionFolders(home)) {
     if (!TASK_ID_PATTERN.test(folder) || folder.length > MAX_TASK_ID_LENGTH) continue;
-    const file = deliveryFile(taskDir(home, folder));
+    const dir = taskDir(home, folder);
+    const file = deliveryFile(dir);
     // why: the entry is stored JSON whose shape validateDelivery has already checked.
-    for (const entry of readShard(file, parsePending) ?? [])
+    for (const entry of readShard(file, parsePending, mutexFile(dir)) ?? [])
       if (inOwnFolder(file, folder, entry["id"])) out.push(entry as unknown as PendingDelivery);
   }
   return out.sort((a, b) => String(a.deliverAt).localeCompare(String(b.deliverAt)));
@@ -475,13 +490,16 @@ export function readDeliveriesIndexed(home: string): Array<{ entry: PendingDeliv
   const seen = new Set<string>();
   for (const folder of actionFolders(home)) {
     if (!TASK_ID_PATTERN.test(folder) || folder.length > MAX_TASK_ID_LENGTH) continue;
-    const file = deliveryFile(taskDir(home, folder));
+    const dir = taskDir(home, folder);
+    const file = deliveryFile(dir);
     const version = fileVersion(file);
     if (!version) continue;
     seen.add(file);
     let hit = deliveryIndex.get(file);
     if (!hit || !version.trusted || hit.sig !== version.sig) {
-      const entries = (readShard(file, parsePending) ?? []).filter((e) => inOwnFolder(file, folder, e["id"]));
+      const entries = (readShard(file, parsePending, mutexFile(dir)) ?? []).filter((e) =>
+        inOwnFolder(file, folder, e["id"])
+      );
       hit = {
         sig: version.sig,
         value: entries.map((e) => ({

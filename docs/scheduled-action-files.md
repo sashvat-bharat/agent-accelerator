@@ -22,7 +22,7 @@ The SDK reads and writes these files itself; there is no database and no notific
 - **Reading is always safe.** Every write is atomic (temp file, fsync, rename), so a reader sees the old file or the new one, never half of one. `task.json` and `delivery.json` also keep their last good version as `<file>.bak`.
 - **Times are local clock strings** `YYYY-MM-DDTHH:mm:ss`, no offset, no timezone (the machine clock rules). Compare them as strings or parse them as local time.
 - **Unknown fields are ignored on read and kept on rewrite.** An action record may carry extra keys of yours (`"owner": "ops"`); the SDK leaves them alone. Extra top-level keys beside `version` and `task` / `pending` are not kept.
-- **A damaged or invalid file never stops the clock.** A file that is not valid JSON is renamed `<file>.corrupt-<timestamp>` and restored from its `.bak` (event `scheduled_action.store_corrupt`). A record or a delivery entry that fails validation is skipped, left untouched in the file, and reported once (`scheduled_action.invalid`).
+- **A damaged or invalid file never stops the clock.** A file that is not valid JSON is renamed `<file>.corrupt-<timestamp>` and restored from its `.bak` (event `scheduled_action.store_corrupt`). This happens under the action's `.mutex`, after reading the file again, so a file that another process has just written is never moved aside. A record or a delivery entry that fails validation is skipped, left untouched in the file, and reported once (`scheduled_action.invalid`).
 
 ## `<action id>/task.json`
 
@@ -223,7 +223,7 @@ if (last && hash) {
 Any process may read. Several processes may also **write** the same home, because every change to an action takes that action's short `.mutex`. Two processes never overwrite each other's update.
 
 - Only the process that registered an action's `Agent` starts it, delivers it and recovers it. A process that does not own it leaves it alone until its delivery time has passed with no run started. Then it marks the action `missed` with the reason `no_agent`.
-- A run's owner keeps `<id>/.heartbeat` fresh. A run whose owner died is recovered by another process that owns the `Agent`.
+- A run's owner keeps `<id>/.heartbeat` fresh. A run whose owner died is recovered by another process that owns the `Agent`. If the first owner was only stalled and its run ends later, it saves its own result but leaves the record alone when another run has started since (`current.cookStartedAt` is not its own).
 
 ## Editing the files
 
