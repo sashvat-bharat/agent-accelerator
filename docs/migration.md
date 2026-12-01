@@ -15,6 +15,7 @@ Written with the release's last commit.
 - A custom prefix without a base URL whose whole model string is an OpenRouter model (`meta-llama/llama-3.3-70b-instruct`) now says to write `openrouter/` in front.
 - Changing the `concurrency` setting while calls run now keeps the limiter's state. Calls already running count against the new limit, calls waiting keep their place, and a 429 pause holds. Before, the new limit started from zero, so up to twice the limit could run for a while, waiting calls stayed behind the old limit until a running call ended, and pauses were lost. Calls made with no limit are now counted too, so a limit turned on later counts them, and `getConcurrencyStatus()` shows them in `active` and `byProvider` (before, both stayed 0 while no limit was set).
 - `telemetry: { persist: true }` now creates the home folder when the `Agent` is built. Before, when the home did not exist yet, as in a new project with a stateless `Agent`, the first event found no folder, and nothing was written for the life of the process.
+- A rare race between processes that share a home is closed. A process that stalled for over 30 s while holding a short lock (a `.mutex`, such as a scheduled action's) is taken over by another process, as before, but no longer deletes that process's lock when it resumes. Before, a third process could then enter while the second still held the lock.
 
 ## Upgrading to 0.9.8
 

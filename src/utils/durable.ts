@@ -268,7 +268,8 @@ const heldMutexes = new Set<string>();
  * Runs `fn` while holding a short mutex file (`lockFile`, created with O_EXCL, content = pid, host, time), so several
  * processes can change one shared file without losing updates. Hold it for milliseconds only: `fn` must be synchronous and
  * quick. A waiter retries every few ms; a holder whose pid is gone (same host) or whose lock is older than 30 s is taken
- * over. Not re-entrant (a nested call on the same file throws). The folder of `lockFile` must exist: if it is removed meanwhile
+ * over; a holder taken over that way leaves the file alone when it ends (it is the new holder's now). Not re-entrant (a
+ * nested call on the same file throws). The folder of `lockFile` must exist: if it is removed meanwhile
  * (its owner deleted it) the call throws the plain `ENOENT` error, and the caller decides what that means. Throws
  * `ConfigError` after 10 s of waiting. Local disks only.
  */
@@ -330,9 +331,9 @@ export function withFileMutex<T>(lockFile: string, fn: () => T): T {
   } finally {
     heldMutexes.delete(file);
     try {
-      fs.rmSync(file, { force: true });
+      if (fs.readFileSync(file, "utf8") === mine) fs.rmSync(file, { force: true }); // after a pause past 30 s another holder may own it now
     } catch {
-      // why: a leftover mutex is detected as stale by the next caller.
+      // why: gone already (taken over and released) or unreadable: not this holder's to remove; a leftover is stale for the next caller.
     }
   }
 }
