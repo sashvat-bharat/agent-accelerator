@@ -9,6 +9,7 @@ import type { ImageModelInfo } from "../models/image-models.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { ImageResolution } from "../types/image.ts";
 import type { PricedCost } from "../session/store.ts";
+import { addUsage } from "../utils/provider-call.ts";
 
 // A count of tokens as a whole number >= 0, else 0; in: the usage fields below, out: a safe count.
 const count = (n: unknown): number => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
@@ -67,6 +68,15 @@ export function priceImageUsage(
       serviceTierMultiplier: 1,
     },
   };
+}
+
+/** The usage of finished calls added up, with a cost only when every call has one (`sumCosts`); in: generateImage and generateEmbedding, out: a result's usage or an error's `partial.usage`. */
+export function sumUsage(results: ReadonlyArray<{ usage: TokenUsage }>): TokenUsage {
+  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  for (const r of results) addUsage(usage, r.usage);
+  const cost = sumCosts(results.map((r) => r.usage.cost));
+  if (cost) usage.cost = cost;
+  return usage;
 }
 
 /** The total cost of the calls when EVERY call has one (provider-reported, else priced from the table), else undefined: one unpriced call makes the total unknown, never a partial sum; in: generateImage, out: the result's usage.cost. */

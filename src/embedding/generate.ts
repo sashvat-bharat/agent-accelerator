@@ -12,9 +12,8 @@ import { getProvider } from "../providers/registry.ts";
 import { emitProviderWarning } from "../providers.ts";
 import { withProviderSlot } from "../agent/governor.ts";
 import { applyCaptureRaw } from "../utils/raw-capture.ts";
-import { addUsage, bounded, providerOptionsFrom, readInputPart } from "../utils/provider-call.ts";
+import { bounded, providerOptionsFrom, readInputPart } from "../utils/provider-call.ts";
 import { BudgetExceededError, ConfigError, ProviderError, ValidationError, abortErrorFor } from "../types/errors.ts";
-import type { TokenUsage } from "../types/core.ts";
 import type {
   EmbeddingOptions,
   EmbeddingPartData,
@@ -22,7 +21,7 @@ import type {
   ProviderEmbeddingResult,
 } from "../types/embedding.ts";
 import { priceEmbeddingUsage } from "./pricing.ts";
-import { sumCosts } from "../image/pricing.ts";
+import { sumUsage } from "../image/pricing.ts";
 import { resolveEmbeddingRequest } from "./request.ts";
 import { EmbeddingResult } from "./result.ts";
 
@@ -69,7 +68,8 @@ function checkVectors(res: ProviderEmbeddingResult, expected: number, model: str
  * `provider_warning`. A list longer than the model takes in one request is split into several. Throws `ConfigError` for an unknown
  * model or a missing key, `ModelNotAllowedError` for a model outside the `setModels` list, `BudgetExceededError` over
  * `budget.maxCostUsd`, `ProviderError` for an unusable reply, and `AbortError` when `signal` aborts. A failure after some
- * requests finished carries them as `error.partial.vectors` (aligned with the input, `undefined` where missing).
+ * requests finished carries them as `error.partial.vectors` (aligned with the input, `undefined` where missing) and their
+ * `error.partial.usage`, also when the budget stopped the call: those requests were paid for.
  *
  * @example `const r = await generateEmbedding({ model: "openai/text-embedding-3-small", input: ["cats purr", "dogs bark"] }); r.vectors[0];`
  */
@@ -119,7 +119,10 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
 
   const started = Date.now();
   const spent = { usd: 0 };
-  const call = async (chunk: EmbeddingPartData[][]): Promise<ProviderEmbeddingResult> => {
+  // By request: each one that returned was paid for, also the one that crossed the budget.
+  const done: Array<ProviderEmbeddingResult | undefined> = new Array(chunks.length).fill(undefined);
+  const call = async (i: number): Promise<void> => {
+    const chunk = chunks[i] ?? [];
     const body: ProviderEmbeddingRequest = {
       items: chunk,
       ...(request.dimensions !== undefined ? { dimensions: request.dimensions } : {}),
@@ -138,19 +141,15 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
       const cost = priceEmbeddingUsage(def, res.usage, { kinds: request.kinds });
       if (cost) res.usage = { ...res.usage, cost };
     }
+    done[i] = res;
     spent.usd += res.usage.cost?.totalCost ?? 0;
     if (maxCost !== undefined && spent.usd > maxCost)
-      throw Object.assign(
-        new BudgetExceededError(
-          `[Agent Accelerator] Cost $${spent.usd.toFixed(6)} is above budget.maxCostUsd $${maxCost}.`
-        ),
-        { partial: res }
+      throw new BudgetExceededError(
+        `[Agent Accelerator] Cost $${spent.usd.toFixed(6)} is above budget.maxCostUsd $${maxCost}.`
       );
-    return res;
   };
 
   // A few requests at a time; the first real failure stops the others and is the one thrown.
-  const done: Array<ProviderEmbeddingResult | undefined> = new Array(chunks.length).fill(undefined);
   let next = 0;
   let failed = false;
   let firstError: unknown;
@@ -159,7 +158,7 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
       const i = next++;
       if (i >= chunks.length) return;
       try {
-        done[i] = await call(chunks[i]!);
+        await call(i);
       } catch (err) {
         if (!failed) {
           failed = true;
@@ -171,20 +170,30 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
     }
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL_REQUESTS, chunks.length) }, lane));
+  // A shortened vector of some models is not length 1: the SDK makes it so, in the result and in a failure's paid vectors alike.
+  const shortened =
+    def.renormalizeShortened && request.dimensions !== undefined && request.dimensions < (def.dimensions?.default ?? 0);
+  const finish = (v: number[]): number[] => (shortened ? unit(v) : v);
+  const results = done.filter((r) => r !== undefined);
   if (failed) {
     const err = firstError instanceof Error ? firstError : new Error(String(firstError));
     try {
       (err as { partial?: unknown }).partial ??= {
-        vectors: chunks.flatMap((c, i) => c.map((_, k) => done[i]?.vectors[k])),
+        vectors: chunks.flatMap((c, i) =>
+          c.map((_, k) => {
+            const v = done[i]?.vectors[k];
+            return v && finish(v);
+          })
+        ),
+        usage: sumUsage(results),
       };
     } catch {
-      // why: attaching the finished vectors is a courtesy and must never hide the real error
+      // why: attaching the paid vectors is a courtesy and must never hide the real error
     }
     throw err;
   }
 
-  const results = done as ProviderEmbeddingResult[];
-  let vectors = results.flatMap((r) => r.vectors);
+  const vectors = results.flatMap((r) => r.vectors.map(finish));
   const length = vectors[0]!.length;
   if (request.dimensions !== undefined && length !== request.dimensions)
     emitProviderWarning({
@@ -194,17 +203,7 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
       reason: `the model returned vectors of ${length} numbers.`,
       fallback: `the length the model made (${length})`,
     });
-  if (
-    def.renormalizeShortened &&
-    request.dimensions !== undefined &&
-    request.dimensions < (def.dimensions?.default ?? 0)
-  )
-    vectors = vectors.map(unit); // a shortened vector of this model is not length 1: the SDK makes it so
-
-  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-  for (const r of results) addUsage(usage, r.usage);
-  const cost = sumCosts(results.map((r) => r.usage.cost));
-  if (cost) usage.cost = cost;
+  const usage = sumUsage(results);
   const first = results[0]!;
   return new EmbeddingResult({
     vectors,

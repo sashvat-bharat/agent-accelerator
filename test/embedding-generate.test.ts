@@ -166,6 +166,27 @@ describe("generateEmbedding", () => {
     expect(done.slice(100).every((v) => v === undefined)).toBe(true); // the failed one and the one it stopped did not
   });
 
+  it("a budget stop keeps every paid vector, aligned and finished as in a result, with their usage", async () => {
+    let n = 0;
+    let aborted = 0;
+    fake("google", async (_m, req, o) => {
+      const mine = ++n;
+      if (mine === 3) return new Promise((_res, rej) => o.signal.addEventListener("abort", () => (aborted++, rej(new Error("aborted"))), { once: true }));
+      await new Promise((r) => setTimeout(r, mine * 5)); // the first request ($0.1) finishes, then the second crosses $0.15
+      return reply(req, { provider: "google", usage: { inputTokens: 100, outputTokens: 0, totalTokens: 100, cost: { totalCost: 0.1 } } });
+    });
+    const err = await generateEmbedding({ model: "google/gemini-embedding-001", input: texts(250), dimensions: 768, budget: { maxCostUsd: 0.15 } }).catch((e) => e);
+    expect(err).toBeInstanceOf(BudgetExceededError);
+    expect(aborted).toBe(1);
+    const done = err.partial.vectors as Array<number[] | undefined>;
+    expect(done).toHaveLength(250);
+    expect(done.slice(200).every((v) => v === undefined)).toBe(true);
+    // the two paid requests, in input order, each vector made length 1 as this model's shortened vectors are in a result
+    const kept = done.slice(0, 200);
+    expect(kept.every((v, i) => v !== undefined && Math.abs(Math.hypot(...v) - 1) < 1e-9 && Math.abs(v[0]! / v[1]! - i / 0.5) < 1e-9)).toBe(true);
+    expect(err.partial.usage).toMatchObject({ inputTokens: 200, cost: { totalCost: 0.2 } });
+  });
+
   it("passes dimensions, task and title on, and drops what the model has no control for with one warning", async () => {
     const { calls } = fake("openai", async (_m, req) => reply(req));
     const warnings: string[] = [];

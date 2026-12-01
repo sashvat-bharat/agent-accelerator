@@ -13,8 +13,7 @@ import { assertPathAllowed, isLocalPathInput } from "../utils/safe-io.ts";
 import { normalizeMediaInput, type MediaDownload, type NormalizedMedia } from "../utils/media.ts";
 import { applyCaptureRaw } from "../utils/raw-capture.ts";
 import { BudgetExceededError, ConfigError, ProviderError, ValidationError, abortErrorFor } from "../types/errors.ts";
-import { addUsage, bounded, providerOptionsFrom } from "../utils/provider-call.ts";
-import type { TokenUsage } from "../types/core.ts";
+import { bounded, providerOptionsFrom } from "../utils/provider-call.ts";
 import type {
   ImageEditOptions,
   ImageInput,
@@ -23,7 +22,7 @@ import type {
   ProviderImageResult,
 } from "../types/image.ts";
 import { estimateImageCostUsd, resolveImageRequest } from "./request.ts";
-import { priceImageUsage, sumCosts } from "./pricing.ts";
+import { priceImageUsage, sumUsage } from "./pricing.ts";
 import { GeneratedImage, ImageResult, attachOrigin, originOf } from "./result.ts";
 import type { ImagePriceSource } from "./spend.ts";
 
@@ -129,7 +128,8 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
   const started = Date.now();
   const spent = { usd: 0 };
   const tablePriced = new WeakSet<object>(); // the requests whose price came from the table, not the provider
-  const call = async (count: number): Promise<ProviderImageResult> => {
+  const finished: Array<ProviderImageResult | undefined> = []; // by request: each one that returned was paid for, also the one that crossed the budget
+  const call = async (count: number, i: number): Promise<void> => {
     const body: ProviderImageRequest = {
       prompt: request.prompt,
       images: references,
@@ -164,21 +164,18 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
         tablePriced.add(res);
       }
     }
+    finished[i] = res;
     spent.usd += res.usage.cost?.totalCost ?? 0;
     if (maxCost !== undefined && spent.usd > maxCost)
-      throw Object.assign(
-        new BudgetExceededError(
-          `[Agent Accelerator] Cost $${spent.usd.toFixed(4)} is above budget.maxCostUsd $${maxCost}.`
-        ),
-        { partial: res }
+      throw new BudgetExceededError(
+        `[Agent Accelerator] Cost $${spent.usd.toFixed(4)} is above budget.maxCostUsd $${maxCost}.`
       );
-    return res;
   };
   let firstError: unknown;
   let failed = false;
-  const settled = await Promise.allSettled(
-    counts.map((c) =>
-      call(c).catch((err) => {
+  await Promise.allSettled(
+    counts.map((c, i) =>
+      call(c, i).catch((err) => {
         if (!failed) {
           failed = true;
           firstError = err; // the cause, not the AbortError the siblings get next
@@ -188,19 +185,7 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
       })
     )
   );
-  const done = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
-  if (failed) {
-    const err = firstError instanceof Error ? firstError : new Error(String(firstError));
-    try {
-      (err as { partial?: unknown }).partial ??= {
-        images: done.flatMap((r) => r.images.map((i) => new GeneratedImage(i.bytes, i.mimeType))),
-      };
-    } catch {
-      // why: attaching the finished pictures is a courtesy and must never hide the real error
-    }
-    throw err;
-  }
-
+  const done = finished.filter((r) => r !== undefined);
   const inherit: ImageEditOptions = {
     ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
     ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
@@ -212,6 +197,7 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
     ...(opts.captureRaw ? { captureRaw: opts.captureRaw } : {}),
     ...(opts.fileAccess ? { fileAccess: opts.fileAccess } : {}),
   };
+  // Every picture of the finished requests, each remembering its call so `edit()` works on it; on success and on a failure alike.
   const images = done.flatMap((r) =>
     r.images.map((i) => {
       const img = new GeneratedImage(i.bytes, i.mimeType);
@@ -223,6 +209,15 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
       return img;
     })
   );
+  if (failed) {
+    const err = firstError instanceof Error ? firstError : new Error(String(firstError));
+    try {
+      (err as { partial?: unknown }).partial ??= { images, usage: sumUsage(done) };
+    } catch {
+      // why: attaching the paid pictures is a courtesy and must never hide the real error
+    }
+    throw err;
+  }
   if (images.length === 0) {
     const why = done.map((r) => r.text || r.finishReason).find(Boolean);
     throw new ProviderError(`[${def.model}] returned no image${why ? `: ${why}` : ""}.`, {
@@ -231,10 +226,7 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
       retryable: false,
     });
   }
-  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-  for (const r of done) addUsage(usage, r.usage);
-  const cost = sumCosts(done.map((r) => r.usage.cost));
-  if (cost) usage.cost = cost;
+  const usage = sumUsage(done);
   const first = done[0]!;
   const text = done
     .map((r) => r.text)

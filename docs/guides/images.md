@@ -162,6 +162,6 @@ A `GeneratedImage` has `bytes`, `mimeType`, `base64`, `dataUrl`, `extension`, `s
 | `ProviderError` | The provider failed, or returned no picture (the reason is in the message). A call that returns always has at least one picture. |
 | `TimeoutError`, `AbortError` | `timeoutMs` passed, or `signal` aborted. |
 
-When one of several parallel requests fails, the others are aborted (so they stop billing), the original error is thrown, and the pictures that had finished are on `error.partial.images`.
+When one of several parallel requests fails, the others are aborted (so they stop billing), the original error is thrown, and the pictures that had finished are on `error.partial.images`, with their usage and cost on `error.partial.usage`. A stop by `budget.maxCostUsd` works the same way. The request that crossed the budget was paid for, so its pictures are there too. A picture from `error.partial.images` works like any other, `edit()` included.
 
 A runnable demo (offline, no key) is in [`examples/17-image-generation.ts`](../../examples/17-image-generation.ts).

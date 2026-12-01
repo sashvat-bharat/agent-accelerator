@@ -10,14 +10,17 @@ import { openRouterEmbeddingModels } from "./openrouter-embeddings.ts";
 /** What an embedding model can read. */
 export type EmbeddingInputKind = "text" | "image" | "audio" | "video" | "pdf";
 
-/** Prices in USD. `…Input` fields are per 1M tokens; `per…` fields are per unit and are what the provider quotes next to the token price. */
+/** Prices in USD. `…Input` fields are per 1M tokens and are what a call is priced with; `per…` fields are for reference only. */
 export interface EmbeddingPrices {
   textInput: number;
   imageInput?: number;
   audioInput?: number;
   videoInput?: number;
+  /** The provider's price per picture, quoted next to the token price. For reference only: a call is priced from its tokens. */
   perImage?: number;
+  /** The provider's price per second of sound. For reference only: a call is priced from its tokens. */
   perAudioSecond?: number;
+  /** The provider's price per video frame. For reference only: a call is priced from its tokens. */
   perVideoFrame?: number;
 }
 

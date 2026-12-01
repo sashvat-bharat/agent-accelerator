@@ -2,6 +2,14 @@
 
 > What was removed or renamed, and what to use now. Everything that still works but has a better name is marked.
 
+## Upgrading to 0.9.8
+
+0.9.8 keeps paid results when a generator fails, and retries scheduled runs correctly. The full summary comes with the release.
+
+**Behavior that changed**
+
+- When `budget.maxCostUsd` stops `generateImage` or `generateEmbedding`, `error.partial` now has every picture or vector that was paid for: `{ images, usage }` or `{ vectors, usage }`. Before, it held the raw reply of the one request that crossed the budget, and the pictures or vectors of the requests that had already finished were lost. Every failure now also puts the usage of the finished requests on `error.partial.usage`. A picture from `error.partial.images` can now be edited: before, `edit()` on it threw `ConfigError`. A shortened vector in `error.partial.vectors` is now length 1, as in a result.
+
 ## Upgrading to 0.9.7
 
 0.9.7 recovers worker answers after a crash and checks tools more strictly. A worker call replayed after a crash returns the answer the worker had saved, and worker traces and events keep each turn apart and name the call that started them. Tool names, prompt overrides and `maxConcurrency` are checked or applied as documented, the model gets clearer tool errors, and tool errors and audit records keep no paths or secrets. Nothing was removed. Two changes throw where code used to run: a `tools` key that is not a valid tool name, and a prompt override without a required placeholder. If you name tools by their keys, override prompts, set `maxConcurrency`, replace results in `afterTool`, or read `res.raw`, read the list below.

@@ -223,6 +223,37 @@ describe("generateImage: limits, budget, abort", () => {
     expect(err.partial.images).toHaveLength(1);
   });
 
+  it("a budget stop keeps every paid picture with its usage, including the request that crossed the budget", async () => {
+    let n = 0;
+    let aborted = 0;
+    fake("google", async (_m, _req, o) => {
+      const mine = ++n;
+      if (mine === 3) return new Promise((_res, rej) => o.signal.addEventListener("abort", () => (aborted++, rej(new Error("aborted"))), { once: true }));
+      await new Promise((r) => setTimeout(r, mine * 5)); // the first request ($0.2) finishes, then the second crosses $0.3
+      return reply(1, { responseId: `i${mine}`, usage: { inputTokens: 1, outputTokens: 1120, totalTokens: 1121, cost: { totalCost: 0.2 } } });
+    });
+    const err = await generateImage({ model: NB, prompt: "x", n: 3, budget: { maxCostUsd: 0.3 } }).catch((e) => e);
+    expect(err).toBeInstanceOf(BudgetExceededError);
+    expect(aborted).toBe(1); // the third request stopped billing
+    expect(err.partial.images).toHaveLength(2);
+    expect(err.partial.images.every((i: unknown) => i instanceof GeneratedImage)).toBe(true);
+    expect(err.partial.usage).toMatchObject({ outputTokens: 2240, cost: { totalCost: 0.4 } });
+  });
+
+  it("a picture recovered from a failure can be edited like any other", async () => {
+    let n = 0;
+    const f = fake("google", async () => {
+      if (++n === 2) throw new ProviderError("[google/x] boom", { provider: "google", retryable: false });
+      return reply(1, { responseId: `i${n}` });
+    });
+    const err = await generateImage({ model: NB, prompt: "x", n: 2, apiKey: "k" }).catch((e) => e);
+    expect(err.partial.images).toHaveLength(1);
+    const edited = await err.partial.images[0].edit("Make it night");
+    expect(edited.images).toHaveLength(1);
+    expect(f.calls.at(-1)).toMatchObject({ prompt: "Make it night", previousInteractionId: "i1" }); // continued on the same model
+    expect(f.options.at(-1)).toMatchObject({ apiKey: "k" });
+  });
+
   it("the caller's signal aborts a call, even before it starts and even when the adapter ignores it", async () => {
     const f = fake("google", () => new Promise(() => {}));
     const pre = new AbortController();
