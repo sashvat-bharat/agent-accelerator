@@ -15,8 +15,10 @@ import {
   runScheduledAction,
   skipScheduledAction,
   deleteScheduledAction,
+  SCHEDULED_RETRY_DELAYS_MS,
   type Scheduler,
 } from "../src/scheduler/scheduler.ts";
+import { RUN_RETRY_DELAYS_MS } from "../src/agent/agent.ts";
 import { createScheduledActionsTool } from "../src/scheduler/tool.ts";
 import { resolveHome } from "../src/utils/home.ts";
 import { scheduledRunTimeoutMs } from "../src/agent/worker.ts";
@@ -137,7 +139,17 @@ const offs: Array<() => void> = [];
 /** The scheduler holds agents weakly, so tests keep every Agent they build referenced. */
 const alive: Agent[] = [];
 
+const realScheduledDelays = [...SCHEDULED_RETRY_DELAYS_MS];
+const realRunDelays = [...RUN_RETRY_DELAYS_MS];
+// Every retry wait (the scheduler's and the worker's own run retries) becomes `ms`, put back after each test.
+const fastRetries = (...ms: number[]): void => {
+  SCHEDULED_RETRY_DELAYS_MS.splice(0, SCHEDULED_RETRY_DELAYS_MS.length, ...(ms.length > 0 ? ms : [1, 1, 1]));
+  RUN_RETRY_DELAYS_MS.splice(0, RUN_RETRY_DELAYS_MS.length, 1, 1, 1, 1);
+};
+
 afterEach(() => {
+  SCHEDULED_RETRY_DELAYS_MS.splice(0, SCHEDULED_RETRY_DELAYS_MS.length, ...realScheduledDelays);
+  RUN_RETRY_DELAYS_MS.splice(0, RUN_RETRY_DELAYS_MS.length, ...realRunDelays);
   resetSchedulers();
   alive.length = 0;
   for (const off of offs.splice(0)) off();
@@ -145,6 +157,8 @@ afterEach(() => {
 });
 
 const badReply = () => new Response(JSON.stringify({ error: { message: "nope" } }), { status: 400 });
+// A failure that may pass. The worker retries a run 3 times by itself (`runRetries`), so one failed attempt is 4 of these.
+const busyReply = () => new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503 });
 
 
 const until = async (cond: () => boolean): Promise<void> => {
@@ -496,15 +510,89 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
     expect(readDeliveries(h.home)[0]).toMatchObject({ deliverAt: iso(19, 0), readyAt: iso(19, 30) });
   });
 
-  it("retries a failed run while there is still time before delivery", async () => {
+  it("retries a run that failed for a transient reason, after a growing wait, while there is still time before delivery", async () => {
+    fastRetries(40, 80, 80);
     const h = harness();
-    const { fn, calls } = mockFetch((n) => (n === 1 ? badReply() : chatReply("second try")));
+    const times: number[] = [];
+    const { fn, calls } = mockFetch((n) => (times.push(Date.now()), n <= 8 ? busyReply() : chatReply("third try")));
+    createScheduledAction(h.agent(fn), input({ retries: 2 }));
+    h.set(18, 50);
+    h.s.tick();
+    await h.settle();
+    expect(calls).toHaveLength(9); // two failed attempts of 4 calls, then the third attempt
+    expect(times[4]! - times[3]!).toBeGreaterThanOrEqual(35); // the first wait
+    expect(times[8]! - times[7]!).toBeGreaterThanOrEqual(75); // the second, longer
+    expect(readDeliveries(h.home)[0]!.status).toBe("ok");
+  });
+
+  it("does not start a retry whose wait would end after the delivery time", async () => {
+    fastRetries(3_000);
+    const h = harness();
+    const { fn, calls } = mockFetch(() => (h.set(18, 59, 58), busyReply())); // 2 s before delivery, and the wait is 3 s
     createScheduledAction(h.agent(fn), input({ retries: 1 }));
     h.set(18, 50);
     h.s.tick();
     await h.settle();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4);
+    expect(readDeliveries(h.home)[0]!.status).toBe("failed");
+  });
+
+  it("never retries a run that failed for good: a bad request, or the run's own time limit", async () => {
+    fastRetries();
+    const h = harness();
+    const { fn, calls } = mockFetch(() => badReply());
+    createScheduledAction(h.agent(fn), input({ retries: 2 }));
+    h.set(18, 50);
+    h.s.tick();
+    await h.settle();
+    expect(calls).toHaveLength(1);
+    expect(readDeliveries(h.home)[0]!.status).toBe("failed");
+
+    const h2 = harness();
+    const slow = mockFetch(async () => (await Bun.sleep(60), chatReply()));
+    createScheduledAction(h2.agent(slow.fn), input({ retries: 2 }, { timeoutMs: 20 }));
+    h2.set(18, 50);
+    h2.s.tick();
+    await h2.settle();
+    expect(slow.calls).toHaveLength(1);
+    expect(fs.readFileSync(path.join(h2.home, "scheduled", readDeliveries(h2.home)[0]!.file), "utf8")).toContain("timed out after 20ms");
+  });
+
+  it("a run started by hand retries too, within its run time limit instead of a delivery time", async () => {
+    fastRetries();
+    const h = harness();
+    const { fn, calls } = mockFetch((n) => (n <= 4 ? busyReply() : chatReply("second try")));
+    const agent = h.agent(fn);
+    const rec = agent.scheduled.create(input({ retries: 1 }));
+    agent.scheduled.run(rec.id);
+    await h.settle();
+    expect(calls).toHaveLength(5);
     expect(readDeliveries(h.home)[0]!.status).toBe("ok");
+
+    // its time limit has passed when the first attempt fails: no retry
+    const h2 = harness();
+    const late = mockFetch(() => (h2.set(15, 0, 2), busyReply()));
+    const agent2 = h2.agent(late.fn);
+    const rec2 = agent2.scheduled.create(input({ retries: 1 }, { timeoutMs: 1000 }));
+    agent2.scheduled.run(rec2.id);
+    await h2.settle();
+    expect(late.calls).toHaveLength(4);
+    expect(readDeliveries(h2.home)[0]!.status).toBe("failed");
+  });
+
+  it("a delete during the wait before a retry ends the run at once, with no run file", async () => {
+    fastRetries(60_000);
+    const h = harness();
+    const { fn, calls } = mockFetch(() => busyReply());
+    const rec = createScheduledAction(h.agent(fn), input({ retries: 1 }));
+    h.set(18, 50);
+    h.s.tick();
+    await until(() => calls.length === 4);
+    await Bun.sleep(5); // the first attempt has failed and the run waits for its retry
+    expect(await deleteScheduledAction(rec.id, { home: h.home, force: true })).toEqual({ ok: true });
+    await h.settle();
+    expect(calls).toHaveLength(4);
+    expect(readDeliveries(h.home)).toEqual([]);
   });
 
   it("the run header records the run's exact spending, like usageReport does for workers", async () => {
@@ -563,8 +651,9 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
         }),
         { status: 200 }
       );
-    // Attempt 1: a tool turn (15 tokens), then the provider rejects the next call. Attempt 2: a plain answer (15 tokens).
-    const { fn } = mockFetch((n) => (n === 1 ? toolTurn() : n === 2 ? badReply() : chatReply()));
+    // Attempt 1: a tool turn (15 tokens), then the provider is busy for the next call and the worker's 3 run retries. Attempt 2: a plain answer (15 tokens).
+    fastRetries();
+    const { fn } = mockFetch((n) => (n === 1 ? toolTurn() : n <= 5 ? busyReply() : chatReply()));
     createScheduledAction(h.agent(fn), input({ retries: 1 }));
     h.set(18, 50);
     h.s.tick();
@@ -584,17 +673,18 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
   });
 
   it("records a failed run (file + delivery) when no time is left to retry", async () => {
+    fastRetries();
     const h = harness();
     const { codes, of } = capture();
     const { fn, calls } = mockFetch(() => {
       h.set(19, 1); // delivery time passes while the first attempt fails
-      return badReply();
+      return busyReply();
     });
     const rec = createScheduledAction(h.agent(fn), input({ retries: 2 }));
     h.set(18, 50);
     h.s.tick();
     await h.settle();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(4); // one attempt, the worker's own run retries included
     expect(codes()).toContain("scheduled_action.failed"); // at once, not at delivery
     const file = `${rec.id}/26-october-2026.md`;
     const text = fs.readFileSync(path.join(h.home, "scheduled", file), "utf8");

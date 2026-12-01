@@ -19,6 +19,7 @@ import { buildDynamicWorkerConfig, grantWorkerTools, scheduledRunTimeoutMs } fro
 import { telemetryBus } from "../telemetry.ts";
 import { readUsage, usageLine, type UsageTotals } from "../session/usage.ts";
 import { processAlive } from "../utils/durable.ts";
+import { isRetryableRun, sleep } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import type { ToolDefinition } from "../types/tool.ts";
 import type { AgentResponse } from "../types/response.ts";
@@ -75,6 +76,8 @@ const HEARTBEAT_STALE_MS = 60_000;
 const HEARTBEAT_EVERY_MS = 5_000;
 /** How often a live process looks for runs whose owner process died. */
 const DEAD_SWEEP_EVERY_MS = 15_000;
+/** The waits before the 2nd, 3rd and later attempts of a run that failed for a transient reason, in ms (tests shorten them). Internal. */
+export const SCHEDULED_RETRY_DELAYS_MS: number[] = [5_000, 15_000, 45_000];
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 /** Optional `{ home }` accepted by every public function except `createScheduledAction` (the agent knows its home). */
@@ -685,7 +688,7 @@ export class Scheduler {
     this.finish(task, outcome, current.cookStartedAt, deliverAt, entry);
   }
 
-  /** A fresh stateless worker built from the saved fields; retries only while there is time before delivery. */
+  /** A fresh stateless worker built from the saved fields; a transient failure is tried again after a wait, while time remains (see `retryDeadline`). */
   private async execute(
     task: ScheduledActionRecord,
     agent: Agent,
@@ -712,11 +715,16 @@ export class Scheduler {
         })
       );
       const attempts = 1 + (task.schedule.retries ?? 0);
+      const deadline = this.retryDeadline(task, agent, entry, deliverAt);
       for (let attempt = 1; ; attempt++) {
         try {
           return { res: await this.attempt(worker, task, agent, entry), usage: readUsage(worker.usageTotals) };
         } catch (err) {
-          if (entry.deleted || attempt >= attempts || this.now().getTime() >= deliverAt.getTime()) throw err;
+          // Only a failure that may pass (provider down, a timeout, a cut stream) is tried again; a bad request, a missing key, a budget or the run's own time limit is final.
+          const wait = SCHEDULED_RETRY_DELAYS_MS[Math.min(attempt - 1, SCHEDULED_RETRY_DELAYS_MS.length - 1)] ?? 0;
+          if (entry.deleted || attempt >= attempts || !isRetryableRun(err)) throw err;
+          if (this.now().getTime() + wait >= deadline) throw err;
+          await sleep(wait, entry.controller.signal); // a delete ends the wait
         }
       }
     } catch (err) {
@@ -728,6 +736,13 @@ export class Scheduler {
         // why: freeing the one-shot worker's chain/routing state is best-effort.
       }
     }
+  }
+
+  // The time by which a retry must have started: a scheduled run's delivery time; a manual run (run now, or a missed run run late) is due when it ends, so its start plus its run time limit, or never when it has none; in: execute, out: epoch ms.
+  private retryDeadline(task: ScheduledActionRecord, agent: Agent, entry: RunningEntry, deliverAt: Date): number {
+    if (!entry.manual) return deliverAt.getTime();
+    const ms = scheduledRunTimeoutMs(agent.dynamicSubagents?.workerTimeoutMs ?? Infinity, task.timeoutMs);
+    return ms > 0 ? this.now().getTime() + ms : Infinity;
   }
 
   // One worker run with a per-attempt timeout and the delete signal, raced so a hung provider cannot hold it; in: execute, out: the worker's AgentResponse.

@@ -75,7 +75,7 @@ One file per action: the record sits under the `task` key.
 | `schedule.timeToDeliver`, `schedule.meridiem` | string | The delivery time as given: `DD:HH:MM` (`DD` days from creation day, `HH:MM` on a 12-hour clock) and `"AM"` / `"PM"`. Kept for reference: the stored truth is `nextDeliverAt`. |
 | `schedule.startCookingInAdvance` | string | Duration `DD:HH:MM` before delivery at which the run starts. |
 | `schedule.repeatEvery` | string, optional | Duration `DD:HH:MM` between deliveries; absent = run once. Greater than zero and longer than the lead time. |
-| `schedule.retries` | integer >= 0, optional | Extra attempts after a failed run, only while time remains before delivery. |
+| `schedule.retries` | integer >= 0, optional | Extra attempts after a run that failed for a reason that may pass (provider down or busy, a timeout, a cut stream), 5 s, 15 s, then 45 s apart. A scheduled run retries only while the next attempt can start before delivery; a run started by hand, or a missed run started late, within its `timeoutMs`. |
 | `schedule.onMissed` | `"skip"` \| `"run"`, optional | What to do when the program was not running at delivery time. Absent: the action becomes `missed` and waits for `agent.scheduled.run` / `agent.scheduled.skip`. |
 | `state` | see below | Where the action is in its life. |
 | `nextCookAt`, `nextDeliverAt` | time or `null` | When the next run starts and is delivered. `null` for a one-shot that is running or finished. |

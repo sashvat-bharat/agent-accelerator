@@ -13,7 +13,7 @@ export interface ScheduleSpec {
   startCookingInAdvance?: string;
   /** Duration `DD:HH:MM` between deliveries (`01:00:00` daily). Omit to run once. */
   repeatEvery?: string;
-  /** Extra attempts if a run fails, only while time remains before delivery. Default 0. */
+  /** Extra attempts after a run that failed for a reason that may pass (provider down, a timeout), 5 s, 15 s, then 45 s apart, only while the next attempt can start before delivery (a run started by hand: within its time limit). Default 0. */
   retries?: number;
   /**
    * What happens when the host program was not running at a delivery time. `"skip"`: move on to the next time (a one-shot

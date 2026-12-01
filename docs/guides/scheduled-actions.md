@@ -36,7 +36,7 @@ const action = agent.scheduled.create({
     meridiem: "AM", // ...on a 12-hour clock
     startCookingInAdvance: "00:00:30", // start 30 minutes early
     repeatEvery: "01:00:00", // every day. Leave it out to run once.
-    retries: 1,
+    retries: 1, // one more attempt if the run fails for a reason that may pass
     onMissed: "run", // "skip" or "run" if your program was down at delivery time
   },
 });
@@ -78,6 +78,7 @@ telemetryBus.onEvent((e) => {
   - No keys and no tool code are stored.
   - The format is stable. See [Scheduled action files](../scheduled-action-files.md).
 - **Events.** `scheduled_action.created`, `updated`, `started`, `ready`, `failed`, `delivered`, `missed`, `skipped`, `deleted`, `invalid`, `store_corrupt` and `error` on the telemetry bus.
+- **Retries.** `retries` is the number of extra attempts after a run that failed for a reason that may pass: the provider is down or busy, a request timed out, a stream was cut. The attempts wait 5 s, 15 s, then 45 s apart. A run that failed for any other reason, such as a bad request, a missing key, a budget or its own time limit, is not tried again. A scheduled run retries only while the next attempt can start before the delivery time. A run started with `run(id)`, or a missed run started late, retries within its time limit, or with no time bound when it has none. Inside each attempt, the worker also retries a failed call or run by itself, as every `Agent` does (`retry`, `runRetries`).
 - **Time limit.** An action can carry its own `timeoutMs`, at the top level of the action (not inside `scheduled_action`). A run that takes longer is stopped and recorded as failed. There is no limit by default.
   - `dynamicSubagents.workerTimeoutMs` is an optional ceiling. An action cannot ask for more, and it is the limit for actions that set none.
   - `0` and `Infinity` mean no ceiling.
@@ -90,7 +91,7 @@ telemetryBus.onEvent((e) => {
 
 - Actions run only while your process is alive, and only if the creating `Agent` is still referenced. It is held weakly, so keep the variable alive.
 - Several processes can share one home. The process that registered an action's `Agent` starts, delivers and recovers it. A process that does not own the `Agent` leaves the action alone. See [Scheduled action files](../scheduled-action-files.md).
-- `run(id)` never retries. It is delivered when it finishes, and counts as late only when it replaces a missed run.
+- `run(id)` is delivered when it finishes, and counts as late only when it replaces a missed run.
 - `update` cannot remove `repeatEvery`.
 - The only spending cap is `dynamicSubagents.scheduledActionBudget`, the cap of each run. The parent's `budget` is not inherited.
 
