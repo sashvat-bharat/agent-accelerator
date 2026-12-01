@@ -143,7 +143,7 @@ try {
 - A reply with no video (a refusal) is a non-retryable `ProviderError` that carries the model's words.
 - On a timeout or an abort a job already running at the provider is **not cancelled and may keep billing**. The error carries `error.jobId` so you can find it; a timeout is a `TimeoutError`, an abort an `AbortError`.
 - On Google, every error after the interaction exists (a failed interaction, a file that failed, a file check or download that failed or timed out) carries `error.jobId`, the interaction id.
-- A call that holds the `concurrency` governor's slot holds it until the job ends.
+- Under the `concurrency` setting, a video call holds a slot only while one of its requests is running: the job's create request, each status or file check, and the download. The waits between checks hold none, so a job that takes minutes does not block chat calls to the same provider. Google's create request lasts as long as Google takes to make the clip.
 - A cost over `budget.maxCostUsd` after the video was made throws a `BudgetExceededError` with the finished clip on `error.partial.video`: it was paid for.
 
 Errors: `ConfigError` (unknown model, missing key), `ModelNotAllowedError`, `ValidationError`, `SecurityPolicyError` (a local path outside `fileAccess.roots`), `BudgetExceededError`, `TimeoutError`, `ProviderError`, `AbortError`.

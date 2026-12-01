@@ -56,17 +56,17 @@ export async function resumeVideo(opts: ResumeVideoOptions): Promise<VideoResult
   if (signal.aborted) throw abortErrorFor(signal, "Video generation aborted");
   const providerOptions = providerOptionsFrom(opts, Number.isFinite(deadlineMs) ? deadlineMs : 0);
   const started = Date.now();
-  const res = await withProviderSlot(def.provider, signal, () =>
-    provider.resumeVideo!(
-      def.id,
-      {
-        jobId: opts.jobId.trim(),
-        deadlineMs,
-        pollIntervalMs: pollMs,
-        ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-      },
-      { ...providerOptions, signal }
-    )
+  // The adapter holds a `concurrency` slot for each of its requests, never across the waits between polls.
+  const res = await provider.resumeVideo!(
+    def.id,
+    {
+      jobId: opts.jobId.trim(),
+      deadlineMs,
+      pollIntervalMs: pollMs,
+      ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+      slot: (task) => withProviderSlot(def.provider, signal, task),
+    },
+    { ...providerOptions, signal }
   );
   return finishVideo({ def, res, maxCost, captureRaw: opts.captureRaw, inherit: inheritFrom(opts), started });
 }

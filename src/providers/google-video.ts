@@ -17,7 +17,12 @@
 import type { ProviderRawData, ProviderRequestOptions } from "../types/model.ts";
 import { beforeFirst } from "../utils/text.ts";
 import { BULK_REPLY_LIMIT, DOWNLOAD_LIMIT, ERROR_BODY_LIMIT, readBytesCapped, readTextCapped } from "../utils/body.ts";
-import type { ProviderVideoRequest, ProviderVideoResult, ProviderVideoResumeRequest } from "../types/video.ts";
+import type {
+  ProviderVideoRequest,
+  ProviderVideoResult,
+  ProviderVideoResumeRequest,
+  RequestSlot,
+} from "../types/video.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { NormalizedMedia } from "../utils/media.ts";
 import { base64ToBytes } from "../utils/base64.ts";
@@ -190,7 +195,11 @@ interface Connection {
 }
 
 // The key, the base URL and the HTTP call of one video call, a missing key a ConfigError before any request; in: googleGenerateVideo and googleResumeVideo, out: their Connection.
-function connect(modelId: string, options?: ProviderRequestOptions): Connection {
+function connect(
+  modelId: string,
+  options: ProviderRequestOptions | undefined,
+  slot: RequestSlot | undefined
+): Connection {
   const apiKey = resolveProviderApiKey("google", options);
   if (!apiKey)
     throw new ConfigError(
@@ -219,9 +228,9 @@ function connect(modelId: string, options?: ProviderRequestOptions): Connection 
         cleanup();
       }
     },
-    // One request under the call's retry rules (`retry`), so a passing network error is tried again.
+    // One request under the call's retry rules (`retry`), so a passing network error is tried again; each attempt holds a `concurrency` slot only while it runs.
     retry: (fn) =>
-      withRetries(fn, {
+      withRetries(slot ? () => slot(fn) : fn, {
         ...retryOptionsFrom(options),
         signal: options?.signal,
         label: { providerId: "google", modelId },
@@ -387,7 +396,7 @@ export async function googleGenerateVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const conn = connect(modelId, options);
+  const conn = connect(modelId, options, request.slot);
   const url = `${conn.baseUrl}/interactions`;
   const body = buildGoogleVideoBody(modelId, request);
   const rawRequest = {
@@ -422,7 +431,7 @@ export async function googleResumeVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const conn = connect(modelId, options);
+  const conn = connect(modelId, options, job.slot);
   const url = `${conn.baseUrl}/interactions/${encodeURIComponent(job.jobId)}`;
   const getHeaders: Record<string, string> = { ...conn.headers };
   delete getHeaders["Content-Type"];

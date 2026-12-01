@@ -184,6 +184,7 @@ export async function generateVideo(opts: VideoOptions): Promise<VideoResult> {
     pollIntervalMs: pollMs,
     ...(previousId ? { previousId } : {}),
     ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+    slot: (task) => withProviderSlot(def.provider, signal, task),
     ...(request.prompt ? { prompt: request.prompt } : {}),
     ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
     ...(request.durationAuto ? { durationAuto: true } : {}),
@@ -197,8 +198,7 @@ export async function generateVideo(opts: VideoOptions): Promise<VideoResult> {
   };
   const started = Date.now();
   // The deadline is enforced by the adapter (it knows the job id). An abort goes to the adapter first so its error can carry the job id; only an adapter that ignores its signal is cut off, after a short grace.
-  const res = await withProviderSlot(def.provider, signal, () =>
-    withAbortGrace(() => provider.generateVideo!(def.id, body, { ...providerOptions, signal }), signal)
-  );
+  // The adapter holds a `concurrency` slot for each of its requests (`slot`), never across the waits of a job that takes minutes.
+  const res = await withAbortGrace(() => provider.generateVideo!(def.id, body, { ...providerOptions, signal }), signal);
   return finishVideo({ def, res, maxCost, captureRaw: opts.captureRaw, inherit: inheritFrom(opts), started });
 }

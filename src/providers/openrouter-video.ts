@@ -13,7 +13,12 @@
 import type { ProviderRequestOptions } from "../types/model.ts";
 import { beforeFirst } from "../utils/text.ts";
 import { BULK_REPLY_LIMIT, DOWNLOAD_LIMIT, ERROR_BODY_LIMIT, readBytesCapped, readTextCapped } from "../utils/body.ts";
-import type { ProviderVideoRequest, ProviderVideoResult, ProviderVideoResumeRequest } from "../types/video.ts";
+import type {
+  ProviderVideoRequest,
+  ProviderVideoResult,
+  ProviderVideoResumeRequest,
+  RequestSlot,
+} from "../types/video.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { openRouterSetting } from "../config/settings.ts";
 import { sniffMimeType } from "../utils/media.ts";
@@ -91,7 +96,7 @@ function buildOpenRouterVideoBody(modelId: string, request: ProviderVideoRequest
 type Client = ReturnType<typeof connect>;
 
 // The connection of one call: key (a ConfigError when missing), base URL, headers, retry, and the two HTTP helpers; in: both entry points, out: the client.
-function connect(modelId: string, options: ProviderRequestOptions | undefined) {
+function connect(modelId: string, options: ProviderRequestOptions | undefined, slot: RequestSlot | undefined) {
   const apiKey = resolveProviderApiKey("openrouter", options);
   if (!apiKey)
     throw new ConfigError("[Agent Accelerator] Missing OpenRouter API key. Set OPENROUTER_API_KEY or pass apiKey.");
@@ -141,7 +146,9 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined) {
       );
     }
   };
-  return { baseUrl, headers, getHeaders, retry, call, jsonCall, signal: options?.signal };
+  // One request under the retry rules; each attempt holds a `concurrency` slot only while it runs, never across the waits; in: submit, poll and download, out: its value.
+  const attempt = <T>(fn: () => Promise<T>): Promise<T> => withRetries(slot ? () => slot(fn) : fn, retry);
+  return { baseUrl, headers, getHeaders, attempt, call, jsonCall, signal: options?.signal };
 }
 
 // Polls a job to its end, then downloads the first file; in: a submitted job or a resumed one, out: the video, its cost and the last status reply for the audit.
@@ -168,9 +175,8 @@ async function finishJob(
     signal: c.signal ?? new AbortController().signal,
     ...(timing.onProgress ? { onProgress: timing.onProgress } : {}),
     poll: async () => {
-      last = await withRetries(
-        () => c.jsonCall(jobUrl, { method: "GET", headers: c.getHeaders }, "The OpenRouter video status check"),
-        c.retry
+      last = await c.attempt(() =>
+        c.jsonCall(jobUrl, { method: "GET", headers: c.getHeaders }, "The OpenRouter video status check")
       );
       const job = last.reply;
       const status = job.status ?? "pending";
@@ -201,21 +207,27 @@ async function finishJob(
     );
   const sendKey = !fileTarget.signed && new URL(fileTarget.url).origin === origin;
   const fileHeaders = sendKey ? c.getHeaders : redactedNone(c.getHeaders);
-  const file = await withRetries(async () => {
-    const res = await c.call(fileTarget.url, { method: "GET", headers: fileHeaders }, "The OpenRouter video download");
-    if (res.status < 200 || res.status >= 300)
-      throwOpenRouterHttpError(
-        res.status,
+  const file = await c
+    .attempt(async () => {
+      const res = await c.call(
         fileTarget.url,
-        await readTextCapped(res, ERROR_BODY_LIMIT),
-        modelId,
-        headersToRecord(res.headers),
-        "video"
+        { method: "GET", headers: fileHeaders },
+        "The OpenRouter video download"
       );
-    return { bytes: await readBytesCapped(res, DOWNLOAD_LIMIT), type: res.headers.get("content-type") };
-  }, c.retry).catch((err: unknown) => {
-    throw withJob(err, jobId);
-  });
+      if (res.status < 200 || res.status >= 300)
+        throwOpenRouterHttpError(
+          res.status,
+          fileTarget.url,
+          await readTextCapped(res, ERROR_BODY_LIMIT),
+          modelId,
+          headersToRecord(res.headers),
+          "video"
+        );
+      return { bytes: await readBytesCapped(res, DOWNLOAD_LIMIT), type: res.headers.get("content-type") };
+    })
+    .catch((err: unknown) => {
+      throw withJob(err, jobId);
+    });
   const mimeType =
     file.type && file.type.startsWith("video/")
       ? beforeFirst(file.type, ";").trim()
@@ -248,7 +260,7 @@ export async function openrouterGenerateVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const c = connect(modelId, options);
+  const c = connect(modelId, options, request.slot);
   const url = `${c.baseUrl}/videos`;
   // Provider routing and `user` come from the developer's `openrouter` setting, exactly as for chat.
   const setting = openRouterSetting();
@@ -265,14 +277,8 @@ export async function openrouterGenerateVideo(
     headers: redactedHeaders({ ...c.headers, Authorization: "[REDACTED]" }),
     body,
   };
-  const submitted = await withRetries(
-    () =>
-      c.jsonCall(
-        url,
-        { method: "POST", headers: c.headers, body: JSON.stringify(body) },
-        "The OpenRouter video request"
-      ),
-    c.retry
+  const submitted = await c.attempt(() =>
+    c.jsonCall(url, { method: "POST", headers: c.headers, body: JSON.stringify(body) }, "The OpenRouter video request")
   );
   const jobId = submitted.reply.id;
   if (!jobId)
@@ -291,7 +297,7 @@ export async function openrouterResumeVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const c = connect(modelId, options);
+  const c = connect(modelId, options, request.slot);
   const rawRequest = {
     url: `${c.baseUrl}/videos/${encodeURIComponent(request.jobId)}`,
     method: "GET",
