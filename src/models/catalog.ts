@@ -140,8 +140,8 @@ export function clearCustomModels(): void {
 
 /**
  * Returns where a model resolves from without touching frozen types:
- * `"override"` for custom-registered or MODALITY_OVERRIDES-covered models,
- * `"catalog"` for plain catalog hits, `"unknown"` when unresolvable.
+ * `"override"` for custom-registered models and catalog models that MODALITY_OVERRIDES corrects,
+ * `"catalog"` for plain catalog hits, `"unknown"` when unresolvable (a correction alone makes no model).
  */
 export function getModelSource(provider: string, modelId: string): "catalog" | "override" | "unknown" {
   const p = String(provider ?? "").toLowerCase();
@@ -150,10 +150,10 @@ export function getModelSource(provider: string, modelId: string): "catalog" | "
   if (customModelRegistry.has(customRegistryKey(p, m)) || customModelRegistry.has(customRegistryKey(p, norm))) {
     return "override";
   }
-  if (MODALITY_OVERRIDES[`${p}/${m}`] !== undefined || MODALITY_OVERRIDES[`${p}/${norm}`] !== undefined) {
-    return "override";
-  }
-  return getModelFromCatalog(provider, modelId) ? "catalog" : "unknown";
+  if (!getModelFromCatalog(provider, modelId)) return "unknown";
+  return MODALITY_OVERRIDES[`${p}/${m}`] !== undefined || MODALITY_OVERRIDES[`${p}/${norm}`] !== undefined
+    ? "override"
+    : "catalog";
 }
 
 // Derives capability flags (thinking, caching, tools, structured output, modalities) from a raw catalog entry; in: mapModelSpec, out: ModelCapabilities.
@@ -571,6 +571,15 @@ export function getModelsForProvider(provider: string): ModelSpec[] {
   const aliases = PROVIDER_ALIASES[provider] || [provider];
   const seen = new Set<string>();
   const out: ModelSpec[] = [];
+  // Custom-registered models first: a `registerModel` override of a catalog model is what lookups return, so it is what the list shows.
+  for (const spec of customModelRegistry.values()) {
+    if (aliases.includes(String(spec.provider)) || String(spec.provider) === provider) {
+      if (!seen.has(spec.id)) {
+        seen.add(spec.id);
+        out.push({ ...spec });
+      }
+    }
+  }
   for (const alias of aliases) {
     const models = getShardModels(alias);
     if (!models) continue;
@@ -578,15 +587,6 @@ export function getModelsForProvider(provider: string): ModelSpec[] {
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(mapModelSpec(alias as ProviderId, key, raw));
-    }
-  }
-  // Include custom-registered models for this provider/alias set.
-  for (const spec of customModelRegistry.values()) {
-    if (aliases.includes(String(spec.provider)) || String(spec.provider) === provider) {
-      if (!seen.has(spec.id)) {
-        seen.add(spec.id);
-        out.push({ ...spec });
-      }
     }
   }
   // Also include our internal provider id mapping

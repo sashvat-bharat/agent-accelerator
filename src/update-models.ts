@@ -43,6 +43,13 @@ try {
   const duration = ((Date.now() - startTime) / 1000).toFixed(2);
   const ttlHours = (result.ttlMs / (1000 * 60 * 60)).toFixed(1);
 
+  if (result.error) {
+    // A failed download leaves the saved catalog (if any) in place, but this command was asked to download: it fails.
+    console.error(`\x1b[31m✖ Failed to download the model catalog:\x1b[0m ${result.error}`);
+    if (result.loaded)
+      console.error(`  \x1b[90mThe saved catalog (${result.modelCount.toLocaleString()} models) is still used.\x1b[0m`);
+    process.exit(1);
+  }
   if (result.fromCache) {
     console.log(`\x1b[32m✓\x1b[0m Models catalog is already fresh (within ${ttlHours}h TTL).`);
   } else {

@@ -7,6 +7,7 @@ import { getSetting, onSettingsChange } from "../config/settings.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { onHomeChange, resolveHome } from "../utils/home.ts";
 import { writeFileDurable } from "../utils/durable.ts";
+import { ValidationError } from "../types/errors.ts";
 import { buildShards, isShard, CATALOG_PROVIDERS, type CatalogProvider, type SlimModel } from "./catalog-shards.ts";
 
 /** Default TTL: 12 Hours (in milliseconds). */
@@ -53,6 +54,8 @@ export interface CatalogStatus {
   cachePath: string;
   providerCount: number;
   modelCount: number;
+  /** Set by `refreshModelCatalog` when its download failed or was not the catalog: why. The saved catalog, if any, is still used. */
+  error?: string;
 }
 
 export interface RefreshCatalogOptions {
@@ -251,7 +254,12 @@ function removeLegacyCache(): void {
  * full payload is never saved. Default TTL 12 hours.
  */
 export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): Promise<CatalogStatus> {
-  const effectiveTtl = options.ttlMs ?? globalCatalogTtlMs;
+  const { ttlMs } = options;
+  if (ttlMs !== undefined && !(typeof ttlMs === "number" && Number.isFinite(ttlMs) && ttlMs > 0))
+    throw new ValidationError(
+      `[Agent Accelerator] ttlMs must be a number of milliseconds above 0 (got ${String(ttlMs)}).`
+    );
+  const effectiveTtl = ttlMs ?? globalCatalogTtlMs;
   const apiUrl = options.apiUrl || "https://models.dev/api.json";
   const timeoutMs = options.timeoutMs ?? 30000;
 
@@ -273,13 +281,14 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let freshData: Record<string, unknown>;
 
-  // A failed refresh keeps whatever is on disk (it may be newer than memory when another process refreshed).
-  const fallbackToDiskCache = (): void => {
+  // A failed refresh keeps whatever is on disk (it may be newer than memory when another process refreshed) and says why in the status; in: every failure below, out: the status the call returns.
+  const fallbackToDiskCache = (why: string): CatalogStatus => {
     lastRefreshFailureAt = Date.now();
     if (readMeta()) {
       loadMeta(true);
       notifyUpdateListeners();
     }
+    return { ...getCatalogStatus(), error: why };
   };
 
   try {
@@ -299,22 +308,19 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
     const text = await readTextCapped(res, MAX_CATALOG_PAYLOAD_BYTES);
     if (text.length > MAX_CATALOG_PAYLOAD_BYTES) {
       clearTimeout(timer);
-      fallbackToDiskCache();
-      return getCatalogStatus();
+      return fallbackToDiskCache(`the reply is larger than ${MAX_CATALOG_PAYLOAD_BYTES / (1024 * 1024)} MB`);
     }
     // Optional sha256 pin (`models_dev_sha256` setting).
     if (!verifyCatalogSha256(text)) {
       clearTimeout(timer);
-      fallbackToDiskCache();
-      return getCatalogStatus();
+      return fallbackToDiskCache("the reply does not match the models_dev_sha256 setting");
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
       clearTimeout(timer);
-      fallbackToDiskCache();
-      return getCatalogStatus();
+      return fallbackToDiskCache("the reply is not JSON");
     }
     freshData = parsed as Record<string, unknown>;
 
@@ -322,14 +328,12 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
     // chat-completion stub) overwrite the good on-disk cache.
     if (!isValidCatalogPayload(freshData)) {
       clearTimeout(timer);
-      fallbackToDiskCache();
-      return getCatalogStatus();
+      return fallbackToDiskCache("the reply is not the models.dev catalog");
     }
-  } catch {
+  } catch (err) {
     clearTimeout(timer);
     // If download fails, retain disk cache if available
-    fallbackToDiskCache();
-    return getCatalogStatus();
+    return fallbackToDiskCache(err instanceof Error ? err.message : String(err));
   } finally {
     clearTimeout(timer);
   }

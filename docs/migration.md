@@ -4,7 +4,7 @@
 
 ## Upgrading to 0.9.8
 
-0.9.8 keeps paid results when a generator fails, and retries scheduled runs correctly. The full summary comes with the release.
+0.9.8 keeps paid results when a generator fails, and retries scheduled runs correctly. A budget stop of `generateImage` or `generateEmbedding` keeps every picture or vector that was paid for, a Google video whose download failed can be fetched again with `resumeVideo`, and a video job holds a provider slot only while one of its requests runs. Scheduled runs retry only failures that may pass, with a wait, and a run overdue after the machine slept follows its `onMissed` rule. Nothing was removed. One change throws where code used to run: a `refreshModelCatalog` `ttlMs` that is not a number above 0. If you read `error.partial` of a generator, use scheduled actions with `retries` or `onMissed`, set `concurrency` with video jobs, or run `bun run update-models` in a script, read the list below.
 
 **Behavior that changed**
 
@@ -18,6 +18,10 @@
 - After a restart, `agent.usageReport()` reads each saved worker from disk once. Before, every call loaded the session of every worker that was not running, nested workers included, so a long chat with many workers made each report slower. The numbers are unchanged.
 - The OpenRouter lists of embedding, decision and video models now follow the `base_urls.openrouter` setting. Before, they were always read from openrouter.ai. Without any saved copy, a failed download is no longer tried again on every call: for 10 minutes the same error is thrown again. A list failure says whether it may pass (`retryable` is `false` for an HTTP 401 or 404, for example), and carries the HTTP `status`. The decision list without an OpenRouter key throws a `ConfigError` before any request. Before, it was sent without a key and failed as a retryable HTTP 401. On images, embeddings, decisions and video, a 402 from OpenRouter's in-flight spending budget is now retried as on chat, and no longer says the account has too little credit.
 - `resumeVideo` now ends at once when its `signal` aborts, as `generateVideo` does. Before, a call whose adapter did not stop by itself kept waiting until the adapter answered. `limits.inputVideoSeconds` of a video model now says that it is the longest clip the model edits (15 s on Google). An extension may take a longer clip, so the SDK does not check it.
+- Three catalog fixes:
+  - `getModelsForProvider` lists a model registered with `registerModel` in place of the catalog model with the same id, as the lookups already did. Before, it listed the catalog version.
+  - `refreshModelCatalog()` still keeps the saved catalog when its download fails, but its status now has `error` with the reason, and `bun run update-models` exits with code 1. Before, it printed "Successfully downloaded" with the old count, or with 0 models when nothing was saved.
+  - A `ttlMs` that is not a number of milliseconds above 0 (`NaN`, `0`, `Infinity`) throws a `ValidationError`. Before, `NaN` was saved as `null`.
 
 ## Upgrading to 0.9.7
 
