@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { generateVideo } from "../src/video/generate.ts";
+import { resumeVideo } from "../src/video/resume.ts";
 import { setHome } from "../src/utils/home.ts";
 import { ProviderError, TimeoutError } from "../src/types/errors.ts";
 import { PNG, fakeMp4 } from "./video-fixtures.ts";
@@ -245,5 +246,66 @@ describe("Google video: a big clip is delivered as a link", () => {
     const m = recordingFetch(jsonAnswer(reply([{ type: "video", mime_type: "video/mp4", uri: "https://elsewhere.test/clip.mp4" }])));
     const err = await generateVideo({ ...base, prompt: "x", resolution: "4K", duration: 3, fetch: m.fn }).catch((e) => e);
     expect(err.message).toContain("cannot read");
+    expect(err.jobId).toBe("v1_abc");
+  });
+
+  it("a download that fails carries the interaction id, and resumeVideo fetches the paid clip without a new interaction", async () => {
+    const m = recordingFetch(jsonAnswer(link), state("ACTIVE"), jsonAnswer({ error: { code: 403, message: "denied" } }, 403));
+    const err = await generateVideo({ ...base, prompt: "x", resolution: "4K", duration: 3, fetch: m.fn, pollIntervalMs: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err.jobId).toBe("v1_abc");
+    const later = recordingFetch(jsonAnswer(link), state("ACTIVE"), download);
+    const r = await resumeVideo({ ...base, jobId: err.jobId, fetch: later.fn, pollIntervalMs: 1 });
+    expect(later.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET https://g.test/v1beta/interactions/v1_abc",
+      "GET https://g.test/v1beta/files/abc-123",
+      "GET https://g.test/v1beta/files/abc-123:download?alt=media",
+    ]);
+    expect(later.calls[0]!.headers["x-goog-api-key"]).toBe("KEY");
+    expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+    expect([r.responseId, r.usage.outputDetails?.videoTokens]).toEqual(["v1_abc", 57_920]);
+    expect(r.usage.cost?.totalCost).toBeGreaterThan(0);
+    // the clip goes on from the same interaction, like one from generateVideo
+    const edit = recordingFetch(jsonAnswer(inline()));
+    await r.video.edit("Make it night", { fetch: edit.fn });
+    expect(edit.calls[0]!.body.previous_interaction_id).toBe("v1_abc");
+  });
+
+  it("a download that times out says which part timed out and carries the interaction id", async () => {
+    const hangOnDownload = (async (url: string, init: RequestInit) => {
+      if (String(url).endsWith(":download?alt=media"))
+        return await new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }));
+      return String(url).endsWith("/interactions") ? jsonAnswer(link)() : state("ACTIVE")();
+    }) as unknown as typeof fetch;
+    const err = await generateVideo({ ...base, prompt: "x", resolution: "4K", duration: 3, fetch: hangOnDownload, pollIntervalMs: 1, timeoutMs: 60 }).catch((e) => e);
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(err.message).toContain("The Google video download timed out");
+    expect(err.message).not.toContain("not known yet");
+    expect(err.jobId).toBe("v1_abc");
+  });
+});
+
+describe("Google video: resumeVideo", () => {
+  it("waits while the interaction is still in progress, then reads its inline clip", async () => {
+    const seen: string[] = [];
+    const m = recordingFetch(jsonAnswer({ id: "v1_abc", status: "in_progress" }), jsonAnswer(inline()));
+    const r = await resumeVideo({ ...base, jobId: "v1_abc", fetch: m.fn, pollIntervalMs: 1, onProgress: (p) => seen.push(p.status) });
+    expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET https://g.test/v1beta/interactions/v1_abc", "GET https://g.test/v1beta/interactions/v1_abc"]);
+    expect(seen).toEqual(["in_progress"]);
+    expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+    expect(r.raw.request).toMatchObject({ method: "GET", url: "https://g.test/v1beta/interactions/v1_abc" });
+    expect(r.raw.request.headers["x-goog-api-key"]).toBe("[REDACTED]");
+  });
+
+  it("a failed interaction is an error with its id, an unknown id is Google's error, and the wait has a deadline", async () => {
+    const failed = recordingFetch(jsonAnswer({ id: "v1_abc", status: "failed", error: { message: "safety" } }));
+    const e1 = await resumeVideo({ ...base, jobId: "v1_abc", fetch: failed.fn }).catch((e) => e);
+    expect([e1 instanceof ProviderError, e1.message.includes("safety"), e1.jobId]).toEqual([true, true, "v1_abc"]);
+    const missing = recordingFetch(jsonAnswer({ error: { code: 404, message: "Interaction not found" } }, 404));
+    const e2 = await resumeVideo({ ...base, jobId: "v1_gone", fetch: missing.fn }).catch((e) => e);
+    expect([e2 instanceof ProviderError, e2.message.includes("not found"), e2.jobId]).toEqual([true, true, "v1_gone"]);
+    const running = recordingFetch(jsonAnswer({ id: "v1_abc", status: "in_progress" }));
+    const e3 = await resumeVideo({ ...base, jobId: "v1_abc", fetch: running.fn, pollIntervalMs: 5, timeoutMs: 40 }).catch((e) => e);
+    expect([e3 instanceof TimeoutError, e3.jobId]).toEqual([true, "v1_abc"]);
   });
 });

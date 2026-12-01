@@ -166,7 +166,6 @@ describe("resumeVideo", () => {
   it("refuses what cannot be resumed, before any request", async () => {
     const m = recordingFetch(done);
     const bad = [
-      [{ model: OMNI, jobId: "v1_x" }, "makes a video in one request"],
       [{ model: "openrouter/nope/none", jobId: JOB }, "not a known video model"],
       [{ model: VEO, jobId: "  " }, "jobId must be"],
       [{ model: VEO, jobId: JOB, pollIntervalMs: 0 }, "pollIntervalMs"],

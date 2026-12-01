@@ -9,6 +9,7 @@
 **Behavior that changed**
 
 - When `budget.maxCostUsd` stops `generateImage` or `generateEmbedding`, `error.partial` now has every picture or vector that was paid for: `{ images, usage }` or `{ vectors, usage }`. Before, it held the raw reply of the one request that crossed the budget, and the pictures or vectors of the requests that had already finished were lost. Every failure now also puts the usage of the finished requests on `error.partial.usage`. A picture from `error.partial.images` can now be edited: before, `edit()` on it threw `ConfigError`. A shortened vector in `error.partial.vectors` is now length 1, as in a result.
+- On Google, an error after the video interaction exists now always carries `error.jobId`, the interaction id, and `resumeVideo` now works for Google models: it reads the interaction again and downloads its clip, without making a new one. Before, a 1080p or 4K clip whose download failed had no job id and could not be fetched again, although it was paid for, and `resumeVideo` threw `ConfigError` for every Google model.
 
 ## Upgrading to 0.9.7
 

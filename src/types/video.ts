@@ -72,9 +72,9 @@ export type VideoEditOptions = Omit<VideoOptions, "model" | "prompt" | "continue
 
 /** What `resumeVideo` takes: the job to wait for, and the settings of the wait. */
 export interface ResumeVideoOptions extends ConnectionOptions {
-  /** `provider/model` of the video model that was asked (an OpenRouter model; see `listVideoModels`). */
+  /** `provider/model` of the video model that was asked (see `listVideoModels`). */
   model: string;
-  /** The job id a `TimeoutError`, `AbortError` or `jobId` field gave you. */
+  /** The job id an error's or a result's `jobId` field gave you (on Google, the interaction id). */
   jobId: string;
   signal?: AbortSignal;
   /** The wait, in ms. Default 600 000; `0` or `Infinity` turns it off. */

@@ -12,8 +12,8 @@ import type { VideoProgress } from "../types/video.ts";
 /** One answer of a poll: finished with a value, or still going. */
 export type PollAnswer<T> = { done: true; value: T } | { done: false; status: string; progress?: number };
 
-// Puts the job id on an error without changing its type or message; in: pollJob's exits, out: the same error.
-function withJobId<E>(err: E, jobId: string): E {
+/** Puts the job id on an error that has none, without changing its type or message; in: pollJob's exits and the Google video adapter, out: the same error. Internal. */
+export function withJobId<E>(err: E, jobId: string): E {
   if (err && typeof err === "object" && (err as { jobId?: unknown }).jobId === undefined)
     Object.defineProperty(err, "jobId", { value: jobId, enumerable: false, configurable: true, writable: true });
   return err;

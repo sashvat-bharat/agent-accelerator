@@ -101,7 +101,9 @@ An edit takes the prompt only:
 
 ## Resuming a job
 
-A timeout or an abort does not cancel a job at the provider. For OpenRouter the error carries `jobId`, and `resumeVideo` asks for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one:
+A timeout or an abort does not cancel a job at the provider. For OpenRouter the error carries `jobId`, and `resumeVideo` asks for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one.
+
+On Google the job is the interaction. A 1080p or 4K clip comes as a file that is checked until it is ready and then downloaded. When that check or download fails, the clip was already made and paid for: the error carries `jobId` (the interaction id), and `resumeVideo` reads the interaction again and downloads its clip, without making a new one.
 
 ```ts
 import { generateVideo, resumeVideo, TimeoutError } from "agent-accelerator";
@@ -120,7 +122,7 @@ try {
 }
 ```
 
-`resumeVideo` takes `model`, `jobId`, the connection options, `signal`, `timeoutMs`, `pollIntervalMs`, `onProgress`, `budget` and `captureRaw`. Google answers in one request, so it has no job to resume (a `ConfigError`).
+`resumeVideo` takes `model`, `jobId`, the connection options, `signal`, `timeoutMs`, `pollIntervalMs`, `onProgress`, `budget` and `captureRaw`. Its result reports the cost of the job, which was billed once, when it was made.
 
 ## The result
 
@@ -140,6 +142,7 @@ try {
 
 - A reply with no video (a refusal) is a non-retryable `ProviderError` that carries the model's words.
 - On a timeout or an abort a job already running at the provider is **not cancelled and may keep billing**. The error carries `error.jobId` so you can find it; a timeout is a `TimeoutError`, an abort an `AbortError`.
+- On Google, every error after the interaction exists (a failed interaction, a file that failed, a file check or download that failed or timed out) carries `error.jobId`, the interaction id.
 - A call that holds the `concurrency` governor's slot holds it until the job ends.
 - A cost over `budget.maxCostUsd` after the video was made throws a `BudgetExceededError` with the finished clip on `error.partial.video`: it was paid for.
 

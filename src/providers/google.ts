@@ -85,13 +85,13 @@ import {
 } from "./shared.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { googleGenerateImage } from "./google-image.ts";
-import { googleGenerateVideo } from "./google-video.ts";
+import { googleGenerateVideo, googleResumeVideo } from "./google-video.ts";
 import { googleEmbed } from "./google-embedding.ts";
 import { googleDecide } from "./google-decision.ts";
 import type { ProviderDecisionRequest, ProviderDecisionResult } from "../types/decision.ts";
 import type { ProviderEmbeddingRequest, ProviderEmbeddingResult } from "../types/embedding.ts";
 import type { ProviderImageRequest, ProviderImageResult } from "../types/image.ts";
-import type { ProviderVideoRequest, ProviderVideoResult } from "../types/video.ts";
+import type { ProviderVideoRequest, ProviderVideoResult, ProviderVideoResumeRequest } from "../types/video.ts";
 import { createGenericModelSpec } from "../models/catalog.ts";
 import { getModelFromCatalog, getModelsForProvider, modelSupportsStructuredOutput } from "../models/catalog.ts";
 import {
@@ -1190,6 +1190,15 @@ export class GoogleInteractionsProvider implements Provider {
     options?: ProviderRequestOptions
   ): Promise<ProviderVideoResult> {
     return googleGenerateVideo(cleanModelId(modelId), request, options);
+  }
+
+  // Fetches a Gemini Omni interaction again and reads its clip (see google-video.ts); in: resumeVideo, out: the video, words and usage.
+  resumeVideo(
+    modelId: string,
+    request: ProviderVideoResumeRequest,
+    options?: ProviderRequestOptions
+  ): Promise<ProviderVideoResult> {
+    return googleResumeVideo(cleanModelId(modelId), request, options);
   }
 
   // Makes one vector per item with a Gemini embedding model (see google-embedding.ts); in: generateEmbedding, out: the vectors and usage.

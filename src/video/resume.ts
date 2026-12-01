@@ -1,7 +1,9 @@
 /**
- * `resumeVideo`: waits for a video job that already exists. A timeout or an abort does not cancel a job at the provider (OpenRouter
+ * `resumeVideo`: fetches a video job that already exists. A timeout or an abort does not cancel a job at the provider (OpenRouter
  * has no cancel), so the job usually finishes by itself; the error that ended the call carries its `jobId`, and this function asks
- * for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one.
+ * for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one. On Google the job is
+ * the interaction: an error after it finished (a 1080p or 4K clip whose file wait or download failed) carries its id, and this
+ * function reads the interaction again and downloads its clip.
  */
 import { getVideoModel, unsupportedVideoModelReason } from "../models/video-models.ts";
 import { ensureOpenRouterVideoModels } from "../models/openrouter-videos.ts";
@@ -18,7 +20,7 @@ const DEFAULT_TIMEOUT_MS = 600_000;
 const DEFAULT_POLL_MS = 10_000;
 
 /**
- * Waits for the video job `jobId` of an OpenRouter video model and returns its `VideoResult` (the clip, its reported cost, the job id).
+ * Waits for the video job `jobId` of an OpenRouter or Google video model and returns its `VideoResult` (the clip, its cost, the job id).
  * Throws what `generateVideo` throws while waiting (`TimeoutError`, `AbortError`, `ProviderError` for a failed, cancelled or expired
  * job; each carries `jobId`), `ConfigError` for an unknown model or a provider that has no jobs to resume, and `ValidationError` for
  * a job id that is not a string.
@@ -34,9 +36,7 @@ export async function resumeVideo(opts: ResumeVideoOptions): Promise<VideoResult
   assertModelAllowed(def.provider, def.id);
   const provider = getProvider(def.provider);
   if (!provider.resumeVideo)
-    throw new ConfigError(
-      `[Agent Accelerator] ${def.provider} makes a video in one request, so there is no job to resume. Only OpenRouter video jobs can be resumed.`
-    );
+    throw new ConfigError(`[Agent Accelerator] The ${def.provider} provider has no video jobs to resume.`);
   if (typeof opts.jobId !== "string" || opts.jobId.trim() === "")
     throw new ValidationError("[Agent Accelerator] jobId must be the job id string of an earlier video call.");
   const maxCost = opts.budget?.maxCostUsd;
