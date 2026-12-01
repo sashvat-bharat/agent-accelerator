@@ -9,6 +9,10 @@ Written with the release's last commit.
 **Behavior that changed**
 
 - An `Agent` built with its own `home` now reads the saved model choice, `model` and `sub_agent_model`, from `configs.json` in that `home`. Before, it read the file of the process-wide home (`setHome()` or `.agent-accel/`), so every agent of the process got the same saved choice, whatever its `home`. `setModel` and `setSubAgentModel` take `{ home }` to save there: `setModel("google/gemini-4-argon", { home })`. Without it they still save in the process-wide home, which agents without their own `home` read as before. The settings in `configs.json` are still read from the process-wide home only.
+- Provider names are read one way everywhere: in any case, and `gemini` as `google`. `setModels` now accepts `default.model: "gemini/..."` or `"Google/..."` for a listed Google model (before, it was refused as not in the list), and `setModel` saves that form. `concurrency.per_provider` and `base_urls` keys such as `OpenAI` or `gemini` now apply to `openai` and `google`. Before, a `per_provider` key in another case set no limit at all. Two keys for one provider (`google` and `gemini`, or `openai` and `OpenAI`) in the model list, `per_provider` or `base_urls` are now a `ConfigError`. Before, one silently replaced the other.
+- `ensureCustomProvider(prefix, { apiKey })` now keeps the key and sends it. Before, it was dropped. A later call with another `baseUrl` or `apiKey` now throws a `ConfigError`, also when a model created the provider first without one. Before, that `baseUrl` was ignored without a word and the requests failed with "Missing base URL".
+- `ModelProvider.GoogleGenAI("gemini/<id>")` now gives `google/<id>`. Before, it gave `google/gemini/<id>`, which the provider refused. The other helpers no longer add their prefix twice when the id starts with it in another case.
+- A custom prefix without a base URL whose whole model string is an OpenRouter model (`meta-llama/llama-3.3-70b-instruct`) now says to write `openrouter/` in front.
 
 ## Upgrading to 0.9.8
 

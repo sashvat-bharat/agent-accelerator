@@ -71,7 +71,7 @@ const groq = ensureCustomProvider("groq", {
 console.log(groq.id, getProvider("groq") === groq);
 ```
 
-- The adapter is created once per prefix. A second `ensureCustomProvider` with another `baseUrl` throws a `ConfigError`.
+- The adapter is created once per prefix, with the `baseUrl` and `apiKey` you pass (both optional; without them it reads `base_urls.<prefix>` and `<PREFIX>_API_KEY`). It never changes afterwards: a later call with another `baseUrl` or `apiKey` throws a `ConfigError`. A model that names the prefix first creates the adapter without them, so call `ensureCustomProvider` before any agent uses the prefix.
 - It sends no `session_id` or `prompt_cache_key`, because strict services reject unknown fields. Affinity goes in headers only.
 - Thinking text is read from `reasoning_details` blocks (`text` or `summary`), else `reasoning_content` (DeepSeek, vLLM, Qwen), else `reasoning`, the same way on `run()` and `stream()`. It is shown only, never sent back.
 - Streamed tool calls are placed by their `index`. A piece without one continues the current call, unless it carries a new id: then it is the next call, so parallel calls from a server that sends no index stay apart.

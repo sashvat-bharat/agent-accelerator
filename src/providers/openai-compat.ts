@@ -215,18 +215,23 @@ function envPrefixOf(prefix: string): string {
   return prefix.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }
 
-// Endpoint from the option, the provider's configuration or the `base_urls.<prefix>` setting; throws ConfigError when none (never another vendor's URL); in: each request, out: the base URL.
+// Endpoint from the option, the provider's configuration or the `base_urls.<prefix>` setting; throws ConfigError when none (never another vendor's URL), pointing to `openrouter/<prefix>/<model>` when that is an OpenRouter model; in: each request, out: the base URL.
 function resolveBaseUrl(
   prefix: string,
   configuredBaseUrl: string | undefined,
-  options?: ProviderRequestOptions
+  options: ProviderRequestOptions | undefined,
+  modelId: string
 ): string {
   const resolved = options?.baseUrl || configuredBaseUrl || baseUrlSetting(prefix);
   // Never fall back to another vendor's cloud: a custom prefix's API key
   // must only ever travel to the endpoint the developer named.
   if (!resolved) {
+    const scoped = `${prefix}/${modelId}`;
+    const hint = getModelFromCatalog("openrouter", scoped)
+      ? ` "${scoped}" is an OpenRouter model: write "openrouter/${scoped}" to use it through OpenRouter.`
+      : "";
     throw new ConfigError(
-      `[Agent Accelerator] Missing base URL for "${prefix}". Set base_urls.${prefix} in the settings (or pass baseUrl); custom endpoints never default to api.openai.com.`
+      `[Agent Accelerator] Missing base URL for "${prefix}". Set base_urls.${prefix} in the settings (or pass baseUrl); custom endpoints never default to api.openai.com.${hint}`
     );
   }
   return resolved.replace(/\/+$/, "");
@@ -709,9 +714,16 @@ export class OpenAICompatibleChatProvider implements Provider {
     );
   }
 
-  // This provider's endpoint for one request; in: generate/stream, out: resolveBaseUrl.
-  private baseUrl(options?: ProviderRequestOptions): string {
-    return resolveBaseUrl(this.prefix, this.configuredBaseUrl, options);
+  // This provider's endpoint for one request of `modelId` (named in the missing-URL hint); in: generate/stream, out: resolveBaseUrl.
+  private baseUrl(options: ProviderRequestOptions | undefined, modelId: string): string {
+    return resolveBaseUrl(this.prefix, this.configuredBaseUrl, options, modelId);
+  }
+
+  /** Which of `opts` differs from what this provider was created with (`undefined` = none): the registry never changes a provider. Internal. */
+  differentOption(opts: { baseUrl?: string; apiKey?: string }): "baseUrl" | "apiKey" | undefined {
+    if (opts.baseUrl !== undefined && opts.baseUrl !== this.configuredBaseUrl) return "baseUrl";
+    if (opts.apiKey !== undefined && opts.apiKey !== this.configuredApiKey) return "apiKey";
+    return undefined;
   }
 
   // This provider's key for one request; in: requireApiKey, out: resolveApiKey.
@@ -925,7 +937,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     // endpoint verdict surfaces concisely. Cheap local checks run first.
     assertModalitiesSupported(context, this.prefix, clean);
     assertNoVideoOrFileParts(context, this.prefix, clean);
-    const baseUrl = this.baseUrl(options);
+    const baseUrl = this.baseUrl(options, clean);
     const apiKey = this.requireApiKey(baseUrl, options);
     const url = `${baseUrl}/chat/completions`;
     const sessionId = options?.sessionId;
@@ -979,7 +991,7 @@ export class OpenAICompatibleChatProvider implements Provider {
       try {
         assertModalitiesSupported(context, prefix, clean);
         assertNoVideoOrFileParts(context, prefix, clean);
-        const baseUrl = this.baseUrl(options);
+        const baseUrl = this.baseUrl(options, clean);
         const apiKey = this.requireApiKey(baseUrl, options);
         const url = `${baseUrl}/chat/completions`;
         const sessionId = options?.sessionId;

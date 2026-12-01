@@ -9,6 +9,7 @@
  * Google reroutes it to 1.2 from 3 Dec 2026, so an old id is simply "not a known video model".
  */
 import { openRouterVideoModels } from "./openrouter-videos.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 
 /** Which end of the clip a picture fixes. */
 export type VideoFrameRole = "first_frame" | "last_frame";
@@ -130,8 +131,7 @@ function split(model: string): { provider?: string; id: string } {
   const text = String(model ?? "").trim();
   const slash = text.indexOf("/");
   if (slash <= 0) return { id: text.toLowerCase() };
-  const provider = text.slice(0, slash).toLowerCase();
-  return { provider: provider === "gemini" ? "google" : provider, id: text.slice(slash + 1) };
+  return { provider: canonicalProvider(text.slice(0, slash)), id: text.slice(slash + 1) };
 }
 
 // Every known model: the curated Google table plus the OpenRouter models read from the cached list; in: the public functions, out: the entries.

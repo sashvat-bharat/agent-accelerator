@@ -10,6 +10,7 @@ import { OpenRouterChatCompletionsProvider } from "./openrouter.ts";
 import { OpenAIResponsesProvider } from "./openai.ts";
 import { AnthropicMessagesProvider } from "./anthropic.ts";
 import { assertModelAllowed } from "../config/models.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 
 const providerRegistry = new Map<ProviderId, Provider>();
 
@@ -37,6 +38,8 @@ providerRegistry.set("anthropic", anthropicProvider);
 //   "ollama/qwen2.5-coder"         + base_urls.ollama (key optional for local)
 // ---------------------------------------------------------------------------
 const FIRST_CLASS = new Set(["google", "gemini", "openrouter", "openai", "anthropic"]);
+// The providers with their own adapter, by the name `canonicalProvider` gives them (`gemini` reads as `google`).
+const NATIVE = new Set(["google", "openrouter", "openai", "anthropic"]);
 
 // Removed providers: fail loudly instead of misrouting. OpenCode free models
 // are harness-only since 2026, so the opencode/opencode-go prefixes no longer
@@ -68,11 +71,8 @@ export function normalizeProviderPrefix(prefix: string): string {
 }
 
 /**
- * Registers or retrieves a native OpenAI-compatible provider for any custom prefix.
- * Cached, so repeated `resolveModel("groq/...")` calls reuse one instance.
- */
-/**
- * Registers or retrieves an OpenAI-compatible provider for any custom prefix.
+ * Registers or retrieves the OpenAI-compatible provider of a custom prefix, created once with its `baseUrl` and `apiKey`
+ * (both optional). The registry never changes a provider: options that differ from the existing one's throw.
  *
  * @example `const groq = ensureCustomProvider("groq", { baseUrl: "https://api.groq.com/openai/v1" });`
  */
@@ -94,15 +94,19 @@ export function ensureCustomProvider(
   }
   const existing = providerRegistry.get(id);
   if (existing) {
-    const prevBase = (existing as { configuredBaseUrl?: string }).configuredBaseUrl;
-    if (opts?.baseUrl !== undefined && prevBase !== undefined && prevBase !== opts.baseUrl) {
+    const changed = existing instanceof OpenAICompatibleChatProvider ? existing.differentOption(opts ?? {}) : undefined;
+    if (changed) {
       throw new ConfigError(
-        `[Agent Accelerator] Conflicting re-registration for provider "${id}". Registry is immutable after creation.`
+        `[Agent Accelerator] Provider "${id}" already exists with another ${changed} (or none: it is created when a model first names "${id}/..."); a provider never changes once created. Call ensureCustomProvider before any agent uses the prefix, set base_urls.${id} and ${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY, or pass baseUrl/apiKey to the Agent.`
       );
     }
     return existing;
   }
-  const created = new OpenAICompatibleChatProvider(id, { baseUrl: opts?.baseUrl, name: opts?.name });
+  const created = new OpenAICompatibleChatProvider(id, {
+    baseUrl: opts?.baseUrl,
+    apiKey: opts?.apiKey,
+    name: opts?.name,
+  });
   providerRegistry.set(id, created);
   return created;
 }
@@ -181,112 +185,42 @@ export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel 
   // Explicit prefix with slash — deterministic
   if (modelStr.includes("/")) {
     const parts = modelStr.split("/");
-    const providerPrefix = (parts[0] ?? "").toLowerCase();
+    const providerPrefix = canonicalProvider(parts[0] ?? ""); // `Gemini/x` and `OpenAI/x` route like `google/x` and `openai/x`
     const remainingModel = parts.slice(1).join("/");
     assertProviderNotRemoved(providerPrefix);
 
-    // 1. Explicit openai/ prefix ALWAYS routes to OpenAI provider
-    if (providerPrefix === "openai") {
-      const p = getProvider("openai");
+    // 1. A first-class prefix always routes to its own adapter.
+    if (NATIVE.has(providerPrefix)) {
+      const p = getProvider(providerPrefix);
       const spec =
         p.getModel(remainingModel) ||
-        getModelFromCatalog("openai", remainingModel) ||
+        getModelFromCatalog(providerPrefix, remainingModel) ||
         getModelFromCatalog(remainingModel, remainingModel);
       return { provider: p, modelId: remainingModel, modelSpec: spec as ModelSpec };
     }
 
-    // 1b. Explicit anthropic/ prefix routes to the native Messages adapter
-    if (providerPrefix === "anthropic") {
-      const p = getProvider("anthropic");
-      const spec =
-        p.getModel(remainingModel) ||
-        getModelFromCatalog("anthropic", remainingModel) ||
-        getModelFromCatalog(remainingModel, remainingModel);
-      return { provider: p, modelId: remainingModel, modelSpec: spec as ModelSpec };
-    }
-
-    // 2. Unified layer: any non-first-class prefix routes to auto-created custom provider
-    const isExplicitOther = ["google", "gemini", "openrouter"].includes(providerPrefix);
-
-    if (!isExplicitOther && providerPrefix !== "openai") {
-      const envName = providerPrefix.toUpperCase().replace(/[^A-Z0-9]/g, "_");
-      const hasDedicatedEnv = !!(
-        baseUrlSetting(providerPrefix) ||
-        getEnv(`${envName}_API_KEY`) ||
-        getEnv(`${envName}_BASE_API_KEY`)
-      );
-
-      const looksLikeOpenRouterScope = parts.length === 2 && modelStr.includes(":") && !hasDedicatedEnv;
-
-      if (!looksLikeOpenRouterScope) {
-        const custom = ensureCustomProvider(providerPrefix);
-        const spec =
-          custom.getModel(remainingModel) ||
-          custom.getModel(modelStr) ||
-          tryCatalogLookup(providerPrefix, remainingModel) ||
-          tryCatalogLookup(providerPrefix, modelStr) ||
-          getModelFromCatalog(remainingModel, remainingModel);
-        return { provider: custom, modelId: remainingModel, modelSpec: spec as ModelSpec };
-      }
-    }
-
-    if (providerPrefix === "google" || providerPrefix === "gemini") {
-      const p = getProvider("google");
-      const spec =
-        p.getModel(remainingModel) ||
-        getModelFromCatalog("google", remainingModel) ||
-        getModelFromCatalog(remainingModel, remainingModel);
-      return { provider: p, modelId: remainingModel, modelSpec: spec as ModelSpec };
-    }
-
-    if (providerPrefix === "openrouter") {
-      const p = getProvider("openrouter");
-      const spec =
-        p.getModel(remainingModel) ||
-        getModelFromCatalog("openrouter", remainingModel) ||
-        getModelFromCatalog(remainingModel, remainingModel);
-      return { provider: p, modelId: remainingModel, modelSpec: spec as ModelSpec };
-    }
-
-    // Scoped OpenRouter models like "scope/model:variant" without openrouter prefix
-    if (parts.length === 2 && modelStr.includes(":")) {
+    // 2. A scoped OpenRouter id without the prefix (`scope/model:variant`), unless the scope is a configured custom prefix.
+    const envName = providerPrefix.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+    const hasDedicatedEnv = !!(
+      baseUrlSetting(providerPrefix) ||
+      getEnv(`${envName}_API_KEY`) ||
+      getEnv(`${envName}_BASE_API_KEY`)
+    );
+    if (parts.length === 2 && modelStr.includes(":") && !hasDedicatedEnv) {
       const p = getProvider("openrouter");
       const spec = p.getModel(modelStr) || tryCatalogLookup("openrouter", modelStr);
       return { provider: p, modelId: modelStr, modelSpec: spec as ModelSpec };
     }
 
-    // Check catalog for this exact provider/model
-    const catalogSpec = tryCatalogLookup(providerPrefix, remainingModel) || tryCatalogLookup(providerPrefix, modelStr);
-    if (catalogSpec) {
-      const internalProvider = getProvider(catalogSpec.provider);
-      return { provider: internalProvider, modelId: catalogSpec.id, modelSpec: catalogSpec };
-    }
-
-    // Unknown provider prefix — try catalog with priority
-    const prioritizedUnknown =
+    // 3. Any other prefix is an OpenAI-compatible endpoint (its base URL comes from the settings or the Agent).
+    const custom = ensureCustomProvider(providerPrefix);
+    const spec =
+      custom.getModel(remainingModel) ||
+      custom.getModel(modelStr) ||
       tryCatalogLookup(providerPrefix, remainingModel) ||
-      tryCatalogLookup("google", remainingModel) ||
-      tryCatalogLookup("openai", remainingModel) ||
-      tryCatalogLookup("anthropic", remainingModel) ||
-      tryCatalogLookup("openrouter", remainingModel) ||
-      getModelFromCatalog(modelStr, modelStr);
-    if (prioritizedUnknown) {
-      const internalProvider = getProvider(prioritizedUnknown.provider);
-      return {
-        provider: internalProvider,
-        modelId: prioritizedUnknown.id,
-        modelSpec: prioritizedUnknown,
-      };
-    }
-
-    // Fallback custom provider
-    const fallbackCustom = ensureCustomProvider(providerPrefix);
-    const fallbackSpec = fallbackCustom.getModel(remainingModel) || fallbackCustom.getModel(modelStr);
-    return {
-      provider: fallbackCustom,
-      modelId: remainingModel,
-      modelSpec: fallbackSpec as ModelSpec,
-    };
+      tryCatalogLookup(providerPrefix, modelStr) ||
+      getModelFromCatalog(remainingModel, remainingModel);
+    return { provider: custom, modelId: remainingModel, modelSpec: spec as ModelSpec };
   }
 
   // When the `base_urls.openai` setting is set: trust the program completely
@@ -328,6 +262,14 @@ export interface ModelProviderInstance {
   thinkingLevel?: ThinkingLevel;
 }
 
+// Puts `provider/` in front of a model id unless the id already starts with that provider in any spelling (`Google/`, `gemini/`); in: the ModelProvider helpers, out: `provider/id`.
+function withProvider(provider: string, model: string): string {
+  const id = model.trim();
+  const slash = id.indexOf("/");
+  const named = slash > 0 && canonicalProvider(id.slice(0, slash)) === provider;
+  return `${provider}/${named ? id.slice(slash + 1) : id}`;
+}
+
 /**
  * ModelProvider builder helper for python-like and expressive syntax
  */
@@ -344,7 +286,7 @@ export const ModelProvider = {
     options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
   ): ModelProviderInstance {
     return {
-      model: model.startsWith("google/") ? model : `google/${model}`,
+      model: withProvider("google", model),
       apiKey,
       baseUrl: options?.baseUrl,
       thinkingLevel: options?.thinkingLevel,
@@ -358,7 +300,7 @@ export const ModelProvider = {
     options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
   ): ModelProviderInstance {
     return {
-      model: model.startsWith("openrouter/") ? model : `openrouter/${model}`,
+      model: withProvider("openrouter", model),
       apiKey,
       baseUrl: options?.baseUrl,
       thinkingLevel: options?.thinkingLevel,
@@ -372,7 +314,7 @@ export const ModelProvider = {
     options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
   ): ModelProviderInstance {
     return {
-      model: model.startsWith("openai/") ? model : `openai/${model}`,
+      model: withProvider("openai", model),
       apiKey,
       baseUrl: options?.baseUrl,
       thinkingLevel: options?.thinkingLevel,
@@ -386,7 +328,7 @@ export const ModelProvider = {
     options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
   ): ModelProviderInstance {
     return {
-      model: model.startsWith("anthropic/") ? model : `anthropic/${model}`,
+      model: withProvider("anthropic", model),
       apiKey,
       baseUrl: options?.baseUrl,
       thinkingLevel: options?.thinkingLevel,

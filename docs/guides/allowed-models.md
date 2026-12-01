@@ -27,6 +27,7 @@ for (const m of listModels()?.models ?? []) console.log(m.model);
 
 - **Models sit under their provider without the `provider/` prefix.** The SDK joins them into `provider/model`. OpenRouter ids keep their own slash: `"meta/muse-ember"` becomes `openrouter/meta/muse-ember`. Use real catalog ids. Anthropic ids use dashes: `claude-opus-5-5`.
 - **`default.model` and `default.sub_agent_model`** are full `provider/model` strings and must be on the list.
+- **Provider names are read in any case, and `gemini` as `google`,** in the `providers` keys, the defaults and `setModel`, the way models are routed. `default.model: "gemini/gemini-4-argon"` is the listed `google/gemini-4-argon`, and that is the form `listModels()` returns and `setModel` saves. Two keys for one provider, such as `google` and `gemini`, are an error.
 - **The list means "any of these".** It is not a fallback order, and the model never picks from it.
 - **The shape is exact.** A wrong shape, an unknown key, a provider with no models, an empty, duplicate or wildcard (`*`) entry, a `provider/` prefix, or a default outside the list throws one `ConfigError` that lists every problem. Nothing changes.
 - **`listModels()`** returns `{ default, models: [{ provider, id, model }] }`, frozen, or `undefined` until you call `setModels`. Calling `setModels` again replaces the list.

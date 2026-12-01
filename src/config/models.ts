@@ -12,6 +12,7 @@
  */
 import { ConfigError, ModelNotAllowedError } from "../types/errors.ts";
 import { isRecord } from "../utils/guards.ts";
+import { canonicalModelId, canonicalProvider } from "../utils/provider-name.ts";
 import { currentUserFile, saveUserFile, warnOnce } from "./user-file.ts";
 
 /** One allowed model: its provider, its id inside that provider, and the full `provider/id` string agents use. */
@@ -67,14 +68,20 @@ export function parseModels(json: unknown): ModelList {
         'providers: required, an object with at least one provider, e.g. { "google": { "models": ["gemini-4-argon"] } }.'
       );
     } else {
+      const named = new Map<string, string>(); // provider -> the key that named it first
       for (const [rawName, entry] of Object.entries(providers)) {
-        const lower = rawName.trim().toLowerCase();
-        const provider = lower === "gemini" ? "google" : lower; // the SDK routes `gemini/...` to `google`
+        const provider = canonicalProvider(rawName); // `Google` and `gemini` both list under `google`, as routing reads them
         const where = `providers.${rawName}`;
         if (!/^[a-z0-9][a-z0-9_-]*$/.test(provider)) {
           problems.push(`${where}: not a provider name (letters, digits, "_" or "-").`);
           continue;
         }
+        const first = named.get(provider);
+        if (first !== undefined) {
+          problems.push(`${where}: the same provider as "${first}" (${provider}); list its models under one key.`);
+          continue;
+        }
+        named.set(provider, rawName);
         if (!isRecord(entry)) {
           problems.push(`${where}: expected an object like { "models": [...] }.`);
           continue;
@@ -90,7 +97,7 @@ export function parseModels(json: unknown): ModelList {
           const id = typeof raw === "string" ? raw.trim() : "";
           if (!id) return void problems.push(`${at}: expected a non-empty string.`);
           if (id.includes("*")) return void problems.push(`${at}: "${id}" has a wildcard; list every model by name.`);
-          if (id.toLowerCase().startsWith(`${provider}/`))
+          if (id.includes("/") && canonicalProvider(id.slice(0, id.indexOf("/"))) === provider)
             return void problems.push(
               `${at}: "${id}" starts with "${provider}/"; list the id without the provider prefix, the SDK adds it.`
             );
@@ -111,7 +118,7 @@ export function parseModels(json: unknown): ModelList {
       for (const key of DEFAULT_KEYS) {
         const v = def[key];
         if (typeof v !== "string" || !v.trim()) problems.push(`default.${key}: required, a "provider/model" string.`);
-        else if (!full.has(v.trim()))
+        else if (!full.has(canonicalModelId(v)))
           problems.push(
             `default.${key}: "${v}" is not in the list (write it as "provider/model" and list the model under its provider).`
           );
@@ -125,7 +132,7 @@ export function parseModels(json: unknown): ModelList {
   }
   const def = (json as { default: { model: string; sub_agent_model: string } }).default;
   return deepFreeze({
-    default: { model: def.model.trim(), sub_agent_model: def.sub_agent_model.trim() },
+    default: { model: canonicalModelId(def.model), sub_agent_model: canonicalModelId(def.sub_agent_model) },
     models: options,
   });
 }
@@ -201,7 +208,7 @@ type Choice = "model" | "sub_agent_model";
 
 // Checks a chosen model id against the list (when there is one) and saves it in the user's file of the given home; in: setModel and setSubAgentModel, out: the file.
 function saveChoice(field: Choice, id: string, home: string | undefined): void {
-  const full = typeof id === "string" ? id.trim() : "";
+  const full = typeof id === "string" ? canonicalModelId(id) : "";
   if (!full)
     throw new ConfigError(
       `[Agent Accelerator] ${field === "model" ? "setModel" : "setSubAgentModel"} expects a "provider/model" string.`
@@ -226,7 +233,8 @@ export function setSubAgentModel(id: string, options?: { home?: string }): void 
 
 // The model to use when an Agent names none: the saved choice in the Agent's home (if the list still has it), else the program's default; in: the worker core's fallback chains, out: `provider/model` or undefined.
 function chosen(field: Choice, home: string | undefined): string | undefined {
-  const saved = currentUserFile(home)[field];
+  const raw = currentUserFile(home)[field];
+  const saved = raw && canonicalModelId(raw); // a hand edit may write `Gemini/...`
   if (saved && (!current || current.models.some((m) => m.model === saved))) return saved;
   if (saved)
     warnOnce(
