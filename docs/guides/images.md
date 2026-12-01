@@ -115,7 +115,7 @@ const designer = new Agent({
 });
 ```
 
-- The tool saves each picture as `<words-of-the-prompt>-<n>.<ext>`, never overwriting, and tells the model the paths.
+- The tool saves each picture as `<words-of-the-prompt>-<n>.<ext>` and tells the model the paths. It never overwrites a file, also when two calls, or two programs sharing the folder, save a picture with the same prompt at the same time: each one claims its own name before it writes.
 - An `allow` option becomes an enum of what that model accepts.
 - A wrong setup (an unsupported model, an `allow` entry the model lacks, `defaults` it cannot take) throws when the tool is created.
 - Past `maxImages`, the model is told the limit is used up, and nothing more is requested.
