@@ -81,5 +81,6 @@ Set `telemetry: { persist: true }` to keep a trace that survives a crash. Every 
 - Everything else goes to `<home>/telemetry/<date>.ndjson`.
 - Nothing is written outside the home. A session saved to a `persist.dir` outside it logs to the daily file.
 - A `tool.call_started` with no ending event was running when the process died. The last `tool.progress` shows how far it got.
+- Turning it on creates the home folder when it does not exist yet, so a new project logs from its first event. If you delete the home while the program runs, no event creates it again. The next `Agent` with `telemetry: { persist: true }` does.
 
 Nothing is written unless you turn it on.

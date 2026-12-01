@@ -98,6 +98,27 @@ describe("per-session telemetry files", () => {
     expect(daily(home)).toEqual(["tool.call_started"]);
   });
 
+  it("a home that does not exist yet is created when telemetry is turned on, and logs from the first event", () => {
+    const home = path.join(tmp(), "project", ".agent-accel");
+    new Agent({ model: "groq/x", apiKey: "k", baseUrl: "https://example.test/v1", home, telemetry: { persist: true } });
+    expect(fs.existsSync(home)).toBe(true);
+    emit("provider_warning");
+    emit("tool.call_started", "no-saved-session");
+    expect(daily(home)).toEqual(["provider_warning", "tool.call_started"]);
+  });
+
+  it("a home deleted while the process runs is never recreated by an event; enabling it again brings it back", () => {
+    const home = tmp();
+    agent(home, "d1");
+    fs.rmSync(home, { recursive: true, force: true });
+    emit("tool.call_started", "d1"); // a session event: its folder is inside the deleted home
+    emit("provider_warning");
+    expect(fs.existsSync(home)).toBe(false);
+    new Agent({ model: "groq/x", apiKey: "k", baseUrl: "https://example.test/v1", home, telemetry: { persist: true } });
+    emit("provider_warning");
+    expect(daily(home)).toEqual(["provider_warning"]);
+  });
+
   it("a stateless Agent (and a fork) registers nothing", () => {
     const home = tmp();
     agent(home, "st1", { stateless: true });

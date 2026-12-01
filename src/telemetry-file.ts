@@ -7,7 +7,9 @@
  * Each event is a single synchronous append, so a process crash keeps every event already emitted: a
  * `tool.call_started` with no ending event was in flight, and the last `tool.progress` shows how far it got. Power loss
  * is not covered (no fsync, by design: this is observability, not state). `turn.thinking` (full reasoning text) is never
- * written. Several processes may enable the same home: each event is one append, so lines never mix.
+ * written. Several processes may enable the same home: each event is one append, so lines never mix. Turning telemetry on
+ * creates the home folder, so a fresh project logs from its first event; a home deleted afterwards is dropped by the
+ * next event and never created again by one (enabling it again does).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -37,9 +39,11 @@ function append(file: string, line: string): void {
   }
 }
 
-// The bus listener: skips reasoning text, writes a session's event to its own folder when that folder is inside an enabled home, else to the daily file of every enabled home; in: each bus event, out: NDJSON files.
+// The bus listener: skips reasoning text, drops enabled homes that were deleted since, then writes a session's event to its own folder when that folder is inside an enabled home, else to the daily file of every enabled home; in: each bus event, out: NDJSON files.
 function onEvent(event: TelemetryEvent): void {
   if (event.code === "turn.thinking") return;
+  for (const home of homes) if (!fs.existsSync(home)) homes.delete(home); // created when enabled, so a missing one was deleted: never recreate it from an event
+  if (homes.size === 0) return;
   const line = safeStringify(event) + "\n";
   const id = (event.data as { sessionId?: unknown } | undefined)?.sessionId;
   const folder = typeof id === "string" ? sessionFolders.get(id) : undefined;
@@ -48,20 +52,18 @@ function onEvent(event: TelemetryEvent): void {
     return;
   }
   const day = new Date(event.timestamp).toISOString().slice(0, 10);
-  for (const home of homes) {
-    if (!fs.existsSync(home)) {
-      homes.delete(home); // a deleted home is not recreated by a stray event
-      continue;
-    }
-    append(path.join(home, "telemetry", `${day}.ndjson`), line);
-  }
+  for (const home of homes) append(path.join(home, "telemetry", `${day}.ndjson`), line);
 }
 
-/** Starts appending bus events for `home` (idempotent per folder); one listener serves every enabled home. */
+/** Starts appending bus events for `home`, creating the folder when it does not exist yet (idempotent per folder); one listener serves every enabled home. */
 export function persistTelemetry(home: string): void {
   const resolved = path.resolve(home);
+  try {
+    fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  } catch {
+    // why: observability must never fail the Agent constructor; a home that cannot be created is dropped by the first event.
+  }
   unsubscribe = telemetryBus.onEvent(onEvent); // listeners are a Set, so this is idempotent, and it restores the sink after `telemetryBus.clear()`
-  if (homes.has(resolved)) return;
   homes.add(resolved);
 }
 
