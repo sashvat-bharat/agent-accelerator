@@ -14,7 +14,7 @@ import { openRouterSetting } from "../config/settings.ts";
 import { base64ToBytes } from "../utils/base64.ts";
 import { sniffMimeType } from "../utils/media.ts";
 import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.ts";
-import { toConciseProviderError } from "../utils/errors.ts";
+import { markRetryable, toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError } from "../types/errors.ts";
 import {
@@ -50,7 +50,7 @@ function mapUsage(raw: ImagesReply["usage"]): TokenUsage {
   return usage;
 }
 
-/** Throws a concise provider error for a non-2xx OpenRouter reply: status, OpenRouter's code, Retry-After, a key hint on 401 and a credits hint on 402 (`what` names what was being made); in: the OpenRouter image and embedding calls, out: nothing or a thrown error. */
+/** Throws a concise provider error for a non-2xx OpenRouter reply: status, OpenRouter's code, Retry-After, a key hint on 401 and a credits hint on 402; a 402 from the in-flight spending budget clears by itself, so it is retryable, as in the chat adapter (`what` names what was being made); in: the OpenRouter image, embedding, decision and video calls, out: nothing or a thrown error. */
 export function throwOpenRouterHttpError(
   status: number,
   url: string,
@@ -60,11 +60,12 @@ export function throwOpenRouterHttpError(
   what = "image"
 ): void {
   if (status >= 200 && status < 300) return;
-  const { message, code, errorType, raw } = readErrorPayload(bodyText);
+  const { message, code, errorType, raw, limitSource } = readErrorPayload(bodyText);
+  const inFlightBudget = status === 402 && limitSource === "openrouter_in_flight_budget";
   const hint =
     status === 401
       ? " Check OPENROUTER_API_KEY (no quotes/spaces, correct provider) and that the key is loaded (bun --env-file=.env.local)."
-      : status === 402
+      : status === 402 && !inFlightBudget
         ? ` OpenRouter says the account has too little credit for this ${what}.`
         : "";
   const full = `${message}${hint}`;
@@ -79,7 +80,9 @@ export function throwOpenRouterHttpError(
   if (raw) err["raw"] = raw;
   const retryAfterMs = parseRetryAfterMs(headers);
   if (retryAfterMs !== undefined) err["retryAfterMs"] = retryAfterMs;
-  throw toConciseProviderError(err, "openrouter", modelId);
+  const concise = toConciseProviderError(err, "openrouter", modelId);
+  if (inFlightBudget) markRetryable(concise); // the running requests settle, then it passes (after Retry-After)
+  throw concise;
 }
 
 /** Makes `request.count` pictures with an image model through OpenRouter in one request (an edit when reference images are given). */

@@ -12,9 +12,6 @@ import {
 } from "./openrouter-list.ts";
 import { isRecord } from "../utils/guards.ts";
 import type { EmbeddingInputKind, EmbeddingModelInfo, EmbeddingPrices } from "./embedding-models.ts";
-import { DEFAULT_BASE_URLS } from "../providers/base-urls.ts";
-
-const DEFAULT_URL = `${DEFAULT_BASE_URLS.openrouter}/embeddings/models`;
 
 /** Options of a refresh. */
 export type RefreshOpenRouterEmbeddingsOptions = RefreshOpenRouterListOptions;
@@ -82,7 +79,7 @@ function parseList(body: unknown, now: number): EmbeddingModelInfo[] {
 
 const list = createOpenRouterList<EmbeddingModelInfo>({
   file: "openrouter-embeddings.json",
-  url: DEFAULT_URL,
+  path: "/embeddings/models",
   what: "embedding model list",
   codes: { writeFailed: "embedding_models_cache_write_failed", refreshFailed: "embedding_models_refresh_failed" },
   parse: parseList,

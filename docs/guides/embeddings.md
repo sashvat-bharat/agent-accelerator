@@ -62,7 +62,7 @@ Google and OpenAI are checked by hand against the providers' pages.
 **OpenRouter has dozens of embedding models that change often, so the SDK reads OpenRouter's own public list** (`GET https://openrouter.ai/api/v1/embeddings/models`, no key needed).
 
 - It reads the list the first time you use an OpenRouter model, saves it in `<home>/catalog/openrouter-embeddings.json` and refreshes it every 12 hours.
-- A failed refresh keeps the old copy and is not retried for 10 minutes. `catalog_refresh: "off"` never downloads, and the saved copy is used.
+- A failed refresh keeps the old copy and is not retried for 10 minutes. With no copy yet, the same error is thrown again for those 10 minutes, without another download. The list is read from the `base_urls.openrouter` address when you set one. `catalog_refresh: "off"` never downloads, and the saved copy is used.
 - `listEmbeddingModels("openrouter")` is empty until the list was read once. `await refreshOpenRouterEmbeddingModels()` reads it on demand.
 - OpenRouter also lists free models (`...:free`). Their price is a known $0.
 

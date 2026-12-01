@@ -40,7 +40,7 @@ Its predecessor `gemini-omni-1.1-flash` is not supported. Google reroutes it to 
 `openrouter/<vendor>/<model>` works for every model on OpenRouter's public list (`GET https://openrouter.ai/api/v1/videos/models`, no key needed).
 
 - The SDK reads the list the first time you use one, saves it in `<home>/catalog/openrouter-videos.json` and refreshes it every 12 hours.
-- A failed refresh keeps the old copy and is not retried for 10 minutes. `catalog_refresh: "off"` never downloads.
+- A failed refresh keeps the old copy and is not retried for 10 minutes. With no copy yet, the same error is thrown again for those 10 minutes, without another download. The list is read from the `base_urls.openrouter` address when you set one. `catalog_refresh: "off"` never downloads.
 - Only models that make a video from a prompt are kept. The list also holds upscalers, editors and avatar makers, which are skipped.
 - `listVideoModels("openrouter")` is empty until the list was read once. `await refreshOpenRouterVideoModels()` reads it on demand.
 

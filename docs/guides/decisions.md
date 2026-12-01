@@ -93,7 +93,8 @@ Google and OpenAI are checked by hand against the providers' pages.
 **OpenRouter serves dozens of decision models that change often, so the SDK reads OpenRouter's own list** (`GET /api/v1/models?output_modalities=decisions`, which needs your OpenRouter key).
 
 - It reads the list the first time you use an OpenRouter model, saves it in `<home>/catalog/openrouter-decisions.json` and refreshes it every 12 hours.
-- A failed refresh keeps the old copy and is not retried for 10 minutes. `catalog_refresh: "off"` never downloads, and the saved copy is used.
+- A failed refresh keeps the old copy and is not retried for 10 minutes. With no copy yet, the same error is thrown again for those 10 minutes, without another download. The list is read from the `base_urls.openrouter` address when you set one. `catalog_refresh: "off"` never downloads, and the saved copy is used.
+- Without an OpenRouter key, reading the list throws a `ConfigError` before any request.
 - `listDecisionModels("openrouter")` is empty until the list was read once. `await refreshOpenRouterDecisionModels()` reads it on demand.
 - OpenRouter also lists free models (`...:free`). Their price is a known $0.
 - OpenRouter's decisions endpoint is in alpha ("the shape may change"), so a change on their side can break a call before it breaks this SDK's tests.

@@ -12,9 +12,7 @@ import {
 } from "./openrouter-list.ts";
 import { isRecord } from "../utils/guards.ts";
 import type { DecisionInputKind, DecisionModelInfo, DecisionPrices } from "./decision-models.ts";
-import { DEFAULT_BASE_URLS } from "../providers/base-urls.ts";
 
-const DEFAULT_URL = `${DEFAULT_BASE_URLS.openrouter}/models?output_modalities=decisions`;
 /** The route a model must serve to take a decisions request (some models only serve `/api/alpha/extractions`). */
 const DECISIONS_ROUTE = "/api/alpha/decisions";
 
@@ -85,10 +83,10 @@ function parseList(body: unknown, now: number): DecisionModelInfo[] {
 
 const list = createOpenRouterList<DecisionModelInfo>({
   file: "openrouter-decisions.json",
-  url: DEFAULT_URL,
+  path: "/models?output_modalities=decisions",
   what: "decision model list",
   codes: { writeFailed: "decision_models_cache_write_failed", refreshFailed: "decision_models_refresh_failed" },
-  sendKey: true,
+  needsKey: true,
   parse: parseList,
 });
 
@@ -97,8 +95,8 @@ export const openRouterDecisionModels: OpenRouterList<DecisionModelInfo>["read"]
 
 /**
  * Downloads OpenRouter's decision model list and saves it (unless the saved copy is still fresh and `force` is not set). The list
- * needs an OpenRouter key (`apiKey`, `env` or `OPENROUTER_API_KEY`). Throws a `ProviderError` when the download fails or is not the
- * list; the saved copy is left as it was.
+ * needs an OpenRouter key (`apiKey`, `env` or `OPENROUTER_API_KEY`): without one it throws a `ConfigError` before any request. Throws
+ * a `ProviderError` when the download fails or is not the list; the saved copy is left as it was.
  */
 export const refreshOpenRouterDecisionModels: OpenRouterList<DecisionModelInfo>["refresh"] = list.refresh;
 
