@@ -19,6 +19,7 @@ import { buildDynamicWorkerConfig, grantWorkerTools, scheduledRunTimeoutMs } fro
 import { telemetryBus } from "../telemetry.ts";
 import { readUsage, usageLine, type UsageTotals } from "../session/usage.ts";
 import { processAlive } from "../utils/durable.ts";
+import { isRetryableRun, sleep } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import type { ToolDefinition } from "../types/tool.ts";
 import type { AgentResponse } from "../types/response.ts";
@@ -75,6 +76,10 @@ const HEARTBEAT_STALE_MS = 60_000;
 const HEARTBEAT_EVERY_MS = 5_000;
 /** How often a live process looks for runs whose owner process died. */
 const DEAD_SWEEP_EVERY_MS = 15_000;
+/** A waiting run whose delivery time passed longer ago than this (the machine slept, the process stalled) is missed, as after a restart: deliveries have one-minute resolution. */
+const OVERDUE_MS = 60_000;
+/** The waits before the 2nd, 3rd and later attempts of a run that failed for a transient reason, in ms (tests shorten them). Internal. */
+export const SCHEDULED_RETRY_DELAYS_MS: number[] = [5_000, 15_000, 45_000];
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 /** Optional `{ home }` accepted by every public function except `createScheduledAction` (the agent knows its home). */
@@ -84,6 +89,12 @@ interface HomeOptions {
 
 type PoolTools = Record<string, ToolDefinition>;
 type Outcome = ({ res: AgentResponse } | { error: string }) & { usage?: UsageTotals };
+/** What one tick reads once: the valid records, the saved deliveries, and each action's owning agent name as stored (invalid records included). */
+interface Snapshot {
+  live: ScheduledActionRecord[];
+  pending: PendingDelivery[];
+  owners: Map<string, unknown>;
+}
 interface RunningEntry {
   /** Aborted by `delete`; every attempt of the run listens to it. */
   controller: AbortController;
@@ -271,7 +282,7 @@ export class Scheduler {
   private lastBeat = 0;
   /** True while `tick()` runs; only then is `cache` kept. */
   private ticking = false;
-  private cache: { live: ScheduledActionRecord[]; pending: PendingDelivery[] } | undefined;
+  private cache: Snapshot | undefined;
   private readonly warned = new Set<string>();
 
   constructor(readonly home: string) {}
@@ -336,7 +347,7 @@ export class Scheduler {
   }
 
   /** Valid records and deliveries (invalid ones are reported once and left untouched in their file); read once per tick and again only after a step changed a file. */
-  private snapshot(): { live: ScheduledActionRecord[]; pending: PendingDelivery[] } {
+  private snapshot(): Snapshot {
     if (this.ticking && this.cache) return this.cache;
     const fresh = this.readSnapshot();
     if (this.ticking) this.cache = fresh;
@@ -344,9 +355,11 @@ export class Scheduler {
   }
 
   // Takes every valid record and delivery from the file index (unchanged files are not read again); the records are shared, so steps only read them; in: snapshot, out: the valid ones.
-  private readSnapshot(): { live: ScheduledActionRecord[]; pending: PendingDelivery[] } {
+  private readSnapshot(): Snapshot {
     const live: ScheduledActionRecord[] = [];
+    const owners = new Map<string, unknown>();
     for (const { record, problem } of readTasksIndexed(this.home)) {
+      owners.set(record.id, (record as { agent?: unknown }).agent); // also of an invalid record, whose deliveries stay with its owner
       if (problem) this.warnInvalid(String((record as { id?: unknown }).id), problem);
       else live.push(record);
     }
@@ -355,7 +368,7 @@ export class Scheduler {
       if (problem) this.warnInvalid(String((entry as { id?: unknown }).id), problem, "delivery.json");
       else pending.push(entry);
     }
-    return { live, pending };
+    return { live, pending, owners };
   }
 
   // True while anything keeps the clock useful (a run in flight, a saved delivery, a waiting or cooking action); in: ensureRunning and tick, out: start/stop of the interval.
@@ -472,12 +485,13 @@ export class Scheduler {
 
   // ----- delivery ----------------------------------------------------------
 
-  // Delivers every saved run whose delivery time has come; in: tick, out: deliver calls.
+  // Delivers every saved run whose delivery time has come, in the process that owns its action (the owner comes from the tick's records, so task.json is not read again for each delivery); in: tick, out: deliver calls.
   private deliverDue(now: Date): void {
-    for (const entry of this.snapshot().pending) {
+    const { pending, owners } = this.snapshot();
+    for (const entry of pending) {
       if (parseLocalIso(entry.deliverAt).getTime() > now.getTime()) continue;
-      const owner = readTask(this.home, entry.id)?.agent; // the delivered event must fire in the process that owns the action
-      if (owner === undefined || this.ownsHere(owner)) this.deliver(entry, now);
+      const owner = owners.get(entry.id); // the delivered event must fire in the process that owns the action
+      if (owner === undefined || (typeof owner === "string" && this.ownsHere(owner))) this.deliver(entry, now);
     }
   }
 
@@ -522,7 +536,7 @@ export class Scheduler {
 
   // ----- starting runs -----------------------------------------------------
 
-  // Starts waiting actions whose cook time has come and skips the overlap of those still cooking; in: tick, out: startCook/skipOverlap calls.
+  // Starts waiting actions whose cook time has come, marks one whose delivery time passed over a minute ago missed (its onMissed rule applies, as after a restart), and skips the overlap of those still cooking; in: tick, out: startCook/markMissed/skipOverlap calls.
   private startDue(now: Date): void {
     for (const t of this.snapshot().live) {
       if (!this.ownsHere(t.agent)) {
@@ -533,8 +547,12 @@ export class Scheduler {
         continue;
       }
       if (!t.nextCookAt || parseLocalIso(t.nextCookAt).getTime() > now.getTime()) continue;
-      if (t.state === "waiting") this.startCook(t.id, false);
-      else if (t.state === "cooking") this.skipOverlap(t.id, now);
+      if (t.state === "waiting") {
+        // Over a minute past its delivery time (the machine slept): missed as after a restart, with the same reason, so the event contract is unchanged.
+        const overdue = t.nextDeliverAt && now.getTime() - parseLocalIso(t.nextDeliverAt).getTime() > OVERDUE_MS;
+        if (overdue) this.markMissed(t.id, "process_down", "waiting", t.schedule.onMissed);
+        else this.startCook(t.id, false);
+      } else if (t.state === "cooking") this.skipOverlap(t.id, now);
     }
   }
 
@@ -685,7 +703,7 @@ export class Scheduler {
     this.finish(task, outcome, current.cookStartedAt, deliverAt, entry);
   }
 
-  /** A fresh stateless worker built from the saved fields; retries only while there is time before delivery. */
+  /** A fresh stateless worker built from the saved fields; a transient failure is tried again after a wait, while time remains (see `retryDeadline`). */
   private async execute(
     task: ScheduledActionRecord,
     agent: Agent,
@@ -712,11 +730,16 @@ export class Scheduler {
         })
       );
       const attempts = 1 + (task.schedule.retries ?? 0);
+      const deadline = this.retryDeadline(task, agent, entry, deliverAt);
       for (let attempt = 1; ; attempt++) {
         try {
           return { res: await this.attempt(worker, task, agent, entry), usage: readUsage(worker.usageTotals) };
         } catch (err) {
-          if (entry.deleted || attempt >= attempts || this.now().getTime() >= deliverAt.getTime()) throw err;
+          // Only a failure that may pass (provider down, a timeout, a cut stream) is tried again; a bad request, a missing key, a budget or the run's own time limit is final.
+          const wait = SCHEDULED_RETRY_DELAYS_MS[Math.min(attempt - 1, SCHEDULED_RETRY_DELAYS_MS.length - 1)] ?? 0;
+          if (entry.deleted || attempt >= attempts || !isRetryableRun(err)) throw err;
+          if (this.now().getTime() + wait >= deadline) throw err;
+          await sleep(wait, entry.controller.signal); // a delete ends the wait
         }
       }
     } catch (err) {
@@ -728,6 +751,13 @@ export class Scheduler {
         // why: freeing the one-shot worker's chain/routing state is best-effort.
       }
     }
+  }
+
+  // The time by which a retry must have started: a scheduled run's delivery time; a manual run (run now, or a missed run run late) is due when it ends, so its start plus its run time limit, or never when it has none; in: execute, out: epoch ms.
+  private retryDeadline(task: ScheduledActionRecord, agent: Agent, entry: RunningEntry, deliverAt: Date): number {
+    if (!entry.manual) return deliverAt.getTime();
+    const ms = scheduledRunTimeoutMs(agent.dynamicSubagents?.workerTimeoutMs ?? Infinity, task.timeoutMs);
+    return ms > 0 ? this.now().getTime() + ms : Infinity;
   }
 
   // One worker run with a per-attempt timeout and the delete signal, raced so a hung provider cannot hold it; in: execute, out: the worker's AgentResponse.
@@ -799,7 +829,8 @@ export class Scheduler {
       });
     });
     updateTask(this.home, task.id, (t) => {
-      if (!t || t.state !== "cooking") return;
+      // Only this run: after a 60 s stall another process may have recovered the action and started a new run.
+      if (!t || t.state !== "cooking" || t.current?.cookStartedAt !== startedAt) return;
       delete t.current;
       t.state = t.nextDeliverAt ? "waiting" : "done";
     });

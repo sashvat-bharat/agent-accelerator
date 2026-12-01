@@ -224,6 +224,17 @@ describe("OpenRouter embedding adapter: errors", () => {
     expect(b.message).toContain("too little credit for this embedding");
   });
 
+  it("retries a 402 from the in-flight spending budget, which clears by itself, without a credits hint", async () => {
+    const inFlight = { error: { code: 402, message: "In-flight budget exceeded", metadata: { limit_source: "openrouter_in_flight_budget" } } };
+    const s = stub((n, b) => (n === 1 ? failure(402, inFlight, { "retry-after": "0" }) : ok(b)));
+    const r = await generateEmbedding({ model: FREE, input: "a", ...opts(s.fn) });
+    expect(s.calls).toHaveLength(2);
+    expect(r.vectors).toHaveLength(1);
+    const always = stub(() => failure(402, inFlight, { "retry-after": "0" }));
+    const err = await generateEmbedding({ model: FREE, input: "a", ...opts(always.fn), retry: { baseDelayMs: 1, maxRetries: 1 } }).catch((e) => e);
+    expect([err.retryable, err.message.includes("too little credit")]).toEqual([true, false]);
+  });
+
   it("retries a 429 with its Retry-After and a provider 5xx, then succeeds", async () => {
     const s = stub((n, b) =>
       n === 1

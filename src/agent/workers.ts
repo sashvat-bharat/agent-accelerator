@@ -95,7 +95,7 @@ interface Entry {
   /** The worker's session folder (unset when the parent does not persist). */
   dir?: string;
   agent?: Agent;
-  /** Its spending, kept when it is closed (so a worker that was never saved to disk still shows in the report). */
+  /** Its spending while it is not live: kept when its agent is let go (so a worker never saved to disk still shows in the report), or read once from its folder. */
   kept?: { model: string; totals: ReturnType<typeof readUsage>; workers: UsageNode[] };
   busy: boolean;
 }
@@ -307,7 +307,7 @@ export class WorkerRegistry {
     return finishedTurns(this.parent.context.messages, this.parent.runMarks);
   }
 
-  /** Every worker (open and closed) as a usage tree: live ones from memory, the rest from their saved sessions, nested workers included. */
+  /** Every worker (open and closed) as a usage tree: live ones from memory, the rest from their saved sessions (read once: only the worker's own agent changes them, and a worker that runs again is live), nested workers included. */
   usageNodes(): UsageNode[] {
     return [...this.entries.values()].map((entry) => {
       const { id, name, role, status } = entry.meta;
@@ -319,7 +319,8 @@ export class WorkerRegistry {
           totals: entry.agent.usageTotals,
           workers: [...entry.agent.workers.usageNodes(), ...entry.agent.imageUsageNodes()],
         };
-      return { ...base, ...(entry.kept ?? readSavedWorker(entry.dir)) };
+      entry.kept ??= readSavedWorker(entry.dir);
+      return { ...base, ...entry.kept };
     });
   }
 

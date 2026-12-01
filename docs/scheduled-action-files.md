@@ -22,7 +22,7 @@ The SDK reads and writes these files itself; there is no database and no notific
 - **Reading is always safe.** Every write is atomic (temp file, fsync, rename), so a reader sees the old file or the new one, never half of one. `task.json` and `delivery.json` also keep their last good version as `<file>.bak`.
 - **Times are local clock strings** `YYYY-MM-DDTHH:mm:ss`, no offset, no timezone (the machine clock rules). Compare them as strings or parse them as local time.
 - **Unknown fields are ignored on read and kept on rewrite.** An action record may carry extra keys of yours (`"owner": "ops"`); the SDK leaves them alone. Extra top-level keys beside `version` and `task` / `pending` are not kept.
-- **A damaged or invalid file never stops the clock.** A file that is not valid JSON is renamed `<file>.corrupt-<timestamp>` and restored from its `.bak` (event `scheduled_action.store_corrupt`). A record or a delivery entry that fails validation is skipped, left untouched in the file, and reported once (`scheduled_action.invalid`).
+- **A damaged or invalid file never stops the clock.** A file that is not valid JSON is renamed `<file>.corrupt-<timestamp>` and restored from its `.bak` (event `scheduled_action.store_corrupt`). This happens under the action's `.mutex`, after reading the file again, so a file that another process has just written is never moved aside. A record or a delivery entry that fails validation is skipped, left untouched in the file, and reported once (`scheduled_action.invalid`).
 
 ## `<action id>/task.json`
 
@@ -75,8 +75,8 @@ One file per action: the record sits under the `task` key.
 | `schedule.timeToDeliver`, `schedule.meridiem` | string | The delivery time as given: `DD:HH:MM` (`DD` days from creation day, `HH:MM` on a 12-hour clock) and `"AM"` / `"PM"`. Kept for reference: the stored truth is `nextDeliverAt`. |
 | `schedule.startCookingInAdvance` | string | Duration `DD:HH:MM` before delivery at which the run starts. |
 | `schedule.repeatEvery` | string, optional | Duration `DD:HH:MM` between deliveries; absent = run once. Greater than zero and longer than the lead time. |
-| `schedule.retries` | integer >= 0, optional | Extra attempts after a failed run, only while time remains before delivery. |
-| `schedule.onMissed` | `"skip"` \| `"run"`, optional | What to do when the program was not running at delivery time. Absent: the action becomes `missed` and waits for `agent.scheduled.run` / `agent.scheduled.skip`. |
+| `schedule.retries` | integer >= 0, optional | Extra attempts after a run that failed for a reason that may pass (provider down or busy, a timeout, a cut stream), 5 s, 15 s, then 45 s apart. A scheduled run retries only while the next attempt can start before delivery; a run started by hand, or a missed run started late, within its `timeoutMs`. |
+| `schedule.onMissed` | `"skip"` \| `"run"`, optional | What to do when the program was not running at delivery time: it was stopped, or it could not start the run until more than a minute after that time (the machine slept). Absent: the action becomes `missed` and waits for `agent.scheduled.run` / `agent.scheduled.skip`. |
 | `state` | see below | Where the action is in its life. |
 | `nextCookAt`, `nextDeliverAt` | time or `null` | When the next run starts and is delivered. `null` for a one-shot that is running or finished. |
 | `current` | object, only while `cooking` | `{ cookStartedAt, deliverAt }` of the run in flight. Required while `state` is `cooking`. |
@@ -223,7 +223,7 @@ if (last && hash) {
 Any process may read. Several processes may also **write** the same home, because every change to an action takes that action's short `.mutex`. Two processes never overwrite each other's update.
 
 - Only the process that registered an action's `Agent` starts it, delivers it and recovers it. A process that does not own it leaves it alone until its delivery time has passed with no run started. Then it marks the action `missed` with the reason `no_agent`.
-- A run's owner keeps `<id>/.heartbeat` fresh. A run whose owner died is recovered by another process that owns the `Agent`.
+- A run's owner keeps `<id>/.heartbeat` fresh. A run whose owner died is recovered by another process that owns the `Agent`. If the first owner was only stalled and its run ends later, it saves its own result but leaves the record alone when another run has started since (`current.cookStartedAt` is not its own).
 
 ## Editing the files
 
@@ -246,7 +246,7 @@ The events on `telemetryBus` (`code`, then `data`) are part of the same contract
 | `scheduled_action.ready` | `{ id, name, file, readyAt, deliverAt }` (`file` is an absolute path) |
 | `scheduled_action.failed` | the `ready` fields plus `error` |
 | `scheduled_action.delivered` | `{ id, name, status, file, readyAt, deliverAt, late }` |
-| `scheduled_action.missed` | `{ id, name, reason, onMissed? }`; `reason` is `process_down`, `interrupted` or `no_agent` |
+| `scheduled_action.missed` | `{ id, name, reason, onMissed? }`; `reason` is `process_down` (the program was not running at delivery time: stopped, or the machine slept), `interrupted` or `no_agent` |
 | `scheduled_action.skipped` | `{ id, name, reason }`; `reason` is `overlap` (also `deliverAt`) or `skip` (also `nextDeliverAt`) |
 | `scheduled_action.deleted` | `{ id, name, forced, purged }` |
 | `scheduled_action.invalid` | `{ id, problem, file }` |

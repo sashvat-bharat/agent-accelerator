@@ -72,9 +72,9 @@ export type VideoEditOptions = Omit<VideoOptions, "model" | "prompt" | "continue
 
 /** What `resumeVideo` takes: the job to wait for, and the settings of the wait. */
 export interface ResumeVideoOptions extends ConnectionOptions {
-  /** `provider/model` of the video model that was asked (an OpenRouter model; see `listVideoModels`). */
+  /** `provider/model` of the video model that was asked (see `listVideoModels`). */
   model: string;
-  /** The job id a `TimeoutError`, `AbortError` or `jobId` field gave you. */
+  /** The job id an error's or a result's `jobId` field gave you (on Google, the interaction id). */
   jobId: string;
   signal?: AbortSignal;
   /** The wait, in ms. Default 600 000; `0` or `Infinity` turns it off. */
@@ -87,12 +87,17 @@ export interface ResumeVideoOptions extends ConnectionOptions {
   captureRaw?: CaptureRawMode;
 }
 
+/** Runs one provider request while holding a `concurrency` slot, and gives the slot back when it ends. */
+export type RequestSlot = <T>(request: () => Promise<T>) => Promise<T>;
+
 /** What an adapter receives to wait for a job that already exists. */
 export interface ProviderVideoResumeRequest {
   jobId: string;
   deadlineMs: number;
   pollIntervalMs: number;
   onProgress?: (progress: VideoProgress) => void;
+  /** Runs one HTTP request, the reading of its reply included, while holding the provider's `concurrency` slot. Set by the core; the waits between polls and retries hold no slot. */
+  slot?: RequestSlot;
 }
 
 /** One reference clip after it was read: its bytes as media and its length when the file says it. */
@@ -124,6 +129,8 @@ export interface ProviderVideoRequest {
   /** How often to ask a job how far it is, in ms. */
   pollIntervalMs: number;
   onProgress?: (progress: VideoProgress) => void;
+  /** Runs one HTTP request, the reading of its reply included, while holding the provider's `concurrency` slot. Set by the core; the waits between polls and retries hold no slot. */
+  slot?: RequestSlot;
 }
 
 /** What an adapter returns for one call. */

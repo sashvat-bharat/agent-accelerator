@@ -127,8 +127,9 @@ registerModel({
 - A bad download never replaces a good copy.
 - On air-gapped machines and in tests, turn the refresh off: `setConfigs({ values: { catalog_refresh: "off" } })`.
 - Pin the download with a checksum using the `models_dev_sha256` setting. Move the cache with `catalog_cache_dir`.
-- Refresh by hand with `bun run update-models` (or `--force`, or `--ttl=24h`).
-- Never edit the cache files. Use `registerModel`.
+- Refresh by hand with `bun run update-models` (or `--force`, or `--ttl=24h`). It exits with code 1 when the download fails, and the saved catalog stays in use.
+- `refreshModelCatalog()` keeps the saved catalog when its download fails, and its status then has `error` with the reason. A `ttlMs` that is not a number of milliseconds above 0 throws a `ValidationError`.
+- Never edit the cache files. Use `registerModel`. A registered model with the id of a catalog model replaces it in lookups and in `getModelsForProvider`.
 
 Other helpers: `refreshModelCatalog`, `ensureModelCatalogFresh`, `getCatalogStatus`, `setCatalogTTL`, `getModelsForProvider`, `getModelThinkingInfo`, `validateModelThinking`, `modelSupportsStructuredOutput`, `getModelSource`, `clearCustomModels`.
 

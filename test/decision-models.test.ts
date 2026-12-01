@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { setHome } from "../src/utils/home.ts";
 import { setConfigs, SETTING_KEYS } from "../src/config/settings.ts";
 import { telemetryBus } from "../src/telemetry.ts";
-import { ProviderError } from "../src/types/errors.ts";
+import { ConfigError, ProviderError } from "../src/types/errors.ts";
 import { getDecisionModel, listDecisionModels, unsupportedDecisionModelReason } from "../src/models/decision-models.ts";
 import {
   ensureOpenRouterDecisionModels,
@@ -163,15 +163,15 @@ describe("the OpenRouter decision list", () => {
 
   it("is not downloaded again while fresh, unless forced", async () => {
     const { fn, calls } = listFetch();
-    await refreshOpenRouterDecisionModels({ fetch: fn });
-    await refreshOpenRouterDecisionModels({ fetch: fn });
+    await refreshOpenRouterDecisionModels({ apiKey: "k", fetch: fn });
+    await refreshOpenRouterDecisionModels({ apiKey: "k", fetch: fn });
     expect(calls).toHaveLength(1);
-    await refreshOpenRouterDecisionModels({ fetch: fn, force: true });
+    await refreshOpenRouterDecisionModels({ apiKey: "k", fetch: fn, force: true });
     expect(calls).toHaveLength(2);
   });
 
   it("a failed or wrong download throws a ProviderError and keeps the saved copy", async () => {
-    await refreshOpenRouterDecisionModels({ fetch: listFetch().fn });
+    await refreshOpenRouterDecisionModels({ apiKey: "k", fetch: listFetch().fn });
     const file = path.join(home, "catalog", "openrouter-decisions.json");
     const before = fs.readFileSync(file, "utf8");
     for (const bad of [
@@ -180,7 +180,7 @@ describe("the OpenRouter decision list", () => {
       listFetch({ nope: 1 }).fn,
       (async () => new Response("down", { status: 503, statusText: "Service Unavailable" })) as unknown as typeof fetch,
     ]) {
-      const err = (await refreshOpenRouterDecisionModels({ fetch: bad, force: true }).catch((e) => e)) as ProviderError;
+      const err = (await refreshOpenRouterDecisionModels({ apiKey: "k", fetch: bad, force: true }).catch((e) => e)) as ProviderError;
       expect(err).toBeInstanceOf(ProviderError);
       expect(err.message).toContain("could not read the decision model list");
     }
@@ -191,12 +191,29 @@ describe("the OpenRouter decision list", () => {
   it("ensure downloads a missing list once at a time and uses a fresh one as is", async () => {
     refreshOn();
     const { fn, calls } = listFetch();
-    const [a, b] = await Promise.all([ensureOpenRouterDecisionModels({ fetch: fn }), ensureOpenRouterDecisionModels({ fetch: fn })]);
+    const [a, b] = await Promise.all([ensureOpenRouterDecisionModels({ apiKey: "k", fetch: fn }), ensureOpenRouterDecisionModels({ apiKey: "k", fetch: fn })]);
     expect(a).toHaveLength(3);
     expect(b).toHaveLength(3);
     expect(calls).toHaveLength(1);
-    await ensureOpenRouterDecisionModels({ fetch: fn });
+    await ensureOpenRouterDecisionModels({ apiKey: "k", fetch: fn });
     expect(calls).toHaveLength(1);
+  });
+
+  it("without a key is a ConfigError before any request, checked again on every call", async () => {
+    refreshOn();
+    const { fn, calls } = listFetch();
+    const saved = process.env["OPENROUTER_API_KEY"];
+    delete process.env["OPENROUTER_API_KEY"];
+    try {
+      await expect(refreshOpenRouterDecisionModels({ fetch: fn })).rejects.toBeInstanceOf(ConfigError);
+      const err = await ensureOpenRouterDecisionModels({ fetch: fn }).catch((e) => e);
+      expect(err).toBeInstanceOf(ConfigError);
+      expect(err.message).toContain("needs an OpenRouter key");
+      expect(calls).toHaveLength(0);
+      expect(await ensureOpenRouterDecisionModels({ fetch: fn, apiKey: "k" })).toHaveLength(3); // no backoff after a missing key
+    } finally {
+      if (saved !== undefined) process.env["OPENROUTER_API_KEY"] = saved;
+    }
   });
 
   it("never touches the network when catalog_refresh is off", async () => {
@@ -210,14 +227,14 @@ describe("the OpenRouter decision list", () => {
     const failing = (async () => {
       throw new Error("offline");
     }) as unknown as typeof fetch;
-    await expect(ensureOpenRouterDecisionModels({ fetch: failing })).rejects.toBeInstanceOf(ProviderError);
+    await expect(ensureOpenRouterDecisionModels({ apiKey: "k", fetch: failing })).rejects.toBeInstanceOf(ProviderError);
     resetOpenRouterDecisionsCache();
-    await refreshOpenRouterDecisionModels({ fetch: listFetch().fn, ttlMs: 1 });
+    await refreshOpenRouterDecisionModels({ apiKey: "k", fetch: listFetch().fn, ttlMs: 1 });
     await new Promise((r) => setTimeout(r, 5)); // now stale
     const events: string[] = [];
     const off = telemetryBus.onEvent((e) => events.push(e.code));
     try {
-      expect(await ensureOpenRouterDecisionModels({ fetch: failing })).toHaveLength(3);
+      expect(await ensureOpenRouterDecisionModels({ apiKey: "k", fetch: failing })).toHaveLength(3);
       expect(events).toContain("decision_models_refresh_failed");
     } finally {
       off();

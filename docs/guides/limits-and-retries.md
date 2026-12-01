@@ -127,7 +127,7 @@ There are two layers.
 - It retries transient failures: HTTP 408, 425, 429, 500, 502, 503 and 504, network error codes, a request that outlived `limits.requestTimeoutMs` (a `TimeoutError`; the provider may still bill the attempt that timed out), a reply that cannot be used (HTTP 200 with an empty object, a list or no `choices`), an error sent inside a reply or a stream whose code is a status number or names a temporary failure (`rate_limit_exceeded`, `resource_exhausted`, `unavailable`, `overloaded`, `internal`, `server_error`, `gateway_timeout`, `deadline_exceeded`, in any case), `finish_reason: "error"` (counted as a 502), and `transient` or `retryable` flags. It never looks at message text. Your own abort is never retried.
 - `Retry-After` is honored within `budgetMs`. Streams are retried only before the first byte.
 - On Anthropic, 529 (overloaded) is retried too. The monthly spend-cap 429 (`enforced_spend_limit_reached`, no `Retry-After`) never is.
-- On OpenRouter, a 402 from the in-flight spending budget (`limit_source: openrouter_in_flight_budget`) is retried. A 402 for missing credits is not.
+- On OpenRouter, a 402 from the in-flight spending budget (`limit_source: openrouter_in_flight_budget`) is retried, for chat and for the one-call functions (images, embeddings, decisions, video). A 402 for missing credits is not.
 
 **`runRetries`** retries a whole run (default 3, `0` turns it off).
 
@@ -156,6 +156,7 @@ console.log(getConcurrencyStatus()); // { limited, active, waiting, byProvider, 
 - It is off until you set it. `max_requests` is the limit across all providers. `per_provider` sets one limit per provider id (`google`, `openai`, `openrouter` or a custom prefix). Use whole numbers of 1 or more. A wrong value throws `ConfigError` when you set it.
 - It covers every model call of every agent in the process, workers and scheduled runs included. A call over the limit waits in line, in order. A call that waits only for its own provider's limit never holds back other providers.
 - A slot is held from the request until the answer ends, the call fails or the stream is cancelled. Time spent waiting does not count toward the three timeouts, which start when the call really begins. Aborting a run also ends its wait.
+- A video job takes a slot for each of its requests (the create request, each status check, the download) and holds none while it waits between them.
 - A call that fails with HTTP 429 and a `Retry-After` pauses that provider. No new call to it starts until the wait has passed, never more than 60 seconds. Calls already running are not touched, and other providers keep going.
 - A new `setConfigs` replaces the old one, so leaving `concurrency` out removes the limit. If your program lets the user change it, `setConfig("concurrency", ...)` takes effect at once. It is one setting for the whole process, not per agent.
 - Events on the telemetry bus: `concurrency.queued` (`provider`, `waiting`, `active`, `paused`) and `concurrency.paused` (`provider`, `ms`, `waiting`).

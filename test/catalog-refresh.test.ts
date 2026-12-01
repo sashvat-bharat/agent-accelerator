@@ -220,3 +220,115 @@ console.log(JSON.stringify({ loaded: (await refreshModelCatalog({ force: true })
     }
   });
 });
+
+describe("refreshing by hand says what went wrong", () => {
+  it("a failed download keeps the saved catalog and says why in the status; a good one has no error", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
+    try {
+      writeCache(dir, Date.now(), 3_600_000);
+      const res = await inSubprocess(
+        dir,
+        `
+import { refreshModelCatalog } from ${JSON.stringify(SRC_INDEX)};
+const replies = [
+  () => { throw new Error("offline"); },
+  () => new Response("down", { status: 503, statusText: "Service Unavailable" }),
+  () => new Response("<html>", { status: 200 }),
+  () => new Response(JSON.stringify({ nope: 1 }), { status: 200 }),
+  () => new Response(JSON.stringify(${JSON.stringify(catalog())}), { status: 200 }),
+];
+const out = [];
+for (const reply of replies) {
+  globalThis.fetch = async () => reply();
+  const s = await refreshModelCatalog({ force: true });
+  out.push([s.loaded, s.modelCount, s.error ?? null]);
+}
+console.log(JSON.stringify(out));
+`
+      );
+      expect(res).toEqual([
+        [true, 3, "offline"],
+        [true, 3, "HTTP 503 Service Unavailable"],
+        [true, 3, "the reply is not JSON"],
+        [true, 3, "the reply is not the models.dev catalog"],
+        [true, 3, null],
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a ttlMs that is not a number of milliseconds above 0, and saves nothing", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
+    try {
+      writeCache(dir, 1000, 3_600_000);
+      const res = await inSubprocess(
+        dir,
+        `
+import { refreshModelCatalog } from ${JSON.stringify(SRC_INDEX)};
+let calls = 0;
+globalThis.fetch = async () => (calls++, new Response(JSON.stringify(${JSON.stringify(catalog())}), { status: 200 }));
+const out = [];
+for (const ttlMs of [NaN, 0, -5, Infinity, "1h"]) out.push(await refreshModelCatalog({ force: true, ttlMs }).then(() => "ok", (e) => e.name));
+console.log(JSON.stringify({ out, calls }));
+`
+      );
+      expect(res).toEqual({ out: ["ValidationError", "ValidationError", "ValidationError", "ValidationError", "ValidationError"], calls: 0 });
+      expect(JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")).ttlMs).toBe(3_600_000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bun run update-models exits 1 when the download fails, and 0 when it works", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
+    try {
+      writeCache(dir, Date.now(), 3_600_000);
+      // A preload points the catalog at this folder (never the real one) and answers models.dev's request.
+      const preload = (body: string) => {
+        const file = path.join(dir, "preload.ts");
+        fs.writeFileSync(file, `import { setConfigs } from ${JSON.stringify(SRC_INDEX)};\nsetConfigs({ values: { catalog_cache_dir: ${JSON.stringify(dir)} } });\nglobalThis.fetch = async () => { ${body} };\n`);
+        return file;
+      };
+      const run = async (body: string) => {
+        const proc = Bun.spawn([process.execPath, "--preload", preload(body), path.resolve(import.meta.dir, "../src/update-models.ts"), "--force"], {
+          cwd: dir,
+          env: { PATH: process.env["PATH"] ?? "", HOME: dir },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+        return { out, err, code };
+      };
+      const failed = await run(`throw new Error("offline");`);
+      expect(failed.code).toBe(1);
+      expect(failed.err).toContain("Failed to download the model catalog");
+      expect(failed.err).toContain("offline");
+      expect(failed.out).not.toContain("Successfully");
+      const ok = await run(`return new Response(JSON.stringify(${JSON.stringify(catalog())}), { status: 200 });`);
+      expect([ok.code, ok.out.includes("Successfully downloaded")]).toEqual([0, true]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("getModelsForProvider lists a registerModel override instead of the catalog version", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
+    try {
+      writeCache(dir, Date.now(), 3_600_000);
+      const res = await inSubprocess(
+        dir,
+        `
+import { getModelsForProvider, getModelFromCatalog, registerModel } from ${JSON.stringify(SRC_INDEX)};
+const base = getModelFromCatalog("google", "gemini-3.5-flash-lite");
+registerModel({ ...base, name: "Mine" });
+const listed = getModelsForProvider("google").filter((m) => m.id === "gemini-3.5-flash-lite");
+console.log(JSON.stringify({ names: listed.map((m) => m.name), lookup: getModelFromCatalog("google", "gemini-3.5-flash-lite").name }));
+`
+      );
+      expect(res).toEqual({ names: ["Mine"], lookup: "Mine" }); // the list and the lookup agree
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

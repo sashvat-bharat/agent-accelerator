@@ -9,11 +9,32 @@ import { TimeoutError, abortErrorFor } from "../types/errors.ts";
 import { sleep } from "../utils/retry.ts";
 import type { VideoProgress } from "../types/video.ts";
 
+/** How long an adapter has to end by itself after an abort before the call is cut off. */
+const ABORT_GRACE_MS = 250;
+
+/** Runs a video adapter; once `signal` aborts it waits a short grace for the adapter's own error (which holds the job id), then rejects with an `AbortError`, so an adapter that ignores its signal cannot hold the call; in: generateVideo and resumeVideo, out: the adapter's result. Internal. */
+export function withAbortGrace<T>(task: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortErrorFor(signal, "Video generation aborted"));
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => {
+      timer = setTimeout(() => reject(abortErrorFor(signal, "Video generation aborted")), ABORT_GRACE_MS);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    task()
+      .then(resolve, reject)
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+      });
+  });
+}
+
 /** One answer of a poll: finished with a value, or still going. */
 export type PollAnswer<T> = { done: true; value: T } | { done: false; status: string; progress?: number };
 
-// Puts the job id on an error without changing its type or message; in: pollJob's exits, out: the same error.
-function withJobId<E>(err: E, jobId: string): E {
+/** Puts the job id on an error that has none, without changing its type or message; in: pollJob's exits and the Google video adapter, out: the same error. Internal. */
+export function withJobId<E>(err: E, jobId: string): E {
   if (err && typeof err === "object" && (err as { jobId?: unknown }).jobId === undefined)
     Object.defineProperty(err, "jobId", { value: jobId, enumerable: false, configurable: true, writable: true });
   return err;

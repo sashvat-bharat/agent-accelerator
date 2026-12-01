@@ -6,6 +6,7 @@ import { setHome } from "../src/utils/home.ts";
 import { setConfigs, SETTING_KEYS } from "../src/config/settings.ts";
 import { telemetryBus } from "../src/telemetry.ts";
 import { ProviderError } from "../src/types/errors.ts";
+import { spyOn } from "bun:test";
 import {
   getEmbeddingModel,
   listEmbeddingModels,
@@ -282,12 +283,48 @@ describe("ensuring the OpenRouter embedding list", () => {
     }
   });
 
-  it("with no copy at all a failed download is thrown", async () => {
+  it("with no copy at all a failed download is thrown, and thrown again without another download for a while", async () => {
     refreshOn();
+    let attempts = 0;
     const failing = (async () => {
+      attempts++;
       throw new Error("offline");
     }) as unknown as typeof fetch;
-    await expect(ensureOpenRouterEmbeddingModels({ fetch: failing })).rejects.toBeInstanceOf(ProviderError);
+    const first = await ensureOpenRouterEmbeddingModels({ fetch: failing }).catch((e) => e);
+    expect(first).toBeInstanceOf(ProviderError);
+    expect(await ensureOpenRouterEmbeddingModels({ fetch: failing }).catch((e) => e)).toBe(first);
+    expect(attempts).toBe(1); // inside the 10 minute backoff
+    expect(await ensureOpenRouterEmbeddingModels({ fetch: listFetch().fn, force: true })).toHaveLength(3); // force still downloads
+  });
+
+  it("parses the saved file once per version, not on every call", async () => {
+    refreshOn();
+    await refreshOpenRouterEmbeddingModels({ fetch: listFetch().fn });
+    const spy = spyOn(fs, "readFileSync");
+    try {
+      for (let i = 0; i < 3; i++) {
+        expect(await ensureOpenRouterEmbeddingModels({ fetch: listFetch().fn })).toHaveLength(3);
+        expect(openRouterEmbeddingModels()).toHaveLength(3);
+      }
+      expect(spy.mock.calls.filter((c) => String(c[0]).endsWith("openrouter-embeddings.json"))).toHaveLength(0); // the refresh parsed the file it wrote
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("is read from the base_urls.openrouter address, and says whether a failure may pass", async () => {
+    setConfigs({ values: { catalog_refresh: "on", base_urls: { openrouter: "https://proxy.example/api/v1/" } }, editable: [...SETTING_KEYS] });
+    const { fn, calls } = listFetch();
+    await refreshOpenRouterEmbeddingModels({ fetch: fn });
+    expect(calls).toEqual(["https://proxy.example/api/v1/embeddings/models"]);
+    const answer = (status: number) => (async () => new Response("no", { status })) as unknown as typeof fetch;
+    const of = async (f: typeof fetch) => (await refreshOpenRouterEmbeddingModels({ fetch: f, force: true }).catch((e) => e)) as ProviderError;
+    expect([(await of(answer(503))).retryable, (await of(answer(503))).context.status]).toEqual([true, 503]);
+    expect([(await of(answer(429))).retryable, (await of(answer(401))).retryable, (await of(answer(404))).retryable]).toEqual([true, false, false]);
+    const offline = (async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    expect((await of(offline)).retryable).toBe(true);
   });
 
   it("keeps the list in memory when the folder cannot be written", async () => {

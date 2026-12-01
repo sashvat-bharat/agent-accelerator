@@ -1,17 +1,19 @@
 /**
  * A list of models that OpenRouter publishes (embedding models, decision models), read from OpenRouter's own API and cached
  * in the catalog folder (`<cache>/<file>`). One factory serves every such list, so each one follows the model catalog's
- * rules: a fresh copy is used as is, a failed refresh keeps the old copy (and is not retried for 10 minutes), the
- * `catalog_refresh: "off"` setting stops every automatic download, and the file is written with the durable writer. Nothing
+ * rules: a fresh copy is used as is, a failed refresh keeps the old copy (and is not retried for 10 minutes, nor is a failure
+ * without any copy), the `catalog_refresh: "off"` setting stops every automatic download, and the file is written with the
+ * durable writer. The list is read from OpenRouter's address (the `base_urls.openrouter` setting, else the default). Nothing
  * here touches the network unless a refresh is asked for or a copy is missing or stale.
  */
 import * as fs from "node:fs";
 import { isRecord } from "../utils/guards.ts";
 import { readTextCapped } from "../utils/body.ts";
 import * as path from "node:path";
-import { getSetting } from "../config/settings.ts";
+import { baseUrlSetting, getSetting } from "../config/settings.ts";
 import { telemetryBus } from "../telemetry.ts";
-import { ProviderError } from "../types/errors.ts";
+import { ConfigError, ProviderError } from "../types/errors.ts";
+import { DEFAULT_BASE_URLS } from "../providers/base-urls.ts";
 import { getApiKey } from "../utils/env.ts";
 import { writeFileDurable } from "../utils/durable.ts";
 import { DEFAULT_CATALOG_TTL_MS, REFRESH_FAILURE_BACKOFF_MS, getCacheDir } from "./catalog-cache.ts";
@@ -24,14 +26,14 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 interface OpenRouterListSpec<T> {
   /** File name inside the catalog folder, e.g. `openrouter-embeddings.json`. */
   file: string;
-  /** Where the list is downloaded from. */
-  url: string;
+  /** Where the list is, under OpenRouter's API address (`base_urls.openrouter`, else the default), e.g. `/embeddings/models`. */
+  path: string;
   /** What the list is called in messages, e.g. `embedding model list`. */
   what: string;
   /** Bus codes of the two warnings. */
   codes: { writeFailed: string; refreshFailed: string };
-  /** `true`: the request carries the OpenRouter key when one is known (the decision list needs it; the embedding list is public). */
-  sendKey?: boolean;
+  /** `true`: the list needs the OpenRouter key, and a refresh without one is a `ConfigError` before any request (the decision list; the embedding list is public). */
+  needsKey?: boolean;
   /** Turns the downloaded JSON into entries (unusable ones skipped); throws when the body is not the list. */
   parse(body: unknown, now: number): T[];
 }
@@ -44,7 +46,7 @@ export interface RefreshOpenRouterListOptions {
   ttlMs?: number;
   /** Fetch timeout in ms. Default 15 000. */
   timeoutMs?: number;
-  /** Another list URL (tests, a proxy). */
+  /** Another list URL (tests). The `base_urls.openrouter` setting already moves every list to a proxy. */
   apiUrl?: string;
   /** A `fetch` to use instead of the global one. */
   fetch?: typeof fetch;
@@ -76,10 +78,10 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
   // Path of the saved list in the current cache folder (follows `setHome` and `catalog_cache_dir`); in: every function here, out: a path.
   const filePath = (): string => path.join(getCacheDir(), spec.file);
 
-  // The saved file when it has the expected shape, else undefined; in: the readers, out: Saved.
-  const readSaved = (): Saved<T> | undefined => {
+  // The saved file when it has the expected shape, else undefined; in: loadSaved, out: Saved.
+  const parseSaved = (file: string): Saved<T> | undefined => {
     try {
-      const raw: unknown = JSON.parse(fs.readFileSync(filePath(), "utf8"));
+      const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
       if (
         isRecord(raw) &&
         raw["version"] === 1 &&
@@ -95,25 +97,28 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
     return undefined;
   };
 
-  // Remembers the parsed file so a lookup does not re-read it; keyed by path and modification time, so another process's refresh is seen.
-  let memo: { file: string; mtimeMs: number; models: readonly T[] } | undefined;
+  // Remembers the parsed file so neither a lookup nor `ensure` parses it again; keyed by path and modification time, so another process's refresh is seen.
+  let memo: { file: string; mtimeMs: number; saved: Saved<T> | undefined } | undefined;
   // A list that could not be written to disk (read-only folder): kept for this process only.
   let memoryOnly: readonly T[] | undefined;
 
-  // The models from the saved list, read from disk without any network call (empty until the list was downloaded once); in: lookups, out: the entries.
-  const read = (): readonly T[] => {
+  // The saved file, parsed once per version of it (one stat per call); undefined when it is missing or not the list; in: read, refresh and ensure, out: Saved.
+  const loadSaved = (): Saved<T> | undefined => {
     const file = filePath();
     let mtimeMs: number;
     try {
       mtimeMs = fs.statSync(file).mtimeMs;
     } catch {
-      return memoryOnly ?? [];
+      return undefined;
     }
-    if (memo?.file === file && memo.mtimeMs === mtimeMs) return memo.models;
-    const models = readSaved()?.models ?? [];
-    memo = { file, mtimeMs, models };
-    return models;
+    if (memo?.file === file && memo.mtimeMs === mtimeMs) return memo.saved;
+    const saved = parseSaved(file);
+    memo = { file, mtimeMs, saved };
+    return saved;
   };
+
+  // The models from the saved list, read from disk without any network call (empty until the list was downloaded once); in: lookups, out: the entries.
+  const read = (): readonly T[] => loadSaved()?.models ?? memoryOnly ?? [];
 
   // True while the saved copy is within its own TTL; in: refresh and ensure, out: a boolean.
   const isFresh = (saved: Saved<T> | undefined): boolean => {
@@ -122,19 +127,28 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
     return age >= 0 && age < saved.ttlMs;
   };
 
-  // Downloads the list and saves it (unless the saved copy is still fresh and `force` is not set); throws a ProviderError when the download fails or is not the list, leaving the saved copy as it was; in: ensure and callers, out: the models.
+  // Downloads the list and saves it (unless the saved copy is still fresh and `force` is not set); a list that needs a key and has none is a ConfigError before any request; a failed download or a reply that is not the list is a ProviderError (retryable only for a network error or a passing HTTP status), leaving the saved copy as it was; in: ensure and callers, out: the models.
   const refresh = async (options: RefreshOpenRouterListOptions = {}): Promise<readonly T[]> => {
-    if (!options.force && isFresh(readSaved())) return read();
-    const url = options.apiUrl ?? spec.url;
+    if (!options.force && isFresh(loadSaved())) return read();
+    const base = (baseUrlSetting("openrouter") || DEFAULT_BASE_URLS.openrouter).replace(/\/+$/, "");
+    const url = options.apiUrl ?? `${base}${spec.path}`;
+    const key = spec.needsKey ? getApiKey("openrouter", options.apiKey, options.env) : undefined;
+    if (spec.needsKey && !key)
+      throw new ConfigError(
+        `[Agent Accelerator] The OpenRouter ${spec.what} needs an OpenRouter key. Set OPENROUTER_API_KEY or pass apiKey.`
+      );
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    let status: number | undefined;
     try {
-      const key = spec.sendKey ? getApiKey("openrouter", options.apiKey, options.env) : undefined;
       const res = await (options.fetch ?? fetch)(url, {
         headers: { Accept: "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+      if (!res.ok) {
+        status = res.status;
+        throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+      }
       const text = await readTextCapped(res, MAX_LIST_BYTES);
       if (text.length > MAX_LIST_BYTES) throw new Error("the reply is too large to be the model list");
       const now = Date.now();
@@ -161,28 +175,32 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
       memo = undefined; // the next read sees the new file
       return read();
     } catch (err) {
+      const passing = status === undefined || status === 408 || status === 425 || status === 429 || status >= 500;
       throw new ProviderError(
         `[openrouter] could not read the ${spec.what} from ${url}: ${err instanceof Error ? err.message : String(err)}`,
-        { provider: "openrouter", retryable: true }
+        { provider: "openrouter", retryable: passing, ...(status !== undefined ? { status } : {}) }
       );
     } finally {
       clearTimeout(timer);
     }
   };
 
-  /** Wall-clock of the last failed refresh (0 = none); a failure keeps the old copy and is not retried for 10 minutes. */
-  let lastFailureAt = 0;
+  /** The last failed download (wall-clock and error): for 10 minutes no other download is tried; the old copy is used, or without one this error is thrown again. */
+  let lastFailure: { at: number; error: unknown } | undefined;
   let inFlight: Promise<readonly T[]> | undefined;
 
-  // The models, downloading the list only when needed: a fresh copy is returned at once; a missing or stale one is refreshed (one download at a time); a failed refresh falls back to a stale copy (with a warning), and without any copy the failure is thrown; `catalog_refresh: "off"` never downloads; in: the one-call functions, out: the models.
+  // The models, downloading the list only when needed: a fresh copy is returned at once; a missing or stale one is refreshed (one download at a time); a failed refresh falls back to a stale copy (with a warning), and without any copy the failure is thrown, again for 10 minutes without another download; `catalog_refresh: "off"` never downloads; in: the one-call functions, out: the models.
   const ensure = async (options: RefreshOpenRouterListOptions = {}): Promise<readonly T[]> => {
-    const saved = readSaved();
+    const saved = loadSaved();
     if (!options.force && isFresh(saved)) return read();
     if (getSetting("catalog_refresh") === "off") return read();
-    if (saved && !options.force && Date.now() - lastFailureAt < REFRESH_FAILURE_BACKOFF_MS) return read();
+    if (!options.force && lastFailure && Date.now() - lastFailure.at < REFRESH_FAILURE_BACKOFF_MS) {
+      if (saved) return read();
+      throw lastFailure.error;
+    }
     inFlight ??= refresh({ ...options, force: true })
       .then((models) => {
-        lastFailureAt = 0;
+        lastFailure = undefined;
         return models;
       })
       .finally(() => {
@@ -191,7 +209,7 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
     try {
       return await inFlight;
     } catch (err) {
-      lastFailureAt = Date.now();
+      if (!(err instanceof ConfigError)) lastFailure = { at: Date.now(), error: err }; // a missing key costs no request: it is checked again on every call
       if (!saved) throw err;
       telemetryBus.emitWarning(
         spec.codes.refreshFailed,
@@ -206,7 +224,7 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
   const reset = (): void => {
     memo = undefined;
     memoryOnly = undefined;
-    lastFailureAt = 0;
+    lastFailure = undefined;
     inFlight = undefined;
   };
 

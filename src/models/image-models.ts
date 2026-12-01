@@ -16,9 +16,9 @@ export interface ImageTokenPrices {
   textOutput?: number;
   imageInput: number;
   imageOutput: number;
-  /** Image input served from the provider's cache (OpenAI bills it only when the call goes through its Responses image tool). */
+  /** Image input served from the provider's cache (OpenAI bills it only when the call goes through its Responses image tool). For reference only: these calls report no cache hits, so a call is never priced with it. */
   cacheRead?: number;
-  /** Writing image input to the cache (listed for the 2.6 models by OpenRouter). */
+  /** Writing image input to the cache (listed for the 2.6 models by OpenRouter). For reference only: a call is never priced with it. */
   cacheWrite?: number;
 }
 

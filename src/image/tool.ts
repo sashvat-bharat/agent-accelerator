@@ -55,11 +55,17 @@ function slug(prompt: string): string {
   return s || "image";
 }
 
-// The first free `<stem>-<k>` path (k from 1) in `dir` for this extension; in: the saving loop, out: a path nothing exists at.
-function freePath(dir: string, stem: string, ext: string): string {
+// Claims the first free `<stem>-<k>` name (k from 1) in `dir` by creating it empty with the `wx` flag, which fails with EEXIST when the name is taken, so two calls (or two processes) never get the same file; in: the saving loop, out: the claimed path, which the save then replaces.
+function claimPath(dir: string, stem: string, ext: string): string {
+  fs.mkdirSync(dir, { recursive: true });
   for (let k = 1; ; k++) {
     const file = path.join(dir, `${stem}-${k}${ext}`);
-    if (!fs.existsSync(file)) return file;
+    try {
+      fs.closeSync(fs.openSync(file, "wx"));
+      return file;
+    } catch (err) {
+      if ((err as { code?: unknown }).code !== "EEXIST") throw err;
+    }
   }
 }
 
@@ -135,7 +141,15 @@ export function imageTool(options: ImageToolOptions): ToolDefinition {
       const dir = path.resolve(options.dir ?? path.join(resolveHome(), "images"));
       const stem = slug(prompt);
       const files: string[] = [];
-      for (const image of result.images) files.push(await image.save(freePath(dir, stem, image.extension)));
+      for (const image of result.images) {
+        const file = claimPath(dir, stem, image.extension);
+        try {
+          files.push(await image.save(file));
+        } catch (err) {
+          fs.rmSync(file, { force: true }); // the empty claimed file, not a picture
+          throw err;
+        }
+      }
       const text = `Saved: ${files.join(", ")}`;
       return options.show ? toolContent([text, ...result.images.map((i) => i.toPart())]) : text;
     },

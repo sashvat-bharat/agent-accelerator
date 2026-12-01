@@ -62,7 +62,7 @@ Google and OpenAI are checked by hand against the providers' pages.
 **OpenRouter has dozens of embedding models that change often, so the SDK reads OpenRouter's own public list** (`GET https://openrouter.ai/api/v1/embeddings/models`, no key needed).
 
 - It reads the list the first time you use an OpenRouter model, saves it in `<home>/catalog/openrouter-embeddings.json` and refreshes it every 12 hours.
-- A failed refresh keeps the old copy and is not retried for 10 minutes. `catalog_refresh: "off"` never downloads, and the saved copy is used.
+- A failed refresh keeps the old copy and is not retried for 10 minutes. With no copy yet, the same error is thrown again for those 10 minutes, without another download. The list is read from the `base_urls.openrouter` address when you set one. `catalog_refresh: "off"` never downloads, and the saved copy is used.
 - `listEmbeddingModels("openrouter")` is empty until the list was read once. `await refreshOpenRouterEmbeddingModels()` reads it on demand.
 - OpenRouter also lists free models (`...:free`). Their price is a known $0.
 
@@ -95,7 +95,7 @@ The same `task` works everywhere. The SDK turns it into what each model needs:
 
 Every option is checked before any network call. A value the model cannot take (an input kind it does not read, a length outside its range, too many images in one item) is one `ValidationError` that lists every problem. Token counts are not checked (the SDK has no tokenizer): the provider's error says when an input is too long.
 
-A list longer than the model takes in one request (OpenAI: 2048; Google and OpenRouter: 100) is split into several requests, up to four at a time and each under the `concurrency` setting. The first failure stops the rest, and the vectors that did finish are on `error.partial.vectors`, aligned with your input (`undefined` where missing).
+A list longer than the model takes in one request (OpenAI: 2048; Google and OpenRouter: 100) is split into several requests, up to four at a time and each under the `concurrency` setting. The first failure stops the rest. The vectors that did finish are on `error.partial.vectors`, aligned with your input (`undefined` where missing), and their usage and cost are on `error.partial.usage`. A stop by `budget.maxCostUsd` works the same way. The request that crossed the budget was paid for, so its vectors are there too.
 
 ## The result
 
@@ -114,6 +114,7 @@ A list longer than the model takes in one request (OpenAI: 2048; Google and Open
 - A reply with no usage, or media tokens with no per-kind split, leaves the cost **unknown (`undefined`), never $0**.
 - `gemini-embedding-001` reports no usage at all, so its cost is always unknown.
 - `gemini-embedding-2` reports tokens per kind (an image counts 258 tokens), so its cost is exact.
+- The per-picture, per-second and per-frame prices in a model's `prices` (`perImage`, `perAudioSecond`, `perVideoFrame`) are the provider's own quotes, for reference only. The cost is always worked out from tokens.
 
 ## Errors
 

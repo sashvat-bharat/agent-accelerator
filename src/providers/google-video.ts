@@ -10,12 +10,19 @@
  * `generation_config.video_config.task` when it is unambiguous (a lone first frame is `image_to_video`, references only are
  * `reference_to_video`); a pair of frames or a text-only call sends none, because Google advises prompting first and says the task
  * field adds constraints. Google can answer in words instead of a video (a refusal): that comes back as text with no video and the
- * core turns it into an error. Checked against Google's Gemini Omni guide only (mock-verified, no paid key).
+ * core turns it into an error. Every error after the interaction exists carries its id (`jobId`), and `googleResumeVideo` reads a
+ * finished interaction again for its clip, so a paid clip whose download failed is not lost. Checked against Google's Gemini Omni
+ * guide only (mock-verified, no paid key).
  */
-import type { ProviderRequestOptions } from "../types/model.ts";
+import type { ProviderRawData, ProviderRequestOptions } from "../types/model.ts";
 import { beforeFirst } from "../utils/text.ts";
 import { BULK_REPLY_LIMIT, DOWNLOAD_LIMIT, ERROR_BODY_LIMIT, readBytesCapped, readTextCapped } from "../utils/body.ts";
-import type { ProviderVideoRequest, ProviderVideoResult } from "../types/video.ts";
+import type {
+  ProviderVideoRequest,
+  ProviderVideoResult,
+  ProviderVideoResumeRequest,
+  RequestSlot,
+} from "../types/video.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { NormalizedMedia } from "../utils/media.ts";
 import { base64ToBytes } from "../utils/base64.ts";
@@ -23,7 +30,7 @@ import { setHeaderCaseInsensitive } from "../utils/headers.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, TimeoutError, ValidationError, isAbortError } from "../types/errors.ts";
-import { pollJob } from "../video/poll.ts";
+import { pollJob, withJobId } from "../video/poll.ts";
 import {
   combinedSignal,
   isTimeoutError,
@@ -174,170 +181,189 @@ function buildGoogleVideoBody(modelId: string, request: ProviderVideoRequest): R
   };
 }
 
-/** Makes one video with Gemini Omni. */
-export async function googleGenerateVideo(
+/** One call's way to Google: the base URL, the headers with the key, and one HTTP call under the request timeout. */
+interface Connection {
+  baseUrl: string;
+  headers: Record<string, string>;
+  call: (
+    target: string,
+    init: RequestInit,
+    what: string,
+    note?: string
+  ) => Promise<{ res: Response; status: number; headers: Record<string, string> }>;
+  retry: <T>(fn: () => Promise<T>) => Promise<T>;
+}
+
+// The key, the base URL and the HTTP call of one video call, a missing key a ConfigError before any request; in: googleGenerateVideo and googleResumeVideo, out: their Connection.
+function connect(
   modelId: string,
-  request: ProviderVideoRequest,
-  options?: ProviderRequestOptions
-): Promise<ProviderVideoResult> {
-  const started = Date.now();
+  options: ProviderRequestOptions | undefined,
+  slot: RequestSlot | undefined
+): Connection {
   const apiKey = resolveProviderApiKey("google", options);
   if (!apiKey)
     throw new ConfigError(
       "[Agent Accelerator] Missing Google API key. Set GEMINI_API_KEY (or GOOGLE_API_KEY) or pass apiKey."
     );
-  const baseUrl = resolveProviderBaseUrl("google", options);
-  const url = `${baseUrl}/interactions`;
-  const body = buildGoogleVideoBody(modelId, request);
   const headers: Record<string, string> = { "Content-Type": "application/json", ...options?.headers };
   if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
-  const rawRequest = {
-    url,
-    method: "POST",
-    headers: redactedHeaders({ ...headers, "x-goog-api-key": "[REDACTED]" }),
-    body,
-  };
   const doFetch = options?.fetch ?? fetch;
   const timeoutMs = timeoutFor(options);
+  return {
+    baseUrl: resolveProviderBaseUrl("google", options),
+    headers,
+    // One HTTP call under the request timeout; a timer that fires is a TimeoutError (the caller's own abort stays an AbortError).
+    call: async (target, init, what, note) => {
+      const { signal, cleanup } = combinedSignal(options?.signal, timeoutMs);
+      try {
+        const res = await doFetch(target, { ...init, signal });
+        return { res, status: res.status, headers: headersToRecord(res.headers) };
+      } catch (err) {
+        if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && timeoutMs !== undefined)
+          throw new TimeoutError(
+            `[Agent Accelerator] ${what} timed out after ${timeoutMs} ms${note ? `; ${note}` : ""}.`
+          );
+        throw err;
+      } finally {
+        cleanup();
+      }
+    },
+    // One request under the call's retry rules (`retry`), so a passing network error is tried again; each attempt holds a `concurrency` slot only while it runs.
+    retry: (fn) =>
+      withRetries(slot ? () => slot(fn) : fn, {
+        ...retryOptionsFrom(options),
+        signal: options?.signal,
+        label: { providerId: "google", modelId },
+      }),
+  };
+}
 
-  // One HTTP call under the request timeout; a timer that fires is a TimeoutError (the caller's own abort stays an AbortError); in: the create POST and the file calls, out: the reply.
-  const call = async (
-    target: string,
-    init: RequestInit,
-    what: string
-  ): Promise<{ res: Response; status: number; headers: Record<string, string> }> => {
-    const { signal, cleanup } = combinedSignal(options?.signal, timeoutMs);
-    try {
-      const res = await doFetch(target, { ...init, signal });
-      return { res, status: res.status, headers: headersToRecord(res.headers) };
-    } catch (err) {
-      if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && timeoutMs !== undefined)
-        throw new TimeoutError(
-          `[Agent Accelerator] ${what} timed out after ${timeoutMs} ms; the video may still be made at Google (interaction not known yet).`
+// Reads an interaction from a reply's text, an unreadable one a ProviderError; in: the create POST and the resume GET, out: the interaction.
+function parseInteraction(text: string, status: number, url: string, modelId: string): InteractionReply {
+  try {
+    return JSON.parse(text) as InteractionReply;
+  } catch {
+    throw toConciseProviderError(
+      Object.assign(new Error("Invalid JSON response from Google Interactions API"), {
+        statusCode: status,
+        responseBody: text.slice(0, 500),
+        url,
+      }),
+      "google",
+      modelId
+    );
+  }
+}
+
+/** A finished call's reply as the audit record keeps it. */
+interface Exchange {
+  reply: InteractionReply;
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+}
+
+// The clip of a finished interaction, inline or as a Files API link that is checked until ACTIVE and then downloaded; in: finishInteraction, out: the bytes, their type and the model's words.
+async function readOutput(
+  conn: Connection,
+  reply: InteractionReply,
+  wait: Pick<ProviderVideoRequest, "pollIntervalMs" | "deadlineMs" | "onProgress">,
+  started: number,
+  modelId: string,
+  signal: AbortSignal | undefined
+): Promise<{ bytes: Uint8Array; mimeType: string; words: string[] }> {
+  const blocks = (reply.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []);
+  const words = blocks.flatMap((b) => (b.type === "text" && b.text ? [b.text] : []));
+  const clip = blocks.find((b) => b.type === "video" && (b.data || b.uri));
+  const mimeType = clip?.mime_type ?? "video/mp4";
+  if (clip?.data) return { bytes: base64ToBytes(clip.data), mimeType, words };
+  if (!clip?.uri) return { bytes: new Uint8Array(0), mimeType, words };
+  const fileId = /files\/([^/:?#]+)/.exec(clip.uri)?.[1];
+  if (!fileId)
+    throw toConciseProviderError(
+      new Error(`Google returned a video link this SDK cannot read: ${clip.uri.slice(0, 120)}`),
+      "google",
+      modelId
+    );
+  const fileUrl = `${conn.baseUrl}/files/${fileId}`;
+  const fileHeaders: Record<string, string> = { ...conn.headers };
+  delete fileHeaders["Content-Type"];
+  // The link is a file that Google fills in: ask until it is ACTIVE, then download it.
+  await pollJob<true>({
+    jobId: reply.id ?? fileId,
+    what: "Google video file",
+    intervalMs: wait.pollIntervalMs,
+    deadlineMs: Number.isFinite(wait.deadlineMs) ? Math.max(0, wait.deadlineMs - (Date.now() - started)) : FILE_WAIT_MS,
+    signal: signal ?? new AbortController().signal,
+    ...(wait.onProgress ? { onProgress: wait.onProgress } : {}),
+    poll: async () => {
+      const r = await conn.retry(async () => {
+        const got = await conn.call(fileUrl, { method: "GET", headers: fileHeaders }, "The Google file check");
+        const text = await readTextCapped(got.res, BULK_REPLY_LIMIT);
+        throwGoogleHttpError(got.status, fileUrl, text, modelId, got.headers);
+        return text;
+      });
+      const file = JSON.parse(r) as { state?: string | { name?: string } };
+      const state = typeof file.state === "string" ? file.state : (file.state?.name ?? "");
+      if (state === "ACTIVE") return { done: true, value: true };
+      if (state === "FAILED")
+        throw toConciseProviderError(
+          new Error("Google could not finish the video file (state FAILED)"),
+          "google",
+          modelId
         );
-      throw err;
-    } finally {
-      cleanup();
-    }
-  };
-
-  const create = async (): Promise<{
-    reply: InteractionReply;
-    status: number;
-    statusText: string;
-    headers: Record<string, string>;
-  }> => {
-    const r = await call(url, { method: "POST", headers, body: JSON.stringify(body) }, "The Google video request");
-    const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
-    throwGoogleHttpError(r.status, url, text, modelId, r.headers);
-    try {
-      return {
-        reply: JSON.parse(text) as InteractionReply,
-        status: r.status,
-        statusText: r.res.statusText,
-        headers: r.headers,
-      };
-    } catch {
-      throw toConciseProviderError(
-        Object.assign(new Error("Invalid JSON response from Google Interactions API"), {
-          statusCode: r.status,
-          responseBody: text.slice(0, 500),
-          url,
-        }),
-        "google",
-        modelId
-      );
-    }
-  };
-  const created = await withRetries(create, {
-    ...retryOptionsFrom(options),
-    signal: options?.signal,
-    label: { providerId: "google", modelId },
+      return { done: false, status: (state || "PROCESSING").toLowerCase() };
+    },
   });
-  const { reply } = created;
+  const downloadUrl = `${fileUrl}:download?alt=media`;
+  const dl = await conn.retry(async () => {
+    const got = await conn.call(downloadUrl, { method: "GET", headers: fileHeaders }, "The Google video download");
+    if (got.status < 200 || got.status >= 300)
+      throwGoogleHttpError(
+        got.status,
+        downloadUrl,
+        await readTextCapped(got.res, ERROR_BODY_LIMIT),
+        modelId,
+        got.headers
+      );
+    return { buffer: await readBytesCapped(got.res, DOWNLOAD_LIMIT), type: got.headers["content-type"] };
+  });
+  return {
+    bytes: dl.buffer,
+    mimeType: dl.type?.startsWith("video/") ? beforeFirst(dl.type, ";").trim() : mimeType,
+    words,
+  };
+}
+
+// A finished interaction as the adapter's answer: a failed one is an error, the clip is read, and every error from here on carries the interaction id so `resumeVideo` can fetch the paid clip again; in: both entry points, out: the answer.
+async function finishInteraction(
+  conn: Connection,
+  exchange: Exchange,
+  rawRequest: ProviderRawData["request"],
+  wait: Pick<ProviderVideoRequest, "pollIntervalMs" | "deadlineMs" | "onProgress">,
+  started: number,
+  modelId: string,
+  signal: AbortSignal | undefined
+): Promise<ProviderVideoResult> {
+  const { reply } = exchange;
+  const tag = <E>(err: E): E => (reply.id ? withJobId(err, reply.id) : err);
   if (reply.status === "failed" || reply.status === "cancelled") {
     const failure: Record<string, unknown> & Error = new Error(
       reply.error?.message || `Google interaction ${reply.status}`
     ) as Record<string, unknown> & Error;
     if (reply.error?.code !== undefined) failure["code"] = reply.error.code;
-    throw Object.assign(toConciseProviderError(failure, "google", modelId), reply.id ? { jobId: reply.id } : {});
+    throw tag(toConciseProviderError(failure, "google", modelId));
   }
-
-  // The model's output: one video (inline or a link) and any words.
-  const blocks = (reply.steps ?? []).filter((s) => s.type === "model_output").flatMap((s) => s.content ?? []);
-  const words = blocks.flatMap((b) => (b.type === "text" && b.text ? [b.text] : []));
-  const clip = blocks.find((b) => b.type === "video" && (b.data || b.uri));
-  let bytes: Uint8Array = new Uint8Array(0);
-  let mimeType = clip?.mime_type ?? "video/mp4";
-  if (clip?.data) bytes = base64ToBytes(clip.data);
-  else if (clip?.uri) {
-    const fileId = /files\/([^/:?#]+)/.exec(clip.uri)?.[1];
-    if (!fileId)
-      throw toConciseProviderError(
-        new Error(`Google returned a video link this SDK cannot read: ${clip.uri.slice(0, 120)}`),
-        "google",
-        modelId
-      );
-    const id = reply.id ?? fileId;
-    const fileUrl = `${baseUrl}/files/${fileId}`;
-    const fileHeaders: Record<string, string> = { ...headers };
-    delete fileHeaders["Content-Type"];
-    // The link is a file that Google fills in: ask until it is ACTIVE, then download it.
-    await pollJob<true>({
-      jobId: id,
-      what: "Google video file",
-      intervalMs: request.pollIntervalMs,
-      deadlineMs: Number.isFinite(request.deadlineMs)
-        ? Math.max(0, request.deadlineMs - (Date.now() - started))
-        : FILE_WAIT_MS,
-      signal: options?.signal ?? new AbortController().signal,
-      ...(request.onProgress ? { onProgress: request.onProgress } : {}),
-      poll: async () => {
-        const r = await withRetries(
-          async () => {
-            const got = await call(fileUrl, { method: "GET", headers: fileHeaders }, "The Google file check");
-            const text = await readTextCapped(got.res, BULK_REPLY_LIMIT);
-            throwGoogleHttpError(got.status, fileUrl, text, modelId, got.headers);
-            return text;
-          },
-          { ...retryOptionsFrom(options), signal: options?.signal, label: { providerId: "google", modelId } }
-        );
-        const file = JSON.parse(r) as { state?: string | { name?: string } };
-        const state = typeof file.state === "string" ? file.state : (file.state?.name ?? "");
-        if (state === "ACTIVE") return { done: true, value: true };
-        if (state === "FAILED")
-          throw toConciseProviderError(
-            new Error("Google could not finish the video file (state FAILED)"),
-            "google",
-            modelId
-          );
-        return { done: false, status: (state || "PROCESSING").toLowerCase() };
-      },
-    });
-    const downloadUrl = `${fileUrl}:download?alt=media`;
-    const dl = await withRetries(
-      async () => {
-        const got = await call(downloadUrl, { method: "GET", headers: fileHeaders }, "The Google video download");
-        if (got.status < 200 || got.status >= 300)
-          throwGoogleHttpError(
-            got.status,
-            downloadUrl,
-            await readTextCapped(got.res, ERROR_BODY_LIMIT),
-            modelId,
-            got.headers
-          );
-        return { buffer: await readBytesCapped(got.res, DOWNLOAD_LIMIT), type: got.headers["content-type"] };
-      },
-      { ...retryOptionsFrom(options), signal: options?.signal, label: { providerId: "google", modelId } }
-    );
-    bytes = dl.buffer;
-    if (dl.type && dl.type.startsWith("video/")) mimeType = beforeFirst(dl.type, ";").trim();
+  let clip: Awaited<ReturnType<typeof readOutput>>;
+  try {
+    clip = await readOutput(conn, reply, wait, started, modelId, signal);
+  } catch (err) {
+    throw tag(err);
   }
-
-  const finishReason = reply.status === "incomplete" ? "length" : bytes.byteLength > 0 ? "stop" : undefined;
+  const finishReason = reply.status === "incomplete" ? "length" : clip.bytes.byteLength > 0 ? "stop" : undefined;
   return {
-    video: { bytes, mimeType },
-    ...(words.length > 0 ? { text: words.join("\n") } : {}),
+    video: { bytes: clip.bytes, mimeType: clip.mimeType },
+    ...(clip.words.length > 0 ? { text: clip.words.join("\n") } : {}),
     usage: mapUsage(reply.usage),
     ...(finishReason ? { finishReason } : {}),
     ...(reply.id ? { responseId: reply.id } : {}),
@@ -346,9 +372,9 @@ export async function googleGenerateVideo(
     raw: {
       request: rawRequest,
       response: {
-        status: created.status,
-        statusText: created.statusText,
-        headers: created.headers,
+        status: exchange.status,
+        statusText: exchange.statusText,
+        headers: exchange.headers,
         // Never the video itself: a base64 clip would make the audit record as big as the clip.
         body: {
           ...reply,
@@ -361,4 +387,81 @@ export async function googleGenerateVideo(
     },
     durationMs: Date.now() - started,
   };
+}
+
+/** Makes one video with Gemini Omni. */
+export async function googleGenerateVideo(
+  modelId: string,
+  request: ProviderVideoRequest,
+  options?: ProviderRequestOptions
+): Promise<ProviderVideoResult> {
+  const started = Date.now();
+  const conn = connect(modelId, options, request.slot);
+  const url = `${conn.baseUrl}/interactions`;
+  const body = buildGoogleVideoBody(modelId, request);
+  const rawRequest = {
+    url,
+    method: "POST",
+    headers: redactedHeaders({ ...conn.headers, "x-goog-api-key": "[REDACTED]" }),
+    body,
+  };
+  const created = await conn.retry(async (): Promise<Exchange> => {
+    const r = await conn.call(
+      url,
+      { method: "POST", headers: conn.headers, body: JSON.stringify(body) },
+      "The Google video request",
+      "the video may still be made at Google (interaction not known yet)"
+    );
+    const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
+    throwGoogleHttpError(r.status, url, text, modelId, r.headers);
+    return {
+      reply: parseInteraction(text, r.status, url, modelId),
+      status: r.status,
+      statusText: r.res.statusText,
+      headers: r.headers,
+    };
+  });
+  return finishInteraction(conn, created, rawRequest, request, started, modelId, options?.signal);
+}
+
+/** Fetches a Gemini Omni interaction again by its id (the `jobId` of an error), waits while it is still running, and reads its clip, without making a new one. */
+export async function googleResumeVideo(
+  modelId: string,
+  job: ProviderVideoResumeRequest,
+  options?: ProviderRequestOptions
+): Promise<ProviderVideoResult> {
+  const started = Date.now();
+  const conn = connect(modelId, options, job.slot);
+  const url = `${conn.baseUrl}/interactions/${encodeURIComponent(job.jobId)}`;
+  const getHeaders: Record<string, string> = { ...conn.headers };
+  delete getHeaders["Content-Type"];
+  const rawRequest = {
+    url,
+    method: "GET",
+    headers: redactedHeaders({ ...getHeaders, "x-goog-api-key": "[REDACTED]" }),
+    body: undefined,
+  };
+  const fetched = await pollJob<Exchange>({
+    jobId: job.jobId,
+    what: "Google video interaction",
+    intervalMs: job.pollIntervalMs,
+    deadlineMs: job.deadlineMs,
+    signal: options?.signal ?? new AbortController().signal,
+    ...(job.onProgress ? { onProgress: job.onProgress } : {}),
+    poll: async () => {
+      const got = await conn.retry(async (): Promise<Exchange> => {
+        const r = await conn.call(url, { method: "GET", headers: getHeaders }, "The Google interaction check");
+        const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
+        throwGoogleHttpError(r.status, url, text, modelId, r.headers);
+        return {
+          reply: parseInteraction(text, r.status, url, modelId),
+          status: r.status,
+          statusText: r.res.statusText,
+          headers: r.headers,
+        };
+      });
+      return got.reply.status === "in_progress" ? { done: false, status: "in_progress" } : { done: true, value: got };
+    },
+  });
+  return finishInteraction(conn, fetched, rawRequest, job, started, modelId, options?.signal);
 }

@@ -16,5 +16,5 @@ Embeddings: `generateEmbedding` and its pieces. The supported models and their f
 - A value outside a model's limits is a problem (one `ValidationError` for all of them); a control the model does not have (`task` on OpenAI, a `title` outside Google) is a warning and is dropped. Nothing is guessed and nothing is silently changed. Token counts are not checked: the provider says when an input is too long.
 - Every reply is checked (count, finite non-empty numbers, one length) before it is used; an unusable one is a non-retryable `ProviderError`.
 - Cost: the provider's reported cost wins, else the table prices the reported tokens (per kind when split), else it is unknown (never 0, never a partial sum).
-- A failure stops the other requests; vectors that finished are on `error.partial.vectors`, aligned with the input.
+- A failure stops the other requests; vectors that finished are on `error.partial.vectors`, aligned with the input and re-normalized like a result's, and their usage on `error.partial.usage`. A budget stop counts the request that crossed the budget as finished: it was paid for.
 - Vectors of different models or lengths are not comparable: `cosineSimilarity` throws on different lengths.

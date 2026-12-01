@@ -2,7 +2,7 @@ import { describe, it, expect } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Agent, imageTool, ConfigError, ValidationError, BudgetExceededError, loadSessionDir } from "../src/index.ts";
+import { Agent, imageTool, ConfigError, ValidationError, BudgetExceededError, loadSessionDir, GeneratedImage } from "../src/index.ts";
 import { sessionDirFor } from "../src/session/store.ts";
 import { generateImage, imagePriceSource } from "../src/image/generate.ts";
 import { sseFrame } from "./helpers.ts";
@@ -53,7 +53,45 @@ describe("imageTool", () => {
     expect(report.workers[0]!.cost.totalUsd).toBeCloseTo(0.25, 6);
   });
 
-  it("never overwrites: a second picture with the same prompt gets the next number", async () => {
+  it("never overwrites, also when two calls save at the same time: each claims its own name first", async () => {
+    const dir = path.join(tmp(), "new", "images"); // made on the first save
+    const make = imageTool({ model: OR, dir, defaults: { apiKey: "k", fetch: imageFetch([]) } });
+    // a save that takes a moment (as one in another process can): both calls pick a name before either file is written
+    const save = GeneratedImage.prototype.save;
+    GeneratedImage.prototype.save = async function (this: GeneratedImage, file: string) {
+      await new Promise((r) => setTimeout(r, 10));
+      return save.call(this, file);
+    };
+    try {
+      const [a, b] = await Promise.all([make.execute({ prompt: "Logo" }, {} as never), make.execute({ prompt: "Logo" }, {} as never)]);
+      expect([a, b].sort()).toEqual([`Saved: ${path.join(dir, "logo-1.png")}`, `Saved: ${path.join(dir, "logo-2.png")}`]);
+    } finally {
+      GeneratedImage.prototype.save = save;
+    }
+    expect(fs.readdirSync(dir).sort()).toEqual(["logo-1.png", "logo-2.png"]);
+    expect(fs.readFileSync(path.join(dir, "logo-2.png"))).toEqual(Buffer.from(PNG));
+    fs.writeFileSync(path.join(dir, "logo-3.png"), "someone else's");
+    await make.execute({ prompt: "Logo" }, {} as never);
+    expect(fs.readFileSync(path.join(dir, "logo-3.png"), "utf8")).toBe("someone else's"); // a file that is there is never replaced
+    expect(fs.readFileSync(path.join(dir, "logo-4.png"))).toEqual(Buffer.from(PNG));
+  });
+
+  it("a save that fails leaves no empty file behind", async () => {
+    const dir = tmp();
+    const make = imageTool({ model: OR, dir, defaults: { apiKey: "k", fetch: imageFetch([]) } });
+    const save = GeneratedImage.prototype.save;
+    GeneratedImage.prototype.save = async () => {
+      throw new Error("disk full");
+    };
+    try {
+      await expect(make.execute({ prompt: "Logo" }, {} as never)).rejects.toThrow("disk full");
+    } finally {
+      GeneratedImage.prototype.save = save;
+    }
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("a second picture with the same prompt in one run gets the next number", async () => {
     const dir = tmp();
     const agent = agentWith(imageTool({ model: OR, dir, defaults: { apiKey: "k", fetch: imageFetch([]) } }), [{ prompt: "Logo" }, { prompt: "Logo" }]);
     await agent.run("draw twice");

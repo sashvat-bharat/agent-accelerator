@@ -40,7 +40,7 @@ Its predecessor `gemini-omni-1.1-flash` is not supported. Google reroutes it to 
 `openrouter/<vendor>/<model>` works for every model on OpenRouter's public list (`GET https://openrouter.ai/api/v1/videos/models`, no key needed).
 
 - The SDK reads the list the first time you use one, saves it in `<home>/catalog/openrouter-videos.json` and refreshes it every 12 hours.
-- A failed refresh keeps the old copy and is not retried for 10 minutes. `catalog_refresh: "off"` never downloads.
+- A failed refresh keeps the old copy and is not retried for 10 minutes. With no copy yet, the same error is thrown again for those 10 minutes, without another download. The list is read from the `base_urls.openrouter` address when you set one. `catalog_refresh: "off"` never downloads.
 - Only models that make a video from a prompt are kept. The list also holds upscalers, editors and avatar makers, which are skipped.
 - `listVideoModels("openrouter")` is empty until the list was read once. `await refreshOpenRouterVideoModels()` reads it on demand.
 
@@ -97,11 +97,14 @@ An edit takes the prompt only:
 - Pictures and clips cannot be added to it.
 - A length, tier or ratio is sent only when you ask again. Otherwise the edit keeps the clip's own length.
 - A clip can only be edited by the model that made it, and only when it came from `generateVideo` (or `resumeVideo`). Anything else is a `ValidationError`.
+- Google edits a clip of at most 15 s. A prompt that extends the clip can take a longer one: Google reads its last 10 s, and a clip grows to 30 s at most. Both are an `edit()` told apart by your prompt, so the SDK does not refuse a longer clip. Google answers an edit it cannot make with an error. `listVideoModels()` shows the limit as `limits.inputVideoSeconds`.
 - Google keeps the interaction for later edits only while it is stored. The SDK never turns storing off, and Google's own retention limits apply.
 
 ## Resuming a job
 
-A timeout or an abort does not cancel a job at the provider. For OpenRouter the error carries `jobId`, and `resumeVideo` asks for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one:
+A timeout or an abort does not cancel a job at the provider. For OpenRouter the error carries `jobId`, and `resumeVideo` asks for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one.
+
+On Google the job is the interaction. A 1080p or 4K clip comes as a file that is checked until it is ready and then downloaded. When that check or download fails, the clip was already made and paid for: the error carries `jobId` (the interaction id), and `resumeVideo` reads the interaction again and downloads its clip, without making a new one.
 
 ```ts
 import { generateVideo, resumeVideo, TimeoutError } from "agent-accelerator";
@@ -120,7 +123,7 @@ try {
 }
 ```
 
-`resumeVideo` takes `model`, `jobId`, the connection options, `signal`, `timeoutMs`, `pollIntervalMs`, `onProgress`, `budget` and `captureRaw`. Google answers in one request, so it has no job to resume (a `ConfigError`).
+`resumeVideo` takes `model`, `jobId`, the connection options, `signal`, `timeoutMs`, `pollIntervalMs`, `onProgress`, `budget` and `captureRaw`. Its result reports the cost of the job, which was billed once, when it was made.
 
 ## The result
 
@@ -140,7 +143,8 @@ try {
 
 - A reply with no video (a refusal) is a non-retryable `ProviderError` that carries the model's words.
 - On a timeout or an abort a job already running at the provider is **not cancelled and may keep billing**. The error carries `error.jobId` so you can find it; a timeout is a `TimeoutError`, an abort an `AbortError`.
-- A call that holds the `concurrency` governor's slot holds it until the job ends.
+- On Google, every error after the interaction exists (a failed interaction, a file that failed, a file check or download that failed or timed out) carries `error.jobId`, the interaction id.
+- Under the `concurrency` setting, a video call holds a slot only while one of its requests is running: the job's create request, each status or file check, and the download. The waits between checks hold none, so a job that takes minutes does not block chat calls to the same provider. Google's create request lasts as long as Google takes to make the clip.
 - A cost over `budget.maxCostUsd` after the video was made throws a `BudgetExceededError` with the finished clip on `error.partial.video`: it was paid for.
 
 Errors: `ConfigError` (unknown model, missing key), `ModelNotAllowedError`, `ValidationError`, `SecurityPolicyError` (a local path outside `fileAccess.roots`), `BudgetExceededError`, `TimeoutError`, `ProviderError`, `AbortError`.

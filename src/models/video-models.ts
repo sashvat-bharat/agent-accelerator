@@ -72,7 +72,11 @@ export interface VideoModelInfo {
   };
   /** Limits as the provider states them (unset = not stated). */
   limits?: {
-    /** Longest video the model takes to edit or extend, in seconds. */
+    /**
+     * Longest clip the model edits, in seconds (Google 1.2: 15 s, checked 1 Dec 2026). For reference: an extension may take a longer
+     * clip (Google reads its last 10 s, up to 30 s in all), and an edit and an extension are the same `continueFrom` call told apart
+     * by the prompt, so the SDK does not refuse a longer clip.
+     */
     inputVideoSeconds?: number;
     /** Two fixed frames (first and last) allow at most this many seconds. */
     framePairMaxSeconds?: number;

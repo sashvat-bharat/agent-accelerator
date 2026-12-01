@@ -115,7 +115,7 @@ const designer = new Agent({
 });
 ```
 
-- The tool saves each picture as `<words-of-the-prompt>-<n>.<ext>`, never overwriting, and tells the model the paths.
+- The tool saves each picture as `<words-of-the-prompt>-<n>.<ext>` and tells the model the paths. It never overwrites a file, also when two calls, or two programs sharing the folder, save a picture with the same prompt at the same time: each one claims its own name before it writes.
 - An `allow` option becomes an enum of what that model accepts.
 - A wrong setup (an unsupported model, an `allow` entry the model lacks, `defaults` it cannot take) throws when the tool is created.
 - Past `maxImages`, the model is told the limit is used up, and nothing more is requested.
@@ -162,6 +162,6 @@ A `GeneratedImage` has `bytes`, `mimeType`, `base64`, `dataUrl`, `extension`, `s
 | `ProviderError` | The provider failed, or returned no picture (the reason is in the message). A call that returns always has at least one picture. |
 | `TimeoutError`, `AbortError` | `timeoutMs` passed, or `signal` aborted. |
 
-When one of several parallel requests fails, the others are aborted (so they stop billing), the original error is thrown, and the pictures that had finished are on `error.partial.images`.
+When one of several parallel requests fails, the others are aborted (so they stop billing), the original error is thrown, and the pictures that had finished are on `error.partial.images`, with their usage and cost on `error.partial.usage`. A stop by `budget.maxCostUsd` works the same way. The request that crossed the budget was paid for, so its pictures are there too. A picture from `error.partial.images` works like any other, `edit()` included.
 
 A runnable demo (offline, no key) is in [`examples/17-image-generation.ts`](../../examples/17-image-generation.ts).

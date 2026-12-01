@@ -15,14 +15,18 @@ import {
   runScheduledAction,
   skipScheduledAction,
   deleteScheduledAction,
+  SCHEDULED_RETRY_DELAYS_MS,
   type Scheduler,
 } from "../src/scheduler/scheduler.ts";
+import { RUN_RETRY_DELAYS_MS } from "../src/agent/agent.ts";
 import { createScheduledActionsTool } from "../src/scheduler/tool.ts";
 import { resolveHome } from "../src/utils/home.ts";
 import { scheduledRunTimeoutMs } from "../src/agent/worker.ts";
 import {
   readDeliveries,
+  readDeliveriesIndexed,
   readRun,
+  readTask,
   readTasks,
   indexSize,
   clearIndex,
@@ -137,7 +141,17 @@ const offs: Array<() => void> = [];
 /** The scheduler holds agents weakly, so tests keep every Agent they build referenced. */
 const alive: Agent[] = [];
 
+const realScheduledDelays = [...SCHEDULED_RETRY_DELAYS_MS];
+const realRunDelays = [...RUN_RETRY_DELAYS_MS];
+// Every retry wait (the scheduler's and the worker's own run retries) becomes `ms`, put back after each test.
+const fastRetries = (...ms: number[]): void => {
+  SCHEDULED_RETRY_DELAYS_MS.splice(0, SCHEDULED_RETRY_DELAYS_MS.length, ...(ms.length > 0 ? ms : [1, 1, 1]));
+  RUN_RETRY_DELAYS_MS.splice(0, RUN_RETRY_DELAYS_MS.length, 1, 1, 1, 1);
+};
+
 afterEach(() => {
+  SCHEDULED_RETRY_DELAYS_MS.splice(0, SCHEDULED_RETRY_DELAYS_MS.length, ...realScheduledDelays);
+  RUN_RETRY_DELAYS_MS.splice(0, RUN_RETRY_DELAYS_MS.length, ...realRunDelays);
   resetSchedulers();
   alive.length = 0;
   for (const off of offs.splice(0)) off();
@@ -145,6 +159,8 @@ afterEach(() => {
 });
 
 const badReply = () => new Response(JSON.stringify({ error: { message: "nope" } }), { status: 400 });
+// A failure that may pass. The worker retries a run 3 times by itself (`runRetries`), so one failed attempt is 4 of these.
+const busyReply = () => new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503 });
 
 
 const until = async (cond: () => boolean): Promise<void> => {
@@ -317,6 +333,57 @@ describe("scheduled actions store", () => {
     fs.writeFileSync(path.join(dir, "task.json"), "{not json");
     expect(readTasks(h.home)).toEqual([]);
     expect(fs.readdirSync(dir).some((f) => f.startsWith("task.json.corrupt-"))).toBe(true);
+    expect(codes()).toContain("scheduled_action.store_corrupt");
+  });
+
+  it("moves a damaged file aside only under the action's mutex: a file another process wrote meanwhile is kept", () => {
+    const h = harness();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input());
+    const dir = path.join(h.home, "scheduled", rec.id);
+    const entry = (n: number) => ({ id: rec.id, file: `${rec.id}/run-${n}.md`, status: "ok" as const, readyAt: iso(14, 0), deliverAt: iso(14, n) });
+    editTask(h.home, (t) => void (t.name = "Saved")); // task.json.bak now holds a good copy
+    updateDeliveries(h.home, rec.id, (p) => void p.push(entry(1)));
+    updateDeliveries(h.home, rec.id, (p) => void p.push(entry(2))); // delivery.json.bak too
+    const realRead = fs.readFileSync;
+    // A hand edit damaged `file`; the reader sees the damage, and before it can move the file aside another process writes a good one.
+    const race = (file: string, good: string, read: () => unknown): unknown => {
+      fs.writeFileSync(file, "{damaged");
+      let once = false;
+      const spy = spyOn(fs, "readFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+        const text = realRead(p, o as BufferEncoding);
+        if (!once && String(p) === file) {
+          once = true;
+          fs.writeFileSync(file, good);
+        }
+        return text;
+      }) as typeof fs.readFileSync);
+      try {
+        return read();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const taskFile = path.join(dir, "task.json");
+    const goodTask = realRead(taskFile, "utf8").replace('"Saved"', '"Written meanwhile"');
+    expect(race(taskFile, goodTask, () => readTask(h.home, rec.id)?.name)).toBe("Written meanwhile");
+    const deliveryFile = path.join(dir, "delivery.json");
+    const goodDeliveries = JSON.stringify({ version: 2, pending: [entry(1), entry(2), entry(3)] });
+    expect(race(deliveryFile, goodDeliveries, () => readDeliveries(h.home).length)).toBe(3);
+    expect(race(deliveryFile, goodDeliveries, () => readDeliveriesIndexed(h.home).length)).toBe(3);
+    expect(fs.readdirSync(dir).filter((f) => f.includes(".corrupt-"))).toEqual([]); // nothing good was moved aside
+    expect(realRead(taskFile, "utf8")).toContain("Written meanwhile");
+  });
+
+  it("a change under the mutex moves a damaged task.json aside itself and goes on from its backup", () => {
+    const h = harness();
+    const { codes } = capture();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input());
+    editTask(h.home, (t) => void (t.name = "Saved")); // task.json.bak now holds a good copy
+    const dir = path.join(h.home, "scheduled", rec.id);
+    fs.writeFileSync(path.join(dir, "task.json"), "{damaged");
+    expect(updateTask(h.home, rec.id, (t) => t?.name)).toBe("Check Portfolio"); // the backup is the version before "Saved"
+    expect(fs.readdirSync(dir).some((f) => f.startsWith("task.json.corrupt-"))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "task.json"), "utf8")).task.name).toBe("Check Portfolio");
     expect(codes()).toContain("scheduled_action.store_corrupt");
   });
 
@@ -496,15 +563,105 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
     expect(readDeliveries(h.home)[0]).toMatchObject({ deliverAt: iso(19, 0), readyAt: iso(19, 30) });
   });
 
-  it("retries a failed run while there is still time before delivery", async () => {
+  it("a run that ends after another process took the action over leaves that process's run alone", async () => {
     const h = harness();
-    const { fn, calls } = mockFetch((n) => (n === 1 ? badReply() : chatReply("second try")));
+    const g = gate();
+    const { fn, calls } = mockFetch(async () => (await g.open, chatReply()));
+    createScheduledAction(h.agent(fn), input({ repeatEvery: "00:01:00" }));
+    h.set(18, 50);
+    h.s.tick();
+    await until(() => calls.length === 1);
+    // This process stalled for over a minute: another one recovered the action and is cooking its own run now.
+    editTask(h.home, (t) => void (t.current = { cookStartedAt: iso(18, 52), deliverAt: iso(19, 0) }));
+    g.release();
+    await h.settle();
+    expect(readTasks(h.home)[0]).toMatchObject({ state: "cooking", current: { cookStartedAt: iso(18, 52) } });
+    expect(readDeliveries(h.home)).toHaveLength(1); // this run's own result is still saved
+  });
+
+  it("retries a run that failed for a transient reason, after a growing wait, while there is still time before delivery", async () => {
+    fastRetries(40, 80, 80);
+    const h = harness();
+    const times: number[] = [];
+    const { fn, calls } = mockFetch((n) => (times.push(Date.now()), n <= 8 ? busyReply() : chatReply("third try")));
+    createScheduledAction(h.agent(fn), input({ retries: 2 }));
+    h.set(18, 50);
+    h.s.tick();
+    await h.settle();
+    expect(calls).toHaveLength(9); // two failed attempts of 4 calls, then the third attempt
+    expect(times[4]! - times[3]!).toBeGreaterThanOrEqual(35); // the first wait
+    expect(times[8]! - times[7]!).toBeGreaterThanOrEqual(75); // the second, longer
+    expect(readDeliveries(h.home)[0]!.status).toBe("ok");
+  });
+
+  it("does not start a retry whose wait would end after the delivery time", async () => {
+    fastRetries(3_000);
+    const h = harness();
+    const { fn, calls } = mockFetch(() => (h.set(18, 59, 58), busyReply())); // 2 s before delivery, and the wait is 3 s
     createScheduledAction(h.agent(fn), input({ retries: 1 }));
     h.set(18, 50);
     h.s.tick();
     await h.settle();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4);
+    expect(readDeliveries(h.home)[0]!.status).toBe("failed");
+  });
+
+  it("never retries a run that failed for good: a bad request, or the run's own time limit", async () => {
+    fastRetries();
+    const h = harness();
+    const { fn, calls } = mockFetch(() => badReply());
+    createScheduledAction(h.agent(fn), input({ retries: 2 }));
+    h.set(18, 50);
+    h.s.tick();
+    await h.settle();
+    expect(calls).toHaveLength(1);
+    expect(readDeliveries(h.home)[0]!.status).toBe("failed");
+
+    const h2 = harness();
+    const slow = mockFetch(async () => (await Bun.sleep(60), chatReply()));
+    createScheduledAction(h2.agent(slow.fn), input({ retries: 2 }, { timeoutMs: 20 }));
+    h2.set(18, 50);
+    h2.s.tick();
+    await h2.settle();
+    expect(slow.calls).toHaveLength(1);
+    expect(fs.readFileSync(path.join(h2.home, "scheduled", readDeliveries(h2.home)[0]!.file), "utf8")).toContain("timed out after 20ms");
+  });
+
+  it("a run started by hand retries too, within its run time limit instead of a delivery time", async () => {
+    fastRetries();
+    const h = harness();
+    const { fn, calls } = mockFetch((n) => (n <= 4 ? busyReply() : chatReply("second try")));
+    const agent = h.agent(fn);
+    const rec = agent.scheduled.create(input({ retries: 1 }));
+    agent.scheduled.run(rec.id);
+    await h.settle();
+    expect(calls).toHaveLength(5);
     expect(readDeliveries(h.home)[0]!.status).toBe("ok");
+
+    // its time limit has passed when the first attempt fails: no retry
+    const h2 = harness();
+    const late = mockFetch(() => (h2.set(15, 0, 2), busyReply()));
+    const agent2 = h2.agent(late.fn);
+    const rec2 = agent2.scheduled.create(input({ retries: 1 }, { timeoutMs: 1000 }));
+    agent2.scheduled.run(rec2.id);
+    await h2.settle();
+    expect(late.calls).toHaveLength(4);
+    expect(readDeliveries(h2.home)[0]!.status).toBe("failed");
+  });
+
+  it("a delete during the wait before a retry ends the run at once, with no run file", async () => {
+    fastRetries(60_000);
+    const h = harness();
+    const { fn, calls } = mockFetch(() => busyReply());
+    const rec = createScheduledAction(h.agent(fn), input({ retries: 1 }));
+    h.set(18, 50);
+    h.s.tick();
+    await until(() => calls.length === 4);
+    await Bun.sleep(5); // the first attempt has failed and the run waits for its retry
+    expect(await deleteScheduledAction(rec.id, { home: h.home, force: true })).toEqual({ ok: true });
+    await h.settle();
+    expect(calls).toHaveLength(4);
+    expect(readDeliveries(h.home)).toEqual([]);
   });
 
   it("the run header records the run's exact spending, like usageReport does for workers", async () => {
@@ -563,8 +720,9 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
         }),
         { status: 200 }
       );
-    // Attempt 1: a tool turn (15 tokens), then the provider rejects the next call. Attempt 2: a plain answer (15 tokens).
-    const { fn } = mockFetch((n) => (n === 1 ? toolTurn() : n === 2 ? badReply() : chatReply()));
+    // Attempt 1: a tool turn (15 tokens), then the provider is busy for the next call and the worker's 3 run retries. Attempt 2: a plain answer (15 tokens).
+    fastRetries();
+    const { fn } = mockFetch((n) => (n === 1 ? toolTurn() : n <= 5 ? busyReply() : chatReply()));
     createScheduledAction(h.agent(fn), input({ retries: 1 }));
     h.set(18, 50);
     h.s.tick();
@@ -584,17 +742,18 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
   });
 
   it("records a failed run (file + delivery) when no time is left to retry", async () => {
+    fastRetries();
     const h = harness();
     const { codes, of } = capture();
     const { fn, calls } = mockFetch(() => {
       h.set(19, 1); // delivery time passes while the first attempt fails
-      return badReply();
+      return busyReply();
     });
     const rec = createScheduledAction(h.agent(fn), input({ retries: 2 }));
     h.set(18, 50);
     h.s.tick();
     await h.settle();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(4); // one attempt, the worker's own run retries included
     expect(codes()).toContain("scheduled_action.failed"); // at once, not at delivery
     const file = `${rec.id}/26-october-2026.md`;
     const text = fs.readFileSync(path.join(h.home, "scheduled", file), "utf8");
@@ -838,6 +997,40 @@ describe("scheduler tick reads", () => {
   };
   const liveNames = (h: Harness): string[] => (h.s as any).snapshot().live.map((t: any) => t.name);
 
+  it("a due delivery that another process must deliver is not read again from task.json on every tick", () => {
+    const h = harness();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input({ timeToDeliver: "05:07:00" }));
+    editTask(h.home, (t) => void (t.agent = "Elsewhere")); // its Agent lives in another process
+    updateDeliveries(h.home, rec.id, (p) => void p.push({ id: rec.id, file: `${rec.id}/run.md`, status: "ok", readyAt: iso(14, 0), deliverAt: iso(14, 0) }));
+    backdate(h.home, 3600);
+    h.set(15, 0, 5);
+    h.s.tick(); // fills the index
+    const spy = spyOn(fs, "readFileSync");
+    try {
+      for (let s = 6; s < 9; s++) {
+        h.set(15, 0, s);
+        h.s.tick();
+      }
+      expect(spy.mock.calls.filter((c) => /(task|delivery)\.json$/.test(String(c[0])))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readDeliveries(h.home)).toHaveLength(1); // still waiting for its owner
+  });
+
+  it("a due delivery of an invalid record still waits for the process that owns the action", () => {
+    const h = harness();
+    const rec = createScheduledAction(h.agent(mockFetch(() => chatReply()).fn), input({ timeToDeliver: "05:07:00" }));
+    editTask(h.home, (t) => {
+      t.agent = "Elsewhere";
+      (t as { tools: unknown }).tools = "not a list"; // a hand edit made the record invalid
+    });
+    updateDeliveries(h.home, rec.id, (p) => void p.push({ id: rec.id, file: `${rec.id}/run.md`, status: "ok", readyAt: iso(14, 0), deliverAt: iso(14, 0) }));
+    h.set(15, 0, 5);
+    h.s.tick();
+    expect(readDeliveries(h.home)).toHaveLength(1);
+  });
+
   it("an idle tick over unchanged files reads none of them (the index serves them)", () => {
     const h = harness();
     const agent = h.agent(mockFetch(() => chatReply()).fn);
@@ -1013,6 +1206,69 @@ describe("scheduler startup sweep", () => {
     expect(of("scheduled_action.missed")[0]!.data).toMatchObject({ reason: "interrupted", onMissed: "skip" });
     expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(19, 0, 0, 27) });
     expect(calls).toHaveLength(0);
+  });
+
+  describe("a run overdue while the process runs (the machine slept)", () => {
+    // An hourly action (delivery 19:00, cooking from 18:50); the first tick at 15:00 has passed, then nothing ticks until 22:00:30.
+    const asleep = (onMissed?: "skip" | "run") => {
+      const h = harness();
+      const m = mockFetch(() => chatReply());
+      const rec = createScheduledAction(h.agent(m.fn), input({ repeatEvery: "00:01:00", ...(onMissed ? { onMissed } : {}) }));
+      h.s.tick();
+      const events = capture();
+      h.set(22, 0, 30);
+      return { h, rec, calls: m.calls, ...events };
+    };
+
+    it("is missed (reason process_down, as after a restart), and without onMissed it waits for run_now or skip", async () => {
+      const { h, calls, of } = asleep();
+      h.s.tick();
+      await h.settle();
+      h.s.tick();
+      expect(of("scheduled_action.missed").map((e) => e.data)).toEqual([expect.objectContaining({ reason: "process_down" })]);
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "missed" });
+      expect(calls).toHaveLength(0);
+    });
+
+    it("onMissed run: runs once and moves to the next time ahead, never once per tick for each passed hour", async () => {
+      const { h, calls, of } = asleep("run");
+      for (let i = 0; i < 4; i++) {
+        h.s.tick();
+        await h.settle();
+      }
+      expect(calls).toHaveLength(1);
+      expect(of("scheduled_action.missed")[0]!.data).toMatchObject({ reason: "process_down", onMissed: "run" });
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(23, 0), lastRun: { status: "ok", late: true } });
+    });
+
+    it("onMissed skip: moves to the next time ahead without running", () => {
+      const { h, calls, codes } = asleep("skip");
+      h.s.tick();
+      expect(codes()).toEqual(["scheduled_action.missed", "scheduled_action.skipped"]);
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(23, 0) });
+      expect(calls).toHaveLength(0);
+    });
+
+    it("a tick that comes up to a minute after the delivery time still starts the run", async () => {
+      const h = harness();
+      const { fn, calls } = mockFetch(() => chatReply());
+      createScheduledAction(h.agent(fn), input({ repeatEvery: "00:01:00" }));
+      h.s.tick();
+      h.set(19, 0, 45);
+      h.s.tick();
+      await h.settle();
+      expect(calls).toHaveLength(1);
+      expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(20, 0) });
+
+      const h2 = harness();
+      const late = mockFetch(() => chatReply());
+      createScheduledAction(h2.agent(late.fn), input({ repeatEvery: "00:01:00" }));
+      h2.s.tick();
+      h2.set(19, 1, 30);
+      h2.s.tick();
+      expect(late.calls).toHaveLength(0);
+      expect(readTasks(h2.home)[0]).toMatchObject({ state: "missed" });
+    });
   });
 
   it("without onMissed a missed run still waits for run_now or skip", () => {

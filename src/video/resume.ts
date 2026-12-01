@@ -1,7 +1,9 @@
 /**
- * `resumeVideo`: waits for a video job that already exists. A timeout or an abort does not cancel a job at the provider (OpenRouter
+ * `resumeVideo`: fetches a video job that already exists. A timeout or an abort does not cancel a job at the provider (OpenRouter
  * has no cancel), so the job usually finishes by itself; the error that ended the call carries its `jobId`, and this function asks
- * for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one.
+ * for that job again, polls it to the end and downloads the file, without submitting (or paying for) a new one. On Google the job is
+ * the interaction: an error after it finished (a 1080p or 4K clip whose file wait or download failed) carries its id, and this
+ * function reads the interaction again and downloads its clip.
  */
 import { getVideoModel, unsupportedVideoModelReason } from "../models/video-models.ts";
 import { ensureOpenRouterVideoModels } from "../models/openrouter-videos.ts";
@@ -12,13 +14,14 @@ import { providerOptionsFrom } from "../utils/provider-call.ts";
 import { ConfigError, ValidationError, abortErrorFor } from "../types/errors.ts";
 import type { ResumeVideoOptions } from "../types/video.ts";
 import { finishVideo, inheritFrom } from "./finish.ts";
+import { withAbortGrace } from "./poll.ts";
 import type { VideoResult } from "./result.ts";
 
 const DEFAULT_TIMEOUT_MS = 600_000;
 const DEFAULT_POLL_MS = 10_000;
 
 /**
- * Waits for the video job `jobId` of an OpenRouter video model and returns its `VideoResult` (the clip, its reported cost, the job id).
+ * Waits for the video job `jobId` of an OpenRouter or Google video model and returns its `VideoResult` (the clip, its cost, the job id).
  * Throws what `generateVideo` throws while waiting (`TimeoutError`, `AbortError`, `ProviderError` for a failed, cancelled or expired
  * job; each carries `jobId`), `ConfigError` for an unknown model or a provider that has no jobs to resume, and `ValidationError` for
  * a job id that is not a string.
@@ -34,9 +37,7 @@ export async function resumeVideo(opts: ResumeVideoOptions): Promise<VideoResult
   assertModelAllowed(def.provider, def.id);
   const provider = getProvider(def.provider);
   if (!provider.resumeVideo)
-    throw new ConfigError(
-      `[Agent Accelerator] ${def.provider} makes a video in one request, so there is no job to resume. Only OpenRouter video jobs can be resumed.`
-    );
+    throw new ConfigError(`[Agent Accelerator] The ${def.provider} provider has no video jobs to resume.`);
   if (typeof opts.jobId !== "string" || opts.jobId.trim() === "")
     throw new ValidationError("[Agent Accelerator] jobId must be the job id string of an earlier video call.");
   const maxCost = opts.budget?.maxCostUsd;
@@ -56,17 +57,21 @@ export async function resumeVideo(opts: ResumeVideoOptions): Promise<VideoResult
   if (signal.aborted) throw abortErrorFor(signal, "Video generation aborted");
   const providerOptions = providerOptionsFrom(opts, Number.isFinite(deadlineMs) ? deadlineMs : 0);
   const started = Date.now();
-  const res = await withProviderSlot(def.provider, signal, () =>
-    provider.resumeVideo!(
-      def.id,
-      {
-        jobId: opts.jobId.trim(),
-        deadlineMs,
-        pollIntervalMs: pollMs,
-        ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-      },
-      { ...providerOptions, signal }
-    )
+  // The adapter holds a `concurrency` slot for each of its requests, never across the waits between polls. An abort goes to the adapter first so its error can carry the job id; only an adapter that ignores its signal is cut off, after a short grace.
+  const res = await withAbortGrace(
+    () =>
+      provider.resumeVideo!(
+        def.id,
+        {
+          jobId: opts.jobId.trim(),
+          deadlineMs,
+          pollIntervalMs: pollMs,
+          ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+          slot: (task) => withProviderSlot(def.provider, signal, task),
+        },
+        { ...providerOptions, signal }
+      ),
+    signal
   );
   return finishVideo({ def, res, maxCost, captureRaw: opts.captureRaw, inherit: inheritFrom(opts), started });
 }
