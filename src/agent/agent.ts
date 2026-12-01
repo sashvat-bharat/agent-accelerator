@@ -364,9 +364,10 @@ export class Agent {
       this.chat = new UsageLimit(chatCap);
       this.ownsChat = true;
     }
+    this.home = resolveHome(config.home);
     // Unified model resolution (shared with workers): supports
-    // ModelProviderInstance {model,apiKey,...} and ModelSpec {id,provider}.
-    const { modelStringOrSpec, rawModel } = resolveMainModel(config.model);
+    // ModelProviderInstance {model,apiKey,...} and ModelSpec {id,provider}; no model = the choice saved in this home.
+    const { modelStringOrSpec, rawModel } = resolveMainModel(config.model, this.home);
     this.modelStringOrSpec = modelStringOrSpec as string | ModelSpec;
     if ((config as { allowedModels?: unknown }).allowedModels !== undefined) {
       throw new ConfigError(
@@ -376,7 +377,7 @@ export class Agent {
     checkModelAllowed(modelStringOrSpec); // fail at construction, not at the first run
     const dynRaw = config.dynamicSubagents;
     // Unified worker-model chain: dynamicSubagents.model > subagentModel > saved or default worker model.
-    const dynModel = resolveDynamicModelInput(dynRaw, config.subagentModel);
+    const dynModel = resolveDynamicModelInput(dynRaw, config.subagentModel, this.home);
     this.subagentModel = dynModel;
     if (dynRaw) checkModelAllowed(dynModel); // the developer's worker model must be on the list too
     const dynEnabled = dynRaw ? (dynRaw.enabled ?? true) : false;
@@ -465,7 +466,6 @@ export class Agent {
           ? Math.max(1, Math.floor(config.maxTurns as number))
           : Infinity;
     this.sessionId = config.sessionId || createSessionId();
-    this.home = resolveHome(config.home);
     // `persist: {}` (neither dir nor file) means the default sessions folder under home.
     this.persistConfig =
       config.persist && !config.persist.dir && !config.persist.file

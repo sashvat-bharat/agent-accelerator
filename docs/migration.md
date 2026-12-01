@@ -2,6 +2,14 @@
 
 > What was removed or renamed, and what to use now. Everything that still works but has a better name is marked.
 
+## Upgrading to 0.9.9
+
+Written with the release's last commit.
+
+**Behavior that changed**
+
+- An `Agent` built with its own `home` now reads the saved model choice, `model` and `sub_agent_model`, from `configs.json` in that `home`. Before, it read the file of the process-wide home (`setHome()` or `.agent-accel/`), so every agent of the process got the same saved choice, whatever its `home`. `setModel` and `setSubAgentModel` take `{ home }` to save there: `setModel("google/gemini-4-argon", { home })`. Without it they still save in the process-wide home, which agents without their own `home` read as before. The settings in `configs.json` are still read from the process-wide home only.
+
 ## Upgrading to 0.9.8
 
 0.9.8 keeps paid results when a generator fails, and retries scheduled runs correctly. A budget stop of `generateImage` or `generateEmbedding` keeps every picture or vector that was paid for, a Google video whose download failed can be fetched again with `resumeVideo`, and a video job holds a provider slot only while one of its requests runs. Scheduled runs retry only failures that may pass, with a wait, and a run overdue after the machine slept follows its `onMissed` rule. Nothing was removed. One change throws where code used to run: a `refreshModelCatalog` `ttlMs` that is not a number above 0. If you read `error.partial` of a generator, use scheduled actions with `retries` or `onMissed`, set `concurrency` with video jobs, or run `bun run update-models` in a script, read the list below.

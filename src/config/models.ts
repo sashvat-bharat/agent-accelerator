@@ -199,8 +199,8 @@ export function assertModelAllowed(provider: string, id: string): void {
 
 type Choice = "model" | "sub_agent_model";
 
-// Checks a chosen model id against the list (when there is one) and saves it in the user's file; in: setModel and setSubAgentModel, out: the file.
-function saveChoice(field: Choice, id: string): void {
+// Checks a chosen model id against the list (when there is one) and saves it in the user's file of the given home; in: setModel and setSubAgentModel, out: the file.
+function saveChoice(field: Choice, id: string, home: string | undefined): void {
   const full = typeof id === "string" ? id.trim() : "";
   if (!full)
     throw new ConfigError(
@@ -211,22 +211,22 @@ function saveChoice(field: Choice, id: string): void {
       full,
       current.models.map((m) => m.model)
     );
-  saveUserFile((f) => void (f[field] = full));
+  saveUserFile((f) => void (f[field] = full), home);
 }
 
-/** Saves the user's choice of main model in `<home>/configs.json`; it must be on the program's list when there is one (else `ModelNotAllowedError`, nothing saved). Agents built without an explicit `model` use it. */
-export function setModel(id: string): void {
-  saveChoice("model", id);
+/** Saves the user's choice of main model in `<home>/configs.json` (`options.home`, else the process home); it must be on the program's list when there is one (else `ModelNotAllowedError`, nothing saved). Agents of that home built without an explicit `model` use it. */
+export function setModel(id: string, options?: { home?: string }): void {
+  saveChoice("model", id, options?.home);
 }
 
 /** Saves the user's choice of worker model (see {@link setModel}). */
-export function setSubAgentModel(id: string): void {
-  saveChoice("sub_agent_model", id);
+export function setSubAgentModel(id: string, options?: { home?: string }): void {
+  saveChoice("sub_agent_model", id, options?.home);
 }
 
-// The model to use when an Agent names none: the user's saved choice (if the list still has it), else the program's default; in: the worker core's fallback chains, out: `provider/model` or undefined.
-function chosen(field: Choice): string | undefined {
-  const saved = currentUserFile()[field];
+// The model to use when an Agent names none: the saved choice in the Agent's home (if the list still has it), else the program's default; in: the worker core's fallback chains, out: `provider/model` or undefined.
+function chosen(field: Choice, home: string | undefined): string | undefined {
+  const saved = currentUserFile(home)[field];
   if (saved && (!current || current.models.some((m) => m.model === saved))) return saved;
   if (saved)
     warnOnce(
@@ -237,12 +237,12 @@ function chosen(field: Choice): string | undefined {
   return current?.default[field];
 }
 
-/** The main model when none is given: saved choice, else the program's default, else `undefined`. Internal. */
-export function chosenModel(): string | undefined {
-  return chosen("model");
+/** The main model when none is given: the choice saved in `home` (an Agent's own, else the process home), else the program's default, else `undefined`. Internal. */
+export function chosenModel(home?: string): string | undefined {
+  return chosen("model", home);
 }
 
 /** The worker model when none is given (same rule). Internal. */
-export function chosenSubAgentModel(): string | undefined {
-  return chosen("sub_agent_model");
+export function chosenSubAgentModel(home?: string): string | undefined {
+  return chosen("sub_agent_model", home);
 }

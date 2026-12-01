@@ -16,7 +16,8 @@ import {
 } from "../src/index.ts";
 import { getSetting, resetConfigs } from "../src/config/settings.ts";
 import { chosenModel, chosenSubAgentModel, resetModels } from "../src/config/models.ts";
-import { invalidateUserFile } from "../src/config/user-file.ts";
+import { currentUserFile, invalidateUserFile } from "../src/config/user-file.ts";
+import { applyEditable } from "../src/agent/config-blocks.ts";
 
 let home = "";
 let events: Array<{ code: string; data: any }> = [];
@@ -219,6 +220,62 @@ describe("setModel / setSubAgentModel", () => {
     expect(new Agent({ ...base, dynamicSubagents: { enabled: true } }).subagentModel).toBe("groq/worker");
     setSubAgentModel("groq/other");
     expect(new Agent({ ...base, dynamicSubagents: { enabled: true } }).subagentModel).toBe("groq/other");
+  });
+});
+
+describe("an Agent's own home", () => {
+  const base = { apiKey: "k", baseUrl: "https://example.test/v1" };
+  const otherHome = () => path.join(path.dirname(home), "other");
+
+  test("an Agent reads the choice saved in its own home, never the process home's", () => {
+    setModels(models());
+    setModel("groq/other"); // the process home
+    const other = otherHome();
+    expect(new Agent({ ...base, home: other }).modelStringOrSpec).toBe("groq/main"); // nothing saved there: the default
+    setModel("groq/worker", { home: other });
+    setSubAgentModel("groq/main", { home: other });
+    expect(JSON.parse(fs.readFileSync(path.join(other, "configs.json"), "utf8"))).toEqual({
+      version: 1,
+      model: "groq/worker",
+      sub_agent_model: "groq/main",
+    });
+    expect(written()).toEqual({ version: 1, model: "groq/other" }); // the process home's file is untouched
+    const own = new Agent({ ...base, home: other, dynamicSubagents: { enabled: true } });
+    expect(own.modelStringOrSpec).toBe("groq/worker");
+    expect(own.subagentModel).toBe("groq/main");
+    const plain = new Agent({ ...base, dynamicSubagents: { enabled: true } });
+    expect(plain.modelStringOrSpec).toBe("groq/other");
+    expect(plain.subagentModel).toBe("groq/worker"); // the process home has no worker choice: the default
+  });
+
+  test("a choice for another home is checked against the list and refused the same way", () => {
+    setModels(models());
+    const other = otherHome();
+    expect(() => setModel("groq/nope", { home: other })).toThrow(ModelNotAllowedError);
+    expect(fs.existsSync(other)).toBe(false);
+  });
+
+  test("fromConfig compares providers using the model saved in the base's home", () => {
+    setModel("openai/gpt-6"); // the process home names another provider
+    const other = otherHome();
+    setModel("groq/first", { home: other });
+    const kept = applyEditable({ model: "groq/second" }, { apiKey: "k", home: other });
+    expect(kept.apiKey).toBe("k"); // groq -> groq: the developer's key stays
+    const dropped = applyEditable({ model: "groq/second" }, { apiKey: "k" });
+    expect(dropped.apiKey).toBeUndefined(); // openai -> groq: never sent to another provider
+  });
+
+  test("each home is read once; a home pushed out of the cache is read again", () => {
+    const first = otherHome();
+    setModel("groq/a", { home: first });
+    restart();
+    expect(currentUserFile(first).model).toBe("groq/a");
+    fs.writeFileSync(path.join(first, "configs.json"), JSON.stringify({ version: 1, model: "groq/b" }));
+    for (let i = 0; i < 10; i++) currentUserFile(path.join(path.dirname(home), `h${i}`));
+    expect(currentUserFile(first).model).toBe("groq/a"); // still cached: a hand edit waits for a restart
+    for (let i = 0; i < 70; i++) currentUserFile(path.join(path.dirname(home), `h${i}`));
+    expect(currentUserFile(first).model).toBe("groq/b"); // evicted, so read again
+    expect(fs.existsSync(path.join(path.dirname(home), "h0"))).toBe(false); // reading creates nothing
   });
 });
 
