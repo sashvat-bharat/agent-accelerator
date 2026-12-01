@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { generateVideo } from "../src/video/generate.ts";
+import { resumeVideo } from "../src/video/resume.ts";
 import { GeneratedVideo, VideoResult } from "../src/video/result.ts";
 import { getProvider } from "../src/providers/registry.ts";
 import { setHome } from "../src/utils/home.ts";
@@ -342,6 +343,21 @@ describe("generateVideo: abort", () => {
     const err = await generateVideo({ model: OMNI, prompt: "x", signal: ctl.signal }).catch((e) => e);
     expect(err.name).toBe("AbortError");
     expect(Date.now() - t).toBeLessThan(1000);
+  });
+
+  it("resumeVideo too: an abort rejects at once, even when the adapter never answers", async () => {
+    const google = getProvider("google") as { resumeVideo?: unknown };
+    google.resumeVideo = () => new Promise<ProviderVideoResult>(() => {}); // an adapter that ignores its signal
+    try {
+      const ctl = new AbortController();
+      setTimeout(() => ctl.abort(new Error("stop")), 10);
+      const t = Date.now();
+      const err = await resumeVideo({ model: OMNI, jobId: "v1_abc", apiKey: "k", signal: ctl.signal }).catch((e) => e);
+      expect([err.name, err.message]).toEqual(["AbortError", "stop"]);
+      expect(Date.now() - t).toBeLessThan(1000);
+    } finally {
+      Reflect.deleteProperty(google, "resumeVideo"); // back to the adapter's own method
+    }
   });
 
   it("the adapter's own error (with a job id) passes through untouched", async () => {

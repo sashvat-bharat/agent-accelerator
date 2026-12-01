@@ -97,6 +97,7 @@ An edit takes the prompt only:
 - Pictures and clips cannot be added to it.
 - A length, tier or ratio is sent only when you ask again. Otherwise the edit keeps the clip's own length.
 - A clip can only be edited by the model that made it, and only when it came from `generateVideo` (or `resumeVideo`). Anything else is a `ValidationError`.
+- Google edits a clip of at most 15 s. A prompt that extends the clip can take a longer one: Google reads its last 10 s, and a clip grows to 30 s at most. Both are an `edit()` told apart by your prompt, so the SDK does not refuse a longer clip. Google answers an edit it cannot make with an error. `listVideoModels()` shows the limit as `limits.inputVideoSeconds`.
 - Google keeps the interaction for later edits only while it is stored. The SDK never turns storing off, and Google's own retention limits apply.
 
 ## Resuming a job

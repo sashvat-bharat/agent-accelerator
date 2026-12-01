@@ -14,6 +14,7 @@ import { providerOptionsFrom } from "../utils/provider-call.ts";
 import { ConfigError, ValidationError, abortErrorFor } from "../types/errors.ts";
 import type { ResumeVideoOptions } from "../types/video.ts";
 import { finishVideo, inheritFrom } from "./finish.ts";
+import { withAbortGrace } from "./poll.ts";
 import type { VideoResult } from "./result.ts";
 
 const DEFAULT_TIMEOUT_MS = 600_000;
@@ -56,17 +57,21 @@ export async function resumeVideo(opts: ResumeVideoOptions): Promise<VideoResult
   if (signal.aborted) throw abortErrorFor(signal, "Video generation aborted");
   const providerOptions = providerOptionsFrom(opts, Number.isFinite(deadlineMs) ? deadlineMs : 0);
   const started = Date.now();
-  // The adapter holds a `concurrency` slot for each of its requests, never across the waits between polls.
-  const res = await provider.resumeVideo!(
-    def.id,
-    {
-      jobId: opts.jobId.trim(),
-      deadlineMs,
-      pollIntervalMs: pollMs,
-      ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-      slot: (task) => withProviderSlot(def.provider, signal, task),
-    },
-    { ...providerOptions, signal }
+  // The adapter holds a `concurrency` slot for each of its requests, never across the waits between polls. An abort goes to the adapter first so its error can carry the job id; only an adapter that ignores its signal is cut off, after a short grace.
+  const res = await withAbortGrace(
+    () =>
+      provider.resumeVideo!(
+        def.id,
+        {
+          jobId: opts.jobId.trim(),
+          deadlineMs,
+          pollIntervalMs: pollMs,
+          ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+          slot: (task) => withProviderSlot(def.provider, signal, task),
+        },
+        { ...providerOptions, signal }
+      ),
+    signal
   );
   return finishVideo({ def, res, maxCost, captureRaw: opts.captureRaw, inherit: inheritFrom(opts), started });
 }
