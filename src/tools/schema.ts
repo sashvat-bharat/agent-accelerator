@@ -138,12 +138,57 @@ function zod4JsonSchema(schema: Json, where: string): Json {
     try {
       return z.toJSONSchema(zodSchema, { io: "input" });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
+      const relaxed = coercedJsonSchema(zodSchema);
+      if ("schema" in relaxed) return relaxed.schema;
+      // Name the part that really cannot be carried (Zod's own message may name a coerced date, which is fine).
+      const reason = relaxed.refused
+        ? `a z.${relaxed.refused}() part cannot be represented in JSON Schema`
+        : error instanceof Error
+          ? error.message
+          : String(error);
       throw new ValidationError(
         `[Agent Accelerator] The Zod schema of ${where} cannot be converted to JSON Schema for the model: ${reason}. Use types JSON can carry (a date as z.iso.datetime() or z.string(), a bigint as z.number() or z.string(), no z.custom, z.map or z.set), or give a JSON Schema yourself (a tool's \`parameters\`, or a JSON Schema as the output schema).`
       );
     }
   }
+}
+
+/** Keys that describe a schema without constraining it: a part with only these says nothing about its type. */
+const METADATA_KEYS = new Set([
+  "description",
+  "title",
+  "examples",
+  "default",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "$comment",
+  "$id",
+  "id",
+]);
+
+// The input-side JSON Schema of a Zod 4 schema whose only parts JSON cannot carry are coerced dates and bigints (`z.coerce.date()`, `z.coerce.bigint()`): they parse a string, so the model is asked for one (an ISO date-time for a date); else `refused` names the first other part that cannot be carried (a part Zod left without a type, other than z.any and z.unknown); in: zod4JsonSchema, after both strict passes failed, out: the schema or the refused part's Zod type.
+function coercedJsonSchema(zodSchema: z.ZodType): { schema: Json } | { refused: string } {
+  let refused: string | undefined;
+  const converted = z.toJSONSchema(zodSchema, {
+    io: "input",
+    unrepresentable: "any",
+    override: (ctx) => {
+      const def = at(at(ctx.zodSchema, "_zod"), "def");
+      const type = String(at(def, "type"));
+      const target = ctx.jsonSchema as Json;
+      if ((type === "date" || type === "bigint") && at(def, "coerce") === true) {
+        const kept = Object.fromEntries(Object.entries(target).filter(([key]) => METADATA_KEYS.has(key)));
+        for (const key of Object.keys(target)) delete target[key];
+        Object.assign(target, type === "date" ? { type: "string", format: "date-time" } : { type: "string" }, kept);
+        return;
+      }
+      // Zod leaves a part it cannot carry without a type ({} plus any description); z.any and z.unknown are typeless on purpose.
+      const typeless = Object.keys(target).every((key) => METADATA_KEYS.has(key));
+      if (refused === undefined && typeless && !["any", "unknown", "lazy"].includes(type)) refused = type;
+    },
+  });
+  return refused === undefined ? { schema: converted } : { refused };
 }
 
 // The object schema read from a non-Zod-4 schema's shape (Zod 3 and look-alikes), best effort; undefined when it has no readable object shape; in: zodToJsonSchema, out: a schema or undefined.
