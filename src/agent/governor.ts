@@ -6,7 +6,7 @@
  */
 import { readRetryAfterMs } from "../utils/retry.ts";
 import { telemetryBus } from "../telemetry.ts";
-import { getSetting } from "../config/settings.ts";
+import { getSetting, onSettingsChange } from "../config/settings.ts";
 import { abortErrorFor } from "../types/errors.ts";
 
 /** What the governor limits; every key is optional and unset means unlimited. */
@@ -50,7 +50,7 @@ const MAX_PAUSE_MS = 60_000;
 
 /** FIFO limiter: grants slots in arrival order, per provider and overall. */
 export class Governor {
-  private readonly max: number;
+  private max = Infinity;
   private readonly per = new Map<string, number>();
   private active = 0;
   private readonly activeBy = new Map<string, number>();
@@ -63,8 +63,19 @@ export class Governor {
     limits: GovernorLimits = {},
     private readonly clock: GovernorClock = realClock
   ) {
+    this.setLimits(limits);
+  }
+
+  /** Applies new limits in place: running calls keep their slots and count against them, waiting calls keep their place and start as soon as the new limits allow, and a 429 pause holds; with no limit left, every waiting call starts and pauses end. */
+  setLimits(limits: GovernorLimits): void {
     this.max = limitOf(limits.maxRequests);
+    this.per.clear();
     for (const [provider, n] of Object.entries(limits.perProvider ?? {})) this.per.set(provider, limitOf(n));
+    if (!this.limited) {
+      this.dispose();
+      this.pausedUntil.clear();
+    }
+    this.pump();
   }
 
   /** True when any limit is set (an unlimited governor never queues). */
@@ -79,7 +90,7 @@ export class Governor {
 
   /** Stops new calls to `provider` from starting for `ms` (never shortens an earlier pause); calls already running are not touched. In: a 429 with a Retry-After, out: the queue resumes by itself. */
   pause(provider: string, ms: number): void {
-    if (!(Number.isFinite(ms) && ms > 0)) return;
+    if (!this.limited || !(Number.isFinite(ms) && ms > 0)) return; // off until a limit is set, pauses included
     const until = this.clock.now() + Math.min(ms, MAX_PAUSE_MS);
     if (until <= (this.pausedUntil.get(provider) ?? 0)) return;
     this.pausedUntil.set(provider, until);
@@ -128,7 +139,12 @@ export class Governor {
     );
   }
 
-  // Takes the slot for `provider` and returns its release, which does something only the first time; in: acquire and pump, out: the release function.
+  /** Counts a call to `provider` that starts at once, without a limit check (no limit is set), and returns its release; a limit set later counts it. In: withProviderSlot. */
+  track(provider: string): () => void {
+    return this.take(provider);
+  }
+
+  // Takes the slot for `provider` and returns its release, which does something only the first time; in: acquire, track and pump, out: the release function.
   private take(provider: string): () => void {
     this.active++;
     this.activeBy.set(provider, (this.activeBy.get(provider) ?? 0) + 1);
@@ -189,9 +205,17 @@ function rateLimitWaitMs(err: unknown): number | undefined {
   return readRetryAfterMs(err);
 }
 
-// The governor the `concurrency` setting asks for, rebuilt only when that setting changes; a pinned one (tests) wins.
+// The ONE governor of the process, whose limits follow the `concurrency` setting (applied in place, so running calls, the line and pauses carry over); a pinned one (tests) wins.
 let pinned: Governor | undefined;
-let fromSettings: { key: string; governor: Governor } | undefined;
+let shared = new Governor();
+let appliedKey = "null";
+
+/** Starts over with a fresh governor that follows the setting, forgetting calls a test left open on purpose (a simulated crash); tests only. */
+export function resetGovernor(): void {
+  shared.dispose();
+  shared = new Governor();
+  appliedKey = "null";
+}
 
 /** Pins the governor to explicit limits and clock (tests only); `undefined` goes back to the `concurrency` setting. */
 export function setGovernorLimits(limits: GovernorLimits | undefined, clock?: GovernorClock): void {
@@ -204,14 +228,14 @@ export function getGovernor(): Governor {
   if (pinned) return pinned;
   const c = getSetting("concurrency") as { max_requests?: number; per_provider?: Record<string, number> } | undefined;
   const key = JSON.stringify(c ?? null);
-  if (fromSettings?.key !== key) {
-    fromSettings = {
-      key,
-      governor: new Governor(c ? { maxRequests: c.max_requests, perProvider: c.per_provider } : {}),
-    };
+  if (appliedKey !== key) {
+    appliedKey = key;
+    shared.setLimits(c ? { maxRequests: c.max_requests, perProvider: c.per_provider } : {});
   }
-  return fromSettings.governor;
+  return shared;
 }
+// A changed setting reaches the waiting calls at once (a raised limit lets them start), not only at the next call.
+onSettingsChange(() => void getGovernor());
 
 /**
  * Runs `task` while holding a slot of `provider` and releases it when the task ends, fails or is aborted. With no limit
@@ -224,8 +248,7 @@ export async function withProviderSlot<T>(
   task: () => Promise<T>
 ): Promise<T> {
   const governor = getGovernor();
-  if (!governor.limited) return task();
-  const release = await governor.acquire(provider, signal);
+  const release = governor.limited ? await governor.acquire(provider, signal) : governor.track(provider); // counted either way, so a limit set while it runs counts it
   try {
     return await task();
   } catch (err) {

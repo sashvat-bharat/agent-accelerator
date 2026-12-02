@@ -90,10 +90,10 @@ describe("catalog lookups do not bleed across providers", () => {
     expect(getModelFromCatalog("google", "gemini-3.5-flash-lite")).toBeDefined();
   });
 
-  it("custom-prefix cost stays unknown (0) while the hosted model is priced", () => {
+  it("custom-prefix cost stays unknown (undefined) while the hosted model is priced", () => {
     const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000, totalTokens: 2_000_000 };
     expect(computeSessionTurnCost(usage, "openai/gpt-5")).toBeGreaterThan(0);
-    expect(computeSessionTurnCost(usage, "ollama/gpt-5")).toBe(0);
+    expect(computeSessionTurnCost(usage, "ollama/gpt-5")).toBeUndefined();
   });
 
   it("thinking validation for a custom prefix is permissive (no borrowed reasoning flags)", () => {

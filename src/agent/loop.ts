@@ -44,6 +44,7 @@ import { noteProviderTurn, normalizeStructuredOutput, parseStructuredOutput } fr
 import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
+import { isTimerDelay } from "../utils/timer.ts";
 
 /** One mid-session steer request buffered while a run is active. */
 export interface SteerEntry {
@@ -298,6 +299,9 @@ function warnMaxTurnsHit(agentName: string | undefined, maxTurns: number, pendin
  * directly after the assistant message that issued the calls. A prior abort or
  * crash can leave any of these in history, so the repair:
  * - re-emits every result immediately after its assistant message, in call order;
+ * - turns a tool message written as a plain string (an imported or hand-built
+ *   history has no part id) into the result of the next unanswered call of its
+ *   tool, in order (an unnamed one answers any tool);
  * - synthesizes an error result for calls that never got one (e.g. `interrupt()`
  *   fired before the tools ran), at that same position;
  * - drops results whose id the model never issued.
@@ -307,9 +311,15 @@ export function ensureToolPairing(context: AgentContext, prompts: Prompts = DEFA
   try {
     type ToolResultPart = Extract<ContentPart, { type: "tool_result" }>;
     const messages = context.messages;
-    // Pass 1: queue every existing result part by id (document order).
+    // Pass 1: queue every existing result part by id, and every plain-string tool answer by tool name (document order).
     const results = new Map<string, Array<{ part: ToolResultPart; message: (typeof messages)[number] }>>();
+    const plain = new Map<string, string[]>(); // tool name ("" = unnamed) -> its plain-string answers
     for (const m of messages) {
+      if (m?.role === "tool" && typeof m.content === "string") {
+        const key = typeof m.name === "string" ? m.name : "";
+        plain.set(key, [...(plain.get(key) ?? []), m.content]);
+        continue;
+      }
       if (m?.role !== "tool" || !Array.isArray(m.content)) continue;
       for (const p of m.content) {
         if (p && p.type === "tool_result" && typeof p.id === "string" && p.id) {
@@ -328,13 +338,16 @@ export function ensureToolPairing(context: AgentContext, prompts: Prompts = DEFA
       for (const p of m.content) {
         if (!p || p.type !== "tool_call" || typeof p.id !== "string" || !p.id) continue;
         const hit = results.get(p.id)?.shift();
+        const name = typeof p.name === "string" ? p.name : "tool";
+        const answer = hit ? undefined : (plain.get(name)?.shift() ?? plain.get("")?.shift());
         if (hit) {
           // Reuse the original message object when it carried exactly this result.
           rebuilt.push(
             hit.message.content.length === 1 ? hit.message : { role: "tool", name: hit.part.name, content: [hit.part] }
           );
+        } else if (answer !== undefined) {
+          rebuilt.push({ role: "tool", name, content: [{ type: "tool_result", id: p.id, name, result: answer }] });
         } else {
-          const name = typeof p.name === "string" ? p.name : "tool";
           traceToolEvent("call_interrupted", "warn", { id: p.id, name }, {});
           rebuilt.push({
             role: "tool",
@@ -468,7 +481,7 @@ function checkDeadline(startTime: number, deadlineMs: number): void {
 
 // Races one provider call against the request timeout (a TimeoutError), clearing its timer either way; in: runAgentLoop, out: the call's result.
 async function generateWithTimeout<T>(task: () => Promise<T>, timeoutMs: number): Promise<T> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs === Infinity) return task();
+  if (!isTimerDelay(timeoutMs)) return task(); // off: 0, Infinity, or longer than a timer can wait
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeoutP = new Promise<never>((_, reject) => {
@@ -866,7 +879,7 @@ async function executeToolCallsWithRepeatGuard(options: {
   };
 }
 
-/** Tool calls of the LAST assistant message that have no result in the conversation yet (a crash or interrupt cut them off). */
+/** Tool calls of the LAST assistant message that have no result in the conversation yet (a crash or interrupt cut them off); a plain-string tool message answers the next call of its tool, as in `ensureToolPairing`. */
 export function unfinishedToolCalls(messages: AgentContext["messages"]): ToolCallRecord[] {
   let lastAssistant = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -878,13 +891,29 @@ export function unfinishedToolCalls(messages: AgentContext["messages"]): ToolCal
   const calls = lastAssistant < 0 ? [] : messages[lastAssistant]!.content;
   if (!Array.isArray(calls)) return [];
   const answered = new Set<string>();
+  const plain = new Map<string, number>(); // tool name ("" = unnamed) -> plain-string answers, as ensureToolPairing pairs them
   for (const m of messages.slice(lastAssistant + 1)) {
+    if (m.role === "tool" && typeof m.content === "string") {
+      const key = typeof m.name === "string" ? m.name : "";
+      plain.set(key, (plain.get(key) ?? 0) + 1);
+    }
     if (m.role !== "tool" || !Array.isArray(m.content)) continue;
     for (const p of m.content) if (p.type === "tool_result") answered.add(p.id);
   }
+  // Takes one plain-string answer for a call of tool `name` (its own first, then an unnamed one); false when none is left.
+  const takePlain = (name: string): boolean => {
+    for (const key of [name, ""]) {
+      const left = plain.get(key) ?? 0;
+      if (left > 0) {
+        plain.set(key, left - 1);
+        return true;
+      }
+    }
+    return false;
+  };
   const open: ToolCallRecord[] = [];
   for (const p of calls) {
-    if (p.type === "tool_call" && !answered.has(p.id)) {
+    if (p.type === "tool_call" && !answered.has(p.id) && !takePlain(p.name)) {
       open.push({
         id: p.id,
         name: p.name,
@@ -1449,23 +1478,22 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
                   ? streamLimits.firstByteTimeoutMs
                   : streamLimits.streamIdleTimeoutMs;
               let timer: ReturnType<typeof setTimeout> | undefined;
-              const timeoutP =
-                Number.isFinite(waitMs) && waitMs !== Infinity && waitMs > 0
-                  ? new Promise<never>((_, reject) => {
-                      timer = setTimeout(() => {
-                        reject(
-                          new TimeoutError(
-                            `[Agent Accelerator] Stream ${first ? "first-byte" : "idle"} timed out after ${waitMs}ms.`
-                          )
-                        );
-                      }, waitMs);
-                      try {
-                        timer.unref?.();
-                      } catch {
-                        // why: cancelling or releasing something that is already closed is harmless.
-                      }
-                    })
-                  : null;
+              const timeoutP = isTimerDelay(waitMs)
+                ? new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => {
+                      reject(
+                        new TimeoutError(
+                          `[Agent Accelerator] Stream ${first ? "first-byte" : "idle"} timed out after ${waitMs}ms.`
+                        )
+                      );
+                    }, waitMs);
+                    try {
+                      timer.unref?.();
+                    } catch {
+                      // why: cancelling or releasing something that is already closed is harmless.
+                    }
+                  })
+                : null;
               try {
                 const nextP = it.next();
                 const res = timeoutP ? await Promise.race([nextP, timeoutP]) : await nextP;

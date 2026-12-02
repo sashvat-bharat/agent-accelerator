@@ -7,7 +7,9 @@
  */
 import { toConciseProviderError } from "../utils/errors.ts";
 import { noop } from "../utils/noop.ts";
+import { beforeFirst } from "../utils/text.ts";
 import { CHAT_REPLY_LIMIT, ERROR_BODY_LIMIT, readTextCapped } from "../utils/body.ts";
+import { isTimerDelay } from "../utils/timer.ts";
 import { getApiKey } from "../utils/env.ts";
 import { baseUrlSetting } from "../config/settings.ts";
 import { safeStringify } from "../utils/serialization.ts";
@@ -17,9 +19,11 @@ import { redactHeadersCentral } from "../utils/cache.ts";
 import { TRUNCATED_ARGS_KEY, isTruncatedArguments } from "../types/tool.ts";
 import { SSEParser } from "../streaming/sse-parser.ts";
 import type { AssistantMessageEventStream } from "../streaming/event-stream.ts";
+import type { Message } from "../types/message.ts";
 import { AgentResponse } from "../types/response.ts";
-import { TimeoutError, abortError } from "../types/errors.ts";
+import { ProviderError, TimeoutError, abortError } from "../types/errors.ts";
 import { DEFAULT_BASE_URLS } from "./base-urls.ts";
+import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.ts";
 
 /** The arguments of a tool call as an object: a JSON text is parsed and an object (some OpenAI-compatible servers send one) is taken as it is; anything else becomes the truncated-arguments marker, which always holds text. */
 export function parseArguments(raw: unknown): Record<string, unknown> {
@@ -241,12 +245,12 @@ export function isTimeoutError(error: unknown): boolean {
   return (error as { name?: unknown } | null)?.name === "TimeoutError";
 }
 
-/** Merges a parent signal with a timeout into one effective signal; the timer aborts it with a TimeoutError, the parent with its own reason. Caller must call cleanup when the request settles so the timer never holds the loop open. */
+/** Merges a parent signal with a timeout into one effective signal; the timer aborts it with a TimeoutError, the parent with its own reason. No timeout (unset, 0, `Infinity`, past the timer maximum) returns the parent as is. Caller must call cleanup when the request settles: it stops the timer and takes the listener off the parent, which outlives the request (a run's signal). */
 export function combinedSignal(
   signal?: AbortSignal,
   timeoutMs?: number
 ): { signal: AbortSignal | undefined; cleanup: () => void } {
-  if (timeoutMs === undefined) return { signal, cleanup: noop };
+  if (!isTimerDelay(timeoutMs)) return { signal, cleanup: noop };
   const ctrl = new AbortController();
   const timer = setTimeout(() => {
     try {
@@ -260,33 +264,55 @@ export function combinedSignal(
   } catch {
     // why: cancelling or releasing something that is already closed is harmless.
   }
-  const cleanup = () => {
+  const onParentAbort = () => {
+    cleanup();
     try {
-      clearTimeout(timer);
+      ctrl.abort(signal?.reason);
     } catch {
       // why: cancelling or releasing something that is already closed is harmless.
     }
   };
-  if (signal) {
-    if (signal.aborted) {
-      cleanup();
-      ctrl.abort(signal.reason); // the caller's reason survives (`interrupt(new Error("..."))`)
-    } else {
-      signal.addEventListener(
-        "abort",
-        () => {
-          cleanup();
-          try {
-            ctrl.abort(signal.reason);
-          } catch {
-            // why: cancelling or releasing something that is already closed is harmless.
-          }
-        },
-        { once: true }
-      );
+  const cleanup = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onParentAbort);
+  };
+  if (signal?.aborted) {
+    cleanup();
+    ctrl.abort(signal.reason); // the caller's reason survives (`interrupt(new Error("..."))`)
+  } else signal?.addEventListener("abort", onParentAbort, { once: true });
+  return { signal: ctrl.signal, cleanup };
+}
+
+/** A MIME type lower-cased and without parameters (`application/pdf; charset=binary` -> `application/pdf`), `undefined` when empty; in: the adapters' and the modality check's type comparisons, out: the bare type. */
+export function bareMime(mime: string | undefined): string | undefined {
+  return mime ? beforeFirst(mime, ";").trim().toLowerCase() || undefined : undefined;
+}
+
+/** The assistant tool-call ids of a history, queued per tool name in order: a tool message whose content is a plain string (an imported or hand-built history) has no part id, so it takes the next id of its tool's queue; in: the Chat Completions history builders, out: the queues they `shift()`. */
+export function callIdsByName(messages: Message[]): Map<string, string[]> {
+  const queues = new Map<string, string[]>();
+  for (const m of messages) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type !== "tool_call") continue;
+      const queue = queues.get(part.name) ?? [];
+      queue.push(part.callId || part.id);
+      queues.set(part.name, queue);
     }
   }
-  return { signal: ctrl.signal, cleanup };
+  return queues;
+}
+
+/** The headers of every Google request (chat, images, videos, embeddings, decisions): the client headers `User-Agent` and `x-goog-api-client` and the caller's headers (`buildSessionHeaders`, no session-affinity headers: Google keeps context through the interaction chain), JSON unless the caller set a content type, and the key as `x-goog-api-key` (never `?key=` in a URL, which would reach logs; a proxy's `"unused"` key leaves the caller's own auth alone); out: the header record. */
+export function googleHeaders(
+  options: { headers?: Record<string, string> } | undefined,
+  apiKey: string
+): Record<string, string> {
+  const headers = buildSessionHeaders("google", options?.headers, undefined);
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type"))
+    headers["Content-Type"] = "application/json";
+  if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+  return headers;
 }
 
 /** Crypto-backed tool-call id, no Math.random primary. */
@@ -297,24 +323,24 @@ export function newToolCallId(prefix = "call"): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// The header names that carry a key or token by themselves: the usual bearer one, Cloudflare AI Gateway's, Anthropic's and Azure's key headers, and Google's.
+const AUTH_HEADERS: ReadonlySet<string> = new Set([
+  "authorization",
+  "cf-aig-authorization",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+]);
+
 /**
- * True when custom headers already carry auth (proxy/Copilot flows).
- * Case-insensitive, non-empty `Authorization` or `cf-aig-authorization`.
- * Callers return `"unused"` instead of throwing missing-key.
+ * True when custom headers already carry auth (a proxy or gateway): a non-empty `Authorization`, `cf-aig-authorization`,
+ * `x-api-key`, `api-key` or `x-goog-api-key`, any case. Callers return `"unused"` instead of throwing missing-key.
  */
 export function hasAuthHeader(headers: Record<string, string> | undefined): boolean {
   if (!headers) return false;
-  for (const [k, v] of Object.entries(headers)) {
-    const lower = k.toLowerCase();
-    if (
-      (lower === "authorization" || lower === "cf-aig-authorization") &&
-      typeof v === "string" &&
-      v.trim().length > 0
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return Object.entries(headers).some(
+    ([k, v]) => AUTH_HEADERS.has(k.toLowerCase()) && typeof v === "string" && v.trim().length > 0
+  );
 }
 
 /** True for truncated streamed tool args (the `__truncated_raw` marker from `parseStreamedToolArguments`). */
@@ -342,26 +368,32 @@ export function shortHashId(value: string): string {
 }
 
 /**
- * Clamps a tool-call ID to the 40-char OpenAI limit (pi `api/openai-completions.ts:1194`).
- * Pipe IDs (`callId|itemId`) become `callId_itemHash`; overlong IDs truncate
- * with hash suffix. Plain IDs pass through (truncated if needed).
+ * An id made safe for a wire that takes `[a-zA-Z0-9_-]` and at most `max` characters (and, with `noTrailingUnderscore`,
+ * no `_` at the end). A valid id is sent as it is. Any other keeps its readable part (other characters as `_`, cut to
+ * leave room) plus `_` and a hash of the whole id, so two ids that differ only where the change happened (`a.b` and
+ * `a_b`, `call_1` and `call_1_`, a long shared start) never become one. An empty id is `fallback`. A call and its result
+ * go through it alike, so they still pair. In: the adapters' history builders and stream parsers, out: the wire id.
  */
+export function wireSafeId(
+  id: string,
+  max: number,
+  fallback: string,
+  options?: { noTrailingUnderscore?: boolean }
+): string {
+  const raw = String(id ?? "");
+  if (raw === "") return fallback;
+  const valid =
+    raw.length <= max && /^[a-zA-Z0-9_-]+$/.test(raw) && !(options?.noTrailingUnderscore && raw.endsWith("_"));
+  if (valid) return raw;
+  const hash = shortHashId(raw);
+  let readable = raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, max - hash.length - 1);
+  if (options?.noTrailingUnderscore) readable = readable.replace(/_+$/, "");
+  return `${readable || fallback.slice(0, max - hash.length - 1)}_${hash}`;
+}
+
+/** A tool-call id within the 40-character Chat Completions limit (`wireSafeId`: a `callId|itemId` pipe or another character outside `[a-zA-Z0-9_-]`, or a longer id, gets a hash of the whole id, so ids never merge); empty is `call_unknown`. */
 export function clampToolCallId(id: string): string {
-  const clean = String(id ?? "").replace(/[^a-zA-Z0-9_-]/g, "_");
-  if (!clean.includes("|")) {
-    if (clean.length <= 40) return clean || "call_unknown";
-    // A hard cut would give two long ids with the same first 40 characters the same id; a hash of the whole id keeps them apart.
-    const hash = shortHashId(id);
-    return `${clean.slice(0, 40 - hash.length - 1)}_${hash}`;
-  }
-  const sep = clean.indexOf("|");
-  const callId = clean.slice(0, sep).replace(/_+$/, "") || "call";
-  const itemId = clean.slice(sep + 1).replace(/_+$/, "");
-  const combined = itemId ? `${callId}_${itemId}` : callId;
-  if (combined.length <= 40) return combined;
-  const hash = shortHashId(id).slice(0, 8);
-  const prefix = callId.slice(0, Math.max(1, 40 - hash.length - 1));
-  return `${prefix}_${hash}`;
+  return wireSafeId(id, 40, "call_unknown");
 }
 
 // The finish reason of a turn that produced tool calls: `tool_calls`, except that a turn cut off by the output limit (`length`) keeps saying so when one of its calls was cut mid-JSON; in: the wire finish reason + the assembled calls, out: each streaming adapter.
@@ -546,7 +578,7 @@ export async function withAbortTimer<T>(
   ms: number | undefined,
   run: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
-  if (!ms || ms <= 0) return run(controller.signal);
+  if (!isTimerDelay(ms)) return run(controller.signal);
   const attempt = new AbortController();
   const timer = setTimeout(() => {
     try {
@@ -562,7 +594,7 @@ export async function withAbortTimer<T>(
   }
 }
 
-// Reads an SSE response body to its end, handing each `data:` payload to `onData`; stops with an AbortError as soon as the stream is aborted or cancelled (cancelling the body, whose rejection is absorbed); in: the opened Response body of an SSE adapter, out: calls to onData.
+// Reads an SSE response body to its end, handing each `data:` payload to `onData`; stops with an AbortError as soon as the stream is aborted or cancelled, and with a non-retryable ProviderError when one event grows past the chat reply cap (64 MB); on any early end (abort, `onData` throwing, the cap) it cancels the body so the connection closes at once; in: the opened Response body of an SSE adapter, out: calls to onData.
 export async function readSseData(
   body: ReadableStream<Uint8Array>,
   linked: AbortController,
@@ -573,25 +605,32 @@ export async function readSseData(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const abort = (): Error => abortError("Stream aborted");
-  linked.signal.addEventListener("abort", () => void reader.cancel().catch(noop), { once: true }); // an aborted body is already errored: its cancel() rejects, and nobody else listens
-  while (true) {
-    if (linked.signal.aborted || eventStream.isCancelled()) {
+  const onAbort = (): void => void reader.cancel().catch(noop); // an aborted body is already errored: its cancel() rejects, and nobody else listens
+  linked.signal.addEventListener("abort", onAbort, { once: true });
+  let finished = false;
+  try {
+    while (true) {
+      if (linked.signal.aborted || eventStream.isCancelled()) throw abort();
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (const m of parser.feed(decoder.decode(value, { stream: true }))) onData(m.data);
+      if (parser.pendingLength() > CHAT_REPLY_LIMIT)
+        throw new ProviderError(
+          `[Agent Accelerator] One event of the provider's stream is larger than ${CHAT_REPLY_LIMIT / 1024 / 1024} MB, so the stream was stopped.`,
+          { retryable: false }
+        );
+    }
+    for (const m of parser.flush()) onData(m.data);
+    finished = true;
+  } finally {
+    linked.signal.removeEventListener("abort", onAbort);
+    if (finished) {
       try {
-        await reader.cancel();
+        reader.releaseLock();
       } catch {
         // why: cancelling or releasing something that is already closed is harmless.
       }
-      throw abort();
-    }
-    const { done, value } = await reader.read();
-    if (done) break;
-    for (const m of parser.feed(decoder.decode(value, { stream: true }))) onData(m.data);
-  }
-  for (const m of parser.flush()) onData(m.data);
-  try {
-    reader.releaseLock();
-  } catch {
-    // why: cancelling or releasing something that is already closed is harmless.
+    } else await reader.cancel().catch(noop); // the connection closes now, not when the body is collected
   }
   if (linked.signal.aborted || eventStream.isCancelled()) throw abort();
 }

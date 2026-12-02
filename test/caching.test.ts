@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { buildSessionHeaders } from "../src/utils/headers.ts";
 import { setAttribution, getAttribution } from "../src/utils/headers.ts";
+import pkg from "../package.json";
 
 describe("Caching & Session Affinity", () => {
   it("should generate proper session headers for OpenRouter (x-session-id)", () => {
@@ -31,7 +32,7 @@ describe("Caching & Session Affinity", () => {
   it("should generate proper headers for Google (x-goog-api-client & session headers)", () => {
     const sessionId = "session_goog_777";
     const headers = buildSessionHeaders("google", undefined, sessionId);
-    expect(headers["x-goog-api-client"]).toBe("agent-accel/1.0");
+    expect(headers["x-goog-api-client"]).toBe(`agent-accelerator/${pkg.version}`);
     expect(headers["x-session-id"]).toBe(sessionId);
     expect(headers["x-client-request-id"]).toBe(sessionId);
   });

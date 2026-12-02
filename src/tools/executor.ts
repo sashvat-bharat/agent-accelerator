@@ -16,6 +16,7 @@ import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
 import { TOOL_IDENTITY } from "./tool.ts";
 import { zodToJsonSchema } from "./schema.ts";
+import { isTimerDelay } from "../utils/timer.ts";
 
 export interface ExecuteToolsOptions {
   tools: Record<string, ToolDefinition>;
@@ -518,7 +519,7 @@ async function executeAttempt(
     if (onSettled) running.then(onSettled, onSettled);
     return running;
   };
-  if (!timeoutMs || timeoutMs <= 0) return raceAbort(start(context), context.signal);
+  if (!isTimerDelay(timeoutMs)) return raceAbort(start(context), context.signal); // off: unset, 0, Infinity, or longer than a timer can wait
   return executeWithTimeout(start, context, timeoutMs);
 }
 

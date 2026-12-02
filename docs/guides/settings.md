@@ -39,10 +39,10 @@ All are optional, written in snake_case. A whole object is replaced, never merge
 | Key | Value |
 |---|---|
 | `usage_limit`, `scheduled_action_budget` | `{ max_cost_usd?, max_total_tokens? }`. Numbers above 0, at least one. The same caps as the Agent options `usageLimit` and `dynamicSubagents.scheduledActionBudget`. |
-| `concurrency` | `{ max_requests?, per_provider?: { google: 4 } }`. Whole numbers of 1 or more. See [Limits and retries](limits-and-retries.md#limit-calls-that-run-at-once). |
+| `concurrency` | `{ max_requests?, per_provider?: { google: 4 } }`. Whole numbers of 1 or more. Provider names are read in any case, and `gemini` as `google`. See [Limits and retries](limits-and-retries.md#limit-calls-that-run-at-once). |
 | `catalog_refresh` | `"on"` or `"off"`. Whether the model catalog refreshes itself. |
 | `catalog_cache_dir`, `models_dev_sha256` | The catalog cache folder, and a 64-character hex checksum that pins the download. |
-| `base_urls` | An http(s) address per provider or custom prefix, such as `{ openai: "https://host/v1", ollama: "http://localhost:11434/v1" }`. The defaults are `https://generativelanguage.googleapis.com/v1beta` for `google`, `https://api.openai.com/v1` for `openai`, `https://api.anthropic.com/v1` for `anthropic` and `https://openrouter.ai/api/v1` for `openrouter`. A custom prefix has no default. |
+| `base_urls` | An http(s) address per provider or custom prefix, such as `{ openai: "https://host/v1", ollama: "http://localhost:11434/v1" }`. Provider names are read in any case, and `gemini` as `google`; two keys for one provider are an error. The defaults are `https://generativelanguage.googleapis.com/v1beta` for `google`, `https://api.openai.com/v1` for `openai`, `https://api.anthropic.com/v1` for `anthropic` and `https://openrouter.ai/api/v1` for `openrouter`. A custom prefix has no default. |
 | `openrouter` | `{ order?, only?, ignore?, allow_fallbacks?, require_parameters?, zdr?, data_collection?, sort?, parallel_tool_calls?, reasoning_exclude?, user? }`. OpenRouter request options. |
 | `compat` | `{ no_stream_options?, no_session_headers? }`. Opt-outs for strict OpenAI-compatible services. |
 
@@ -63,7 +63,8 @@ All are optional, written in snake_case. A whole object is replaced, never merge
 
 - It holds the chosen `model` and `sub_agent_model` (see [Allowed models](allowed-models.md)) and the values of editable settings.
 - The folder is created on the first write. Reading creates nothing. With no file, the SDK uses your defaults.
-- It is read once per process, and again when `setHome()` changes the home. A hand edit takes effect the next time the program starts. It lives in the process-wide home (`setHome()` or `.agent-accel/`), not in an agent's own `home`.
+- It is read once per home and process, and again when `setHome()` changes the home. A hand edit takes effect the next time the program starts.
+- The settings are read from the process-wide home (`setHome()` or `.agent-accel/`). The saved models are read from each agent's own `home` when it has one: see [Allowed models](allowed-models.md#the-users-choice).
 - Writes are durable: `fsync`, a `.bak` of the last good file, and an atomic rename, under a short lock that reads the file first. Processes that share a home do not lose each other's changes, and a crash leaves the old file or the new one. If the file cannot be written, `setConfig` throws `ConfigError` and changes nothing.
 - A damaged file is set aside as `configs.json.corrupt-<time>`. The last good version is restored from `.bak` when there is one (`config.file_restored`). Otherwise the defaults apply (`config.file_invalid`). A file with another `version` is ignored and left in place.
 - A hand edit that your program does not allow is ignored, with a `config.file_ignored_key` warning. Its `data.reason` is `unknown`, `invalid` or `hidden`, and your value wins. Unknown keys are kept when the file is rewritten.

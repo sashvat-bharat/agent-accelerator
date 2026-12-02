@@ -8,6 +8,8 @@ The SDK talks to every provider with plain `fetch`. Your code is the same for al
 
 The adapter uses the Interactions API (`POST {baseUrl}/interactions`, streaming with `?alt=sse`).
 
+- **Headers.** Every Google request (chat, pictures, videos, embeddings, decisions) sends the key as `x-goog-api-key`, never in the URL. It also sends `User-Agent: Agent-Accelerator/<version>` and `x-goog-api-client: agent-accelerator/<version>`, like the other adapters' requests, and your `headers`. A header you set yourself wins. A browser sends neither client header. No session-affinity header is sent: Google keeps the conversation through the interaction chain.
+
 - **History** is chained on Google's side with `previous_interaction_id`. If the conversation switches to another provider or model, or the chain has expired, the SDK sends the full history again. Each assistant turn keeps Google's raw output steps, so a resent history is identical to what Google produced, thought signatures included. That keeps the reasoning and the cache prefix intact.
 - **Thinking** is sent as `thinking_level` (`minimal`, `low`, `medium` or `high`). `xhigh` and `max` become `high`, `none` and `dynamic` are left out. Reasoning summaries are switched on whenever thinking is on.
 - **Stream endings.** Only `interaction.completed` ends a stream. A stream that stops before it with nothing in it, or while a tool call is still being written (its `step.stop` never came), fails as a retryable `incomplete_stream`, and its tool calls never run. A cut text answer keeps its text, but the next turn sends the full history instead of continuing the unfinished interaction. A call cut off by the output limit never runs, and its saved step holds `{}`.
@@ -26,7 +28,7 @@ The adapter uses the Responses API (`POST {baseUrl}/responses`).
 - **Cache.** `prompt_cache_key` (at most 64 characters) pins requests to one cache. Cache reads and, from GPT-5.6, cache writes are reported in `usage`. A write is priced at the catalog's `cache_write` price, which is the `30m` rate, so a `12h` write costs about twice as much and the estimate is low.
 - **Service tier** `flex` or `priority` is passed as `service_tier`.
 - **Stream endings** are read as they come: `response.incomplete` (finish reason `length`, or `refusal` when the content filter cut it), `response.failed` and `error`. The codes `server_error` and `rate_limit_exceeded` are retryable and the others are not. Reasoning summaries arrive as `thinking`. The final `response.completed` carries the whole reply: its text and its function calls fill what an unreadable stream event lost (the app gets a missing end of the text as one more `text_delta`), and a streamed call is never dropped.
-- **Tool call ids** from other providers are made valid (letters, digits, `_` and `-`, at most 64 characters, a hash when cut), the same way on the call and on its result.
+- **Tool call ids** from other providers are made valid (letters, digits, `_` and `-`, at most 64 characters, no `_` at the end), the same way on the call and on its result. A valid id is sent as it is. An id that has to change keeps its readable part plus a hash of the whole id, so two ids never become one (`call_1` and `call_1_`, `a.b` and `a_b`). Anthropic does the same within 64 characters, and Chat Completions (OpenRouter and OpenAI-compatible services) within 40.
 - **Not sent:** `temperature`, `top_p`, and anything that chains conversations. `max_output_tokens` is sent when you set it. A `video` part is rejected before the network.
 
 ## Anthropic
@@ -71,7 +73,7 @@ const groq = ensureCustomProvider("groq", {
 console.log(groq.id, getProvider("groq") === groq);
 ```
 
-- The adapter is created once per prefix. A second `ensureCustomProvider` with another `baseUrl` throws a `ConfigError`.
+- The adapter is created once per prefix, with the `baseUrl` and `apiKey` you pass (both optional; without them it reads `base_urls.<prefix>` and `<PREFIX>_API_KEY`). It never changes afterwards: a later call with another `baseUrl` or `apiKey` throws a `ConfigError`. A model that names the prefix first creates the adapter without them, so call `ensureCustomProvider` before any agent uses the prefix.
 - It sends no `session_id` or `prompt_cache_key`, because strict services reject unknown fields. Affinity goes in headers only.
 - Thinking text is read from `reasoning_details` blocks (`text` or `summary`), else `reasoning_content` (DeepSeek, vLLM, Qwen), else `reasoning`, the same way on `run()` and `stream()`. It is shown only, never sent back.
 - Streamed tool calls are placed by their `index`. A piece without one continues the current call, unless it carries a new id: then it is the next call, so parallel calls from a server that sends no index stay apart.

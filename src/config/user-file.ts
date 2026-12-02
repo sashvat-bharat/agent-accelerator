@@ -33,7 +33,9 @@ export function configsPath(home: string): string {
   return path.join(home, "configs.json");
 }
 
-let cached: { home: string; file: UserFile } | undefined;
+/** How many homes' files stay cached; a process that serves many homes reads an evicted one again. */
+const MAX_CACHED_HOMES = 64;
+const cached = new Map<string, UserFile>();
 const reported = new Set<string>();
 
 /** Reports a problem with the user's file once per kind and subject; in: the readers here and in `settings.ts` / `models.ts`, out: a warning on the bus. */
@@ -61,7 +63,7 @@ function parse(text: string): UserFile | "invalid" | "version" {
   return file;
 }
 
-// Reads the file of one home; a damaged file is renamed `*.corrupt-<ts>` and its `.bak` (the last good version) used when valid; never throws; in: current() and saveUserFile, out: the parsed file (empty when there is none).
+// Reads the file of one home; a damaged file is renamed `*.corrupt-<ts>` and its `.bak` (the last good version) used when valid; never throws; in: currentUserFile and saveUserFile, out: the parsed file (empty when there is none).
 function readUserFile(home: string): UserFile {
   const file = configsPath(home);
   const read = readWithBackup(file, (t) => typeof parse(t) === "object");
@@ -105,32 +107,39 @@ function readUserFile(home: string): UserFile {
   return { settings: {} };
 }
 
-/** The user's file for the current home, read once per home (a missing file or home is simply empty; nothing is created by reading). */
-export function currentUserFile(): UserFile {
-  const home = resolveHome();
-  if (cached?.home !== home) cached = { home, file: readUserFile(home) };
-  return cached.file;
+// Keeps the parsed file of one home, dropping the oldest home past MAX_CACHED_HOMES; in: currentUserFile and saveUserFile, out: the cache.
+function remember(home: string, file: UserFile): UserFile {
+  cached.delete(home);
+  cached.set(home, file);
+  if (cached.size > MAX_CACHED_HOMES) cached.delete(cached.keys().next().value as string); // why: size > 0, so a first key exists
+  return file;
+}
+
+/** The user's file of a home (an Agent's own `home`, else the process home), read once per home (a missing file or home is simply empty; nothing is created by reading). */
+export function currentUserFile(home?: string): UserFile {
+  const dir = resolveHome(home);
+  return cached.get(dir) ?? remember(dir, readUserFile(dir));
 }
 
 /** Forgets what was read, so the next access reads the file again (a new home, a test). */
 export function invalidateUserFile(): void {
-  cached = undefined;
+  cached.clear();
   reported.clear();
 }
 onHomeChange(invalidateUserFile);
 
 /**
  * Changes the user's file: under a short mutex it re-reads the file (another process may have written), lets `change`
- * edit a copy, and writes the result durably. The home folder is created on the first write. Throws a `ConfigError` when
- * the file cannot be written; then nothing has changed.
+ * edit a copy, and writes the result durably in `home` (else the process home). The home folder is created on the first
+ * write. Throws a `ConfigError` when the file cannot be written; then nothing has changed.
  */
-export function saveUserFile(change: (file: UserFile) => void): UserFile {
-  const home = resolveHome();
-  const target = configsPath(home);
+export function saveUserFile(change: (file: UserFile) => void, home?: string): UserFile {
+  const dir = resolveHome(home);
+  const target = configsPath(dir);
   try {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const next = withFileMutex(path.join(home, ".configs.mutex"), () => {
-      const fresh = readUserFile(home);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const next = withFileMutex(path.join(dir, ".configs.mutex"), () => {
+      const fresh = readUserFile(dir);
       const copy: UserFile = { ...fresh, settings: { ...fresh.settings } };
       change(copy);
       const body: Record<string, unknown> = { version: CONFIGS_VERSION };
@@ -140,8 +149,7 @@ export function saveUserFile(change: (file: UserFile) => void): UserFile {
       writeFileDurable(target, JSON.stringify(body, null, 2) + "\n");
       return copy;
     });
-    cached = { home, file: next };
-    return next;
+    return remember(dir, next);
   } catch (err) {
     if (err instanceof ConfigError) throw err;
     throw new ConfigError(

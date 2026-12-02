@@ -17,8 +17,9 @@ The part before the first slash decides which provider is called and which key i
 
 Always write the provider. Rules worth knowing:
 
-- A custom prefix never falls back to another vendor's key or default address. A missing address is an error before any network call.
-- A local service (localhost, a LAN address, `*.local`) may have no key.
+- The provider part is read in any case, so `OpenAI/gpt-6` goes to OpenAI and `Gemini/<id>` to Google.
+- A custom prefix never falls back to another vendor's key or default address. A missing address is an error before any network call. When the whole string is an OpenRouter model, such as `meta-llama/llama-3.3-70b-instruct`, the error tells you to write `openrouter/meta-llama/llama-3.3-70b-instruct`.
+- A local service (localhost, a LAN address, `*.local`) may have no key. An OpenAI-compatible service also needs no key when your `headers` carry one: `Authorization`, `x-api-key`, `api-key`, `x-goog-api-key` or `cf-aig-authorization`.
 - Gemini older than version 3 is rejected before the network.
 - If you set `base_urls.openai`, a model with no provider goes to OpenAI.
 
@@ -59,7 +60,7 @@ console.log((await gemini.run("hi")).provider);
 console.log((await groq.run("hi")).provider);
 ```
 
-The helpers are `ModelProvider.GoogleGenAI`, `OpenAI`, `Anthropic`, `OpenRouter` and `OpenAICompatible`. Each returns a `ModelProviderInstance` (`{ model, apiKey?, baseUrl?, thinkingLevel? }`) that you can pass as `model`. You can also pass `apiKey` and `baseUrl` straight to the `Agent`.
+The helpers are `ModelProvider.GoogleGenAI`, `OpenAI`, `Anthropic`, `OpenRouter` and `OpenAICompatible`. Each returns a `ModelProviderInstance` (`{ model, apiKey?, baseUrl?, thinkingLevel? }`) that you can pass as `model`. An id that already starts with the provider, in any spelling, is not prefixed twice: `ModelProvider.GoogleGenAI("gemini/gemini-4-argon")` is `google/gemini-4-argon`. You can also pass `apiKey` and `baseUrl` straight to the `Agent`.
 
 To see where a string goes before you ship, call `resolveModel`. It throws if the model is not allowed.
 

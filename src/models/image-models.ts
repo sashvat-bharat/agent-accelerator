@@ -8,6 +8,7 @@
  * Google's Search grounding is never used and is not modelled here.
  */
 import type { ThinkingLevel } from "../types/core.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 
 /** Prices in USD per 1M tokens. Image output is what makes an image cost money; the rest bills the prompt and any reference images. */
 export interface ImageTokenPrices {
@@ -287,8 +288,7 @@ function split(model: string): { provider?: string; id: string } {
     .toLowerCase();
   const slash = text.indexOf("/");
   if (slash <= 0) return { id: text };
-  const provider = text.slice(0, slash);
-  return { provider: provider === "gemini" ? "google" : provider, id: text.slice(slash + 1) };
+  return { provider: canonicalProvider(text.slice(0, slash)), id: text.slice(slash + 1) };
 }
 
 /**

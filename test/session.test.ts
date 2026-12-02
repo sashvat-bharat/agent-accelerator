@@ -39,7 +39,8 @@ describe("session telemetry", () => {
 
   it("round-trips totals via fromSaved", () => {
     const t = SessionTelemetry.fromSaved({ totals: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, reasoning: 5, cost: 6 } });
-    expect(t.totals).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4, reasoning: 5, cost: 6 });
+    // Totals saved before 0.9.9 have no unpricedTurns: it reads as 0.
+    expect(t.totals).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4, reasoning: 5, cost: 6, unpricedTurns: 0 });
     expect(SessionTelemetry.fromSaved(null).totals).toEqual(emptyTotals());
   });
 
@@ -51,9 +52,9 @@ describe("session telemetry", () => {
     expect(cost).toBeGreaterThanOrEqual(0);
   });
 
-  it("returns a sane context window fallback", () => {
+  it("knows a catalog model's context window and says unknown for any other, never a guessed 1M", () => {
     expect(getSessionContextWindow("google/gemini-3.5-flash-lite")).toBeGreaterThan(0);
-    expect(getSessionContextWindow("definitely/not-a-model-xyz")).toBe(1_048_576);
+    expect(getSessionContextWindow("definitely/not-a-model-xyz")).toBeUndefined();
   });
 
   it("tracks turn vs total cache-hit rates", () => {

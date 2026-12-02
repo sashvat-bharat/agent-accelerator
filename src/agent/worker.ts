@@ -73,11 +73,14 @@ function unwrapModelInput(configModel: unknown): unknown {
 }
 
 /**
- * Resolves the main model exactly like `Agent` ctor.
- * Returns both the stored `modelStringOrSpec` and the `rawModel` used for
+ * Resolves the main model exactly like `Agent` ctor; no model = the choice saved in `home` (the Agent's own `home`, else
+ * the process home), else the program's default. Returns both the stored `modelStringOrSpec` and the `rawModel` used for
  * `apiKey` / `baseUrl` / `thinkingLevel` inheritance.
  */
-export function resolveMainModel(configModel: AgentConfig["model"]): {
+export function resolveMainModel(
+  configModel: AgentConfig["model"],
+  home: string | undefined
+): {
   modelStringOrSpec: string | ModelSpec | undefined;
   rawModel: unknown;
 } {
@@ -91,17 +94,20 @@ export function resolveMainModel(configModel: AgentConfig["model"]): {
   } else if (isModelSpec(rawModel)) {
     modelStringOrSpec = rawModel;
   } else {
-    modelStringOrSpec = (rawModel as string | undefined) || chosenModel();
+    modelStringOrSpec = (rawModel as string | undefined) || chosenModel(home);
   }
   return { modelStringOrSpec, rawModel };
 }
 
 /**
  * Resolves the dynamic worker model exactly like `Agent` ctor:
- * `dynamicSubagents.model ?? subagentModel ?? the saved or default worker model`.
+ * `dynamicSubagents.model ?? subagentModel ?? the worker model saved in `home`, or the default`.
  * Unwraps `ModelProviderInstance` / `ModelSpec` the same way.
  */
-function resolveDynamicWorkerModel(dynModelRawInput: unknown): string | ModelSpec | undefined {
+function resolveDynamicWorkerModel(
+  dynModelRawInput: unknown,
+  home: string | undefined
+): string | ModelSpec | undefined {
   const dynModelRaw = dynModelRawInput as { model?: unknown; id?: unknown; provider?: unknown } | string | undefined;
   let dynModel: string | ModelSpec | undefined;
   if (dynModelRaw && typeof dynModelRaw === "object" && "model" in (dynModelRaw as Record<string, unknown>)) {
@@ -109,7 +115,7 @@ function resolveDynamicWorkerModel(dynModelRawInput: unknown): string | ModelSpe
   } else if (isModelSpec(dynModelRaw)) {
     dynModel = dynModelRaw;
   } else {
-    dynModel = (dynModelRaw as string | undefined) || chosenSubAgentModel();
+    dynModel = (dynModelRaw as string | undefined) || chosenSubAgentModel(home);
   }
   return dynModel;
 }
@@ -117,14 +123,15 @@ function resolveDynamicWorkerModel(dynModelRawInput: unknown): string | ModelSpe
 /**
  * Resolves the combined dynamic worker model input
  * (`dynamicSubagents.model ?? subagentModel`) exactly like `Agent` ctor,
- * including the saved / default worker model fallback.
+ * including the worker model saved in `home` (the Agent's own) and the default.
  */
 export function resolveDynamicModelInput(
   dynamicSubagents: unknown,
-  subagentModel: unknown
+  subagentModel: unknown,
+  home: string | undefined
 ): string | ModelSpec | undefined {
   const dynModelRaw = (dynamicSubagents as { model?: unknown } | undefined)?.model ?? subagentModel;
-  return resolveDynamicWorkerModel(dynModelRaw);
+  return resolveDynamicWorkerModel(dynModelRaw, home);
 }
 
 /**

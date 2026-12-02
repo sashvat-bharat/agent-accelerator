@@ -13,6 +13,8 @@ export const CHAT_REPLY_LIMIT: number = 64 * MIB;
 export const BULK_REPLY_LIMIT: number = 256 * MIB;
 /** The cap for an error body, of which only the first lines are ever shown (1 MB). */
 export const ERROR_BODY_LIMIT: number = MIB;
+/** The cap for a media input the SDK loads itself, a public URL it downloads or a local file it reads (200 MB): far above what any provider takes inline. */
+export const MEDIA_INPUT_LIMIT: number = 200_000_000;
 /** The cap for a downloaded file, such as a generated video (512 MB). */
 export const DOWNLOAD_LIMIT: number = 512 * MIB;
 

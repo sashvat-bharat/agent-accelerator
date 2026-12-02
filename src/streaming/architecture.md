@@ -1,9 +1,9 @@
 # src/streaming/
 
-| File              | What it is                                                                                                                                                                                                |
-| :---------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `event-stream.ts` | `AssistantMessageEventStream`: an async-iterable event stream with listeners (`on`/`off`), a `result()` promise, `cancel()` and bounded buffering. Providers produce it; the loop and `Agent` consume it. |
-| `sse-parser.ts`   | `SSEParser`: incremental Server-Sent Events framing that survives events split across network chunks. Internal (not exported from the barrel).                                                            |
+| File              | What it is                                                                                                                                                                                                             |
+| :---------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `event-stream.ts` | `AssistantMessageEventStream`: an async-iterable event stream with listeners (`on`/`off`), a `result()` promise, `cancel()` and bounded buffering. Providers produce it; the loop and `Agent` consume it.              |
+| `sse-parser.ts`   | `SSEParser`: incremental Server-Sent Events framing that survives events split across network chunks; `pendingLength()` is the size of the unfinished event (readers cap it). Internal (not exported from the barrel). |
 
 ## Invariants
 

@@ -86,6 +86,15 @@ export class SettingNotEditableError extends ConfigError {
   }
 }
 
+/** The HTTP statuses worth retrying: request timeout (408), too early (425), rate limit (429), and 500, 502, 503 and 504 from the server. */
+export const RETRYABLE_STATUSES: readonly number[] = Object.freeze([408, 425, 429, 500, 502, 503, 504]);
+
+/** True for an HTTP status in `RETRYABLE_STATUSES`; in: `ProviderError` and `isTransientError`, out: whether to retry. */
+export function isRetryableStatus(status: unknown): boolean {
+  return typeof status === "number" && RETRYABLE_STATUSES.includes(status);
+}
+
+/** A failed provider call. Its message is kept on one line (line breaks in a provider's text become ` | `); `retryable` defaults to what the status says (`RETRYABLE_STATUSES`); `provider`, `model`, `status` and `requestId` given as options win over the same fields in `context`, and are left out when not given. */
 export class ProviderError extends AgentAccelError {
   readonly status?: number;
   constructor(
@@ -99,18 +108,23 @@ export class ProviderError extends AgentAccelError {
       context?: AgentAccelErrorContext;
     }
   ) {
-    super("provider", message, {
-      retryable: opts?.retryable ?? false,
+    const status = opts?.status ?? (typeof opts?.context?.status === "number" ? opts.context.status : undefined);
+    const given = {
+      provider: opts?.provider,
+      model: opts?.model,
+      status: opts?.status,
+      requestId: opts?.requestId,
+    };
+    super("provider", oneLine(message), {
+      retryable: opts?.retryable ?? isRetryableStatus(status),
+      // A field set only inside `context` is kept: only the options given here override it.
       context: {
         ...opts?.context,
-        provider: opts?.provider,
-        model: opts?.model,
-        status: opts?.status,
-        requestId: opts?.requestId,
+        ...Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined)),
       },
     });
     this.name = "ProviderError";
-    this.status = opts?.status;
+    this.status = status;
   }
 }
 
@@ -171,10 +185,17 @@ export function abortError(message: string): Error {
   return Object.assign(new Error(message), { name: "AbortError" });
 }
 
-/** An `AbortError` that carries the signal's reason message when the reason is an error, else `fallback`. */
+/** An `AbortError` whose message is the signal's reason: an error's message, a non-empty string reason (`controller.abort("user left")`) on one line, else `fallback`. */
 export function abortErrorFor(signal: AbortSignal, fallback: string): Error {
   const reason: unknown = signal.reason;
-  return abortError(reason instanceof Error ? reason.message : fallback);
+  if (reason instanceof Error) return abortError(reason.message);
+  const said = typeof reason === "string" ? oneLine(reason) : "";
+  return abortError(said || fallback);
+}
+
+/** A text on one line: every run of line breaks (and the spaces around it) becomes ` | `, ends trimmed; in: error messages built from text the SDK does not control, out: the line. */
+export function oneLine(text: string): string {
+  return text.trim().replace(/[ \t]*[\r\n]+[ \t]*/g, " | ");
 }
 
 /** Format without ANSI for CLI pretty-printing. */

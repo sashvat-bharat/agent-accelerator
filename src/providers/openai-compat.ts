@@ -88,6 +88,8 @@ import {
   combinedSignal,
   timeoutFor,
   hasAuthHeader,
+  bareMime,
+  callIdsByName,
   clampToolCallId,
   openStreamResponse,
   retryOptionsFrom,
@@ -215,18 +217,23 @@ function envPrefixOf(prefix: string): string {
   return prefix.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }
 
-// Endpoint from the option, the provider's configuration or the `base_urls.<prefix>` setting; throws ConfigError when none (never another vendor's URL); in: each request, out: the base URL.
+// Endpoint from the option, the provider's configuration or the `base_urls.<prefix>` setting; throws ConfigError when none (never another vendor's URL), pointing to `openrouter/<prefix>/<model>` when that is an OpenRouter model; in: each request, out: the base URL.
 function resolveBaseUrl(
   prefix: string,
   configuredBaseUrl: string | undefined,
-  options?: ProviderRequestOptions
+  options: ProviderRequestOptions | undefined,
+  modelId: string
 ): string {
   const resolved = options?.baseUrl || configuredBaseUrl || baseUrlSetting(prefix);
   // Never fall back to another vendor's cloud: a custom prefix's API key
   // must only ever travel to the endpoint the developer named.
   if (!resolved) {
+    const scoped = `${prefix}/${modelId}`;
+    const hint = getModelFromCatalog("openrouter", scoped)
+      ? ` "${scoped}" is an OpenRouter model: write "openrouter/${scoped}" to use it through OpenRouter.`
+      : "";
     throw new ConfigError(
-      `[Agent Accelerator] Missing base URL for "${prefix}". Set base_urls.${prefix} in the settings (or pass baseUrl); custom endpoints never default to api.openai.com.`
+      `[Agent Accelerator] Missing base URL for "${prefix}". Set base_urls.${prefix} in the settings (or pass baseUrl); custom endpoints never default to api.openai.com.${hint}`
     );
   }
   return resolved.replace(/\/+$/, "");
@@ -319,11 +326,15 @@ function warnThinkingDropped(prefix: string, thinking: ThinkingConfig | undefine
   });
 }
 
-// `wav` or `mp3`, the only formats Chat audio input takes here; in: contentPartsToBlocks, out: input_audio.format.
-function audioFormatFor(mimeType?: string): string {
-  const mime = (mimeType || "").toLowerCase();
-  if (mime.includes("wav")) return "wav";
-  return "mp3";
+// The Chat Completions `input_audio.format` of an audio type: `wav` or `mp3`, the only two that input takes; any other type (OGG, FLAC, M4A, unknown) is a ValidationError before the network instead of a wrong label; in: contentPartsToBlocks, out: input_audio.format.
+function audioFormatFor(mimeType: string, model: ModelRef): "wav" | "mp3" {
+  const subtype = (bareMime(mimeType) ?? "").split("/")[1]?.replace(/^x-/, "") ?? "";
+  if (subtype === "wav" || subtype === "wave") return "wav";
+  if (subtype === "mpeg" || subtype === "mp3") return "mp3";
+  throw new ValidationError(
+    `[${model.provider}/${model.id}] unsupported audio type ${mimeType || "(unknown)"}: OpenAI-compatible Chat Completions take audio as WAV or MP3. Convert it first, or pass mimeType when the type was not recognized.`,
+    { provider: model.provider, model: model.id }
+  );
 }
 
 /**
@@ -355,8 +366,18 @@ function assertNoVideoOrFileParts(context: ProviderContext, prefix: string, mode
   throw new ValidationError(message, { provider: prefix, model: modelId });
 }
 
+/** The provider prefix and model id a request is for, named in its input errors. */
+interface ModelRef {
+  provider: string;
+  id: string;
+}
+
 // Text, image (link or data URL) and audio parts as Chat content blocks; in: a user message's parts, out: fullHistoryMessages.
-async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownload): Promise<ChatContentPart[]> {
+async function contentPartsToBlocks(
+  parts: ContentPart[],
+  model: ModelRef,
+  download?: MediaDownload
+): Promise<ChatContentPart[]> {
   const blocks: ChatContentPart[] = [];
   for (const part of parts) {
     if (part.type === "text" && part.text) {
@@ -380,7 +401,7 @@ async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownlo
       const norm = await normalizeMediaInput(raw as string | Uint8Array | ArrayBuffer, mimeType, download);
       blocks.push({
         type: "input_audio",
-        input_audio: { data: norm.base64Data, format: audioFormatFor(norm.mimeType) },
+        input_audio: { data: norm.base64Data, format: audioFormatFor(norm.mimeType, model) },
       });
     }
     // video/file never reach here: assertNoVideoOrFileParts runs first.
@@ -400,6 +421,7 @@ async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownlo
  */
 async function fullHistoryMessages(
   context: ProviderContext,
+  model: ModelRef,
   bridge = DEFAULT_PROMPTS.toolBridge,
   download?: MediaDownload
 ): Promise<ChatMessage[]> {
@@ -414,6 +436,7 @@ async function fullHistoryMessages(
     }
   }
 
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
   const messages: ChatMessage[] = [];
   if (context.systemPrompt) {
     messages.push({ role: "system", content: context.systemPrompt });
@@ -431,7 +454,7 @@ async function fullHistoryMessages(
           lastRole = "user";
         }
       } else {
-        const blocks = await contentPartsToBlocks(m.content, download);
+        const blocks = await contentPartsToBlocks(m.content, model, download);
         if (blocks.length > 0) {
           messages.push({ role: "user", content: blocks });
           lastRole = "user";
@@ -441,6 +464,7 @@ async function fullHistoryMessages(
       if (typeof m.content === "string") {
         if (m.content) {
           messages.push({ role: "assistant", content: m.content });
+          lastRole = "assistant"; // else the next user message gets a bridge turn it does not need
         }
         continue;
       }
@@ -486,7 +510,18 @@ async function fullHistoryMessages(
       });
       lastRole = "assistant";
     } else if (m.role === "tool") {
-      if (!Array.isArray(m.content)) continue;
+      if (typeof m.content === "string") {
+        // An imported history's tool message: no part id, so it pairs with the next call of its tool (as on OpenRouter).
+        const queue = (m.name && idsByName.get(m.name)) || [];
+        messages.push({
+          role: "tool",
+          tool_call_id: clampToolCallId(queue.shift() || newToolCallId()),
+          content: m.content,
+          ...(m.name ? { name: m.name } : {}),
+        });
+        lastRole = "tool";
+        continue;
+      }
       for (const part of m.content) {
         if (part.type === "tool_result") {
           messages.push({
@@ -709,9 +744,16 @@ export class OpenAICompatibleChatProvider implements Provider {
     );
   }
 
-  // This provider's endpoint for one request; in: generate/stream, out: resolveBaseUrl.
-  private baseUrl(options?: ProviderRequestOptions): string {
-    return resolveBaseUrl(this.prefix, this.configuredBaseUrl, options);
+  // This provider's endpoint for one request of `modelId` (named in the missing-URL hint); in: generate/stream, out: resolveBaseUrl.
+  private baseUrl(options: ProviderRequestOptions | undefined, modelId: string): string {
+    return resolveBaseUrl(this.prefix, this.configuredBaseUrl, options, modelId);
+  }
+
+  /** Which of `opts` differs from what this provider was created with (`undefined` = none): the registry never changes a provider. Internal. */
+  differentOption(opts: { baseUrl?: string; apiKey?: string }): "baseUrl" | "apiKey" | undefined {
+    if (opts.baseUrl !== undefined && opts.baseUrl !== this.configuredBaseUrl) return "baseUrl";
+    if (opts.apiKey !== undefined && opts.apiKey !== this.configuredApiKey) return "apiKey";
+    return undefined;
   }
 
   // This provider's key for one request; in: requireApiKey, out: resolveApiKey.
@@ -785,10 +827,15 @@ export class OpenAICompatibleChatProvider implements Provider {
         fallback: "emulated JSON instruction + client validation (no response_format is sent)",
       });
     }
-    const messages = await fullHistoryMessages(effectiveContext, options?.prompts?.toolBridge, {
-      signal: options?.signal,
-      fetch: options?.fetch,
-    });
+    const messages = await fullHistoryMessages(
+      effectiveContext,
+      { provider: this.prefix, id: modelId },
+      options?.prompts?.toolBridge,
+      {
+        signal: options?.signal,
+        fetch: options?.fetch,
+      }
+    );
     const body: ChatRequestBody = {
       model: modelId,
       messages,
@@ -925,7 +972,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     // endpoint verdict surfaces concisely. Cheap local checks run first.
     assertModalitiesSupported(context, this.prefix, clean);
     assertNoVideoOrFileParts(context, this.prefix, clean);
-    const baseUrl = this.baseUrl(options);
+    const baseUrl = this.baseUrl(options, clean);
     const apiKey = this.requireApiKey(baseUrl, options);
     const url = `${baseUrl}/chat/completions`;
     const sessionId = options?.sessionId;
@@ -979,7 +1026,7 @@ export class OpenAICompatibleChatProvider implements Provider {
       try {
         assertModalitiesSupported(context, prefix, clean);
         assertNoVideoOrFileParts(context, prefix, clean);
-        const baseUrl = this.baseUrl(options);
+        const baseUrl = this.baseUrl(options, clean);
         const apiKey = this.requireApiKey(baseUrl, options);
         const url = `${baseUrl}/chat/completions`;
         const sessionId = options?.sessionId;

@@ -60,6 +60,17 @@ describe("withFileMutex", () => {
     expect(withFileMutex(lock, () => "ok")).toBe("ok");
   });
 
+  it("a holder that was taken over leaves the new holder's lock in place when it ends", () => {
+    const lock = path.join(tmp(), "taken.mutex");
+    const successor = JSON.stringify({ pid: 999_999, host: os.hostname(), at: Date.now() });
+    withFileMutex(lock, () => {
+      // As after a pause of over 30 s: another process found this lock stale, removed it and now holds its own.
+      fs.rmSync(lock);
+      fs.writeFileSync(lock, successor);
+    });
+    expect(fs.readFileSync(lock, "utf8")).toBe(successor);
+  });
+
   it("real processes racing on one counter file lose no update", async () => {
     const d = tmp();
     const counter = path.join(d, "counter.txt");

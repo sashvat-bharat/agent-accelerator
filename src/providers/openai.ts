@@ -89,7 +89,8 @@ import {
   stripModelScope,
   resultToOutput,
   hasTruncatedToolArguments,
-  shortHashId,
+  callIdsByName,
+  wireSafeId,
 } from "./shared.ts";
 import { createGenericModelSpec } from "../models/catalog.ts";
 import { getModelFromCatalog, getModelsForProvider, modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -290,12 +291,9 @@ async function contentPartsToBlocks(parts: ContentPart[]): Promise<ResponseConte
   return blocks;
 }
 
-// Makes an id safe for the Responses wire (allowed characters, at most 64, no trailing underscores); in: fullHistoryInput, out: the id.
+// Makes an id safe for the Responses wire: `[a-zA-Z0-9_-]`, at most 64, no trailing `_` (wireSafeId: a valid id as it is, any other with a hash of the whole id, so `call_1` and `call_1_` stay apart); in: fullHistoryInput (a call and its result go through it alike), out: the id.
 function normalizeResponsesIdPart(part: string): string {
-  const sanitized = String(part ?? "").replace(/[^a-zA-Z0-9_-]/g, "_");
-  // A hard cut would give two long ids with the same first 64 characters the same id; a hash of the whole id keeps them apart.
-  const truncated = sanitized.length > 64 ? `${sanitized.slice(0, 64 - 9)}_${shortHashId(String(part))}` : sanitized;
-  return truncated.replace(/_+$/, "") || "fc_unknown";
+  return wireSafeId(part, 64, "fc_unknown", { noTrailingUnderscore: true });
 }
 
 // Gives a function-call item id the required `fc_` prefix; in: fullHistoryInput, out: the id.
@@ -400,21 +398,14 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
   // function_call_output items pair correctly even though the executor keys
   // results by the item id.
   const pairing = new Map<string, string>();
-  // Queues of assistant call ids per tool name, consumed in order when a tool
-  // message carries a plain string (no part id to pair with).
-  const idsByName = new Map<string, string[]>();
   for (const m of context.messages) {
     if (m.role === "assistant" && Array.isArray(m.content)) {
       for (const part of m.content) {
-        if (part.type === "tool_call") {
-          pairing.set(part.id, part.callId || part.id);
-          const queue = idsByName.get(part.name) ?? [];
-          queue.push(part.callId || part.id);
-          idsByName.set(part.name, queue);
-        }
+        if (part.type === "tool_call") pairing.set(part.id, part.callId || part.id);
       }
     }
   }
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
 
   // Assistant turns after the last user message (the current tool loop) replay the items the model returned, reasoning included.
   let lastUser = -1;

@@ -1,6 +1,7 @@
 // NOTE: no static node:fs import — it breaks browser bundles. Local file
 // paths are loaded via a lazy dynamic import so browsers never resolve it.
-import { bytesToBase64, base64ToBytes } from "./base64.ts";
+import { bytesToBase64, base64ToBytes, looksLikeBase64 } from "./base64.ts";
+import { MEDIA_INPUT_LIMIT } from "./body.ts";
 import { beforeFirst } from "./text.ts";
 import { fetchRemoteBytes } from "./safe-io.ts";
 import { ValidationError } from "../types/errors.ts";
@@ -25,6 +26,9 @@ export function inferMimeType(input: string, fallback = "application/octet-strea
   if (clean.endsWith(".jpg") || clean.endsWith(".jpeg")) return "image/jpeg";
   if (clean.endsWith(".webp")) return "image/webp";
   if (clean.endsWith(".gif")) return "image/gif";
+  if (clean.endsWith(".heic")) return "image/heic";
+  if (clean.endsWith(".heif")) return "image/heif";
+  if (clean.endsWith(".avif")) return "image/avif";
   if (clean.endsWith(".mp3")) return "audio/mp3";
   if (clean.endsWith(".wav")) return "audio/wav";
   if (clean.endsWith(".ogg")) return "audio/ogg";
@@ -37,12 +41,36 @@ export function inferMimeType(input: string, fallback = "application/octet-strea
   if (clean.endsWith(".webm")) return "video/webm";
   if (clean.endsWith(".mov")) return "video/quicktime";
   if (clean.endsWith(".pdf")) return "application/pdf";
+  if (clean.endsWith(".txt")) return "text/plain";
+  if (clean.endsWith(".csv")) return "text/csv";
+  if (clean.endsWith(".md")) return "text/markdown";
   return fallback;
 }
 
 // True when the bytes spell `text` at `start`; in: sniffMimeType, out: a boolean.
 const ascii = (bytes: Uint8Array, start: number, text: string): boolean =>
   bytes.length >= start + text.length && [...text].every((ch, i) => bytes[start + i] === ch.charCodeAt(0));
+
+// The brands of an ISO media file (`ftyp` box at the start): the major brand, then the compatible ones the box lists; in: sniffMimeType, out: four-character brands.
+function ftypBrands(bytes: Uint8Array): string[] {
+  const boxSize = (((bytes[0] ?? 0) << 24) | ((bytes[1] ?? 0) << 16) | ((bytes[2] ?? 0) << 8) | (bytes[3] ?? 0)) >>> 0;
+  const end = Math.min(bytes.length, boxSize, 256);
+  const brand = (at: number): string =>
+    String.fromCharCode(bytes[at] ?? 0, bytes[at + 1] ?? 0, bytes[at + 2] ?? 0, bytes[at + 3] ?? 0);
+  const brands = [brand(8)];
+  for (let at = 16; at + 4 <= end; at += 4) brands.push(brand(at)); // bytes 12-15 are the minor version
+  return brands;
+}
+
+// The still-image type an ISO media file declares (HEIC, HEIF, AVIF photos share the `ftyp` header of MP4), else undefined; in: sniffMimeType, out: a MIME type.
+function ftypImageType(bytes: Uint8Array): string | undefined {
+  const [major = "", ...compatible] = ftypBrands(bytes);
+  if (major === "avif" || major === "avis") return "image/avif";
+  if (["heic", "heix", "heim", "heis", "hevc", "hevx"].includes(major)) return "image/heic";
+  if (major === "mif1" || major === "msf1")
+    return compatible.includes("avif") || compatible.includes("avis") ? "image/avif" : "image/heif";
+  return undefined;
+}
 
 /**
  * Identifies common image/audio/video/document formats from their magic bytes.
@@ -66,11 +94,14 @@ export function sniffMimeType(bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0) return "audio/aac"; // ADTS: sync bits plus layer 00 (MP3 frames have a non-zero layer)
   if (ascii(bytes, 0, "ID3") || (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)) return "audio/mp3";
   if (ascii(bytes, 4, "ftyp"))
-    return ascii(bytes, 8, "M4A") || ascii(bytes, 8, "M4B")
-      ? "audio/m4a"
-      : ascii(bytes, 8, "qt")
-        ? "video/quicktime"
-        : "video/mp4";
+    return (
+      ftypImageType(bytes) ??
+      (ascii(bytes, 8, "M4A") || ascii(bytes, 8, "M4B")
+        ? "audio/m4a"
+        : ascii(bytes, 8, "qt")
+          ? "video/quicktime"
+          : "video/mp4")
+    );
   if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0xba) return "video/mpeg"; // MPEG program stream
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return "video/webm";
   return undefined;
@@ -165,13 +196,7 @@ export async function normalizeMediaInput(
   // exclude this path — POSIX file paths fail the base64 charset test below
   // on their own (`.`, `-`, short length). Only backslashes (Windows paths)
   // are excluded up front.
-  if (
-    typeof input === "string" &&
-    !input.includes("\\") &&
-    input.length > 100 &&
-    /^[A-Za-z0-9+/=\n\r]+$/.test(input.slice(0, 200)) &&
-    input.length % 4 === 0
-  ) {
+  if (typeof input === "string" && looksLikeBase64(input)) {
     const mimeType = explicitMimeType || sniffBase64(input) || "image/jpeg";
     return {
       mimeType,
@@ -182,8 +207,15 @@ export async function normalizeMediaInput(
 
   // 5. If input is local file path (Node only — browsers use data URLs / FileReader)
   if (typeof input === "string") {
+    const { promises: fs } = await import("node:fs");
+    const stat = await fs.stat(input).catch(() => undefined); // not a path at all (too long, missing): the fallback below decides
+    if (stat && !stat.isFile())
+      throw new ValidationError(`Media path is not a regular file (a folder, device or pipe): ${input.slice(0, 200)}`);
+    if (stat && stat.size > MEDIA_INPUT_LIMIT)
+      throw new ValidationError(
+        `Media file is ${Math.ceil(stat.size / 1_000_000)} MB, over the ${MEDIA_INPUT_LIMIT / 1_000_000} MB the SDK reads itself; pass a link the provider fetches instead (a Files API uri, gs:// or a public URL): ${input.slice(0, 200)}`
+      );
     try {
-      const { promises: fs } = await import("node:fs");
       const buffer = await fs.readFile(input);
       const byExtension = inferMimeType(input, "");
       const mimeType = resolveMime(explicitMimeType, byExtension, buffer, "application/octet-stream");
@@ -195,10 +227,8 @@ export async function normalizeMediaInput(
       };
     } catch {
       // S11: don't silently return path string as base64 (would 400). Re-check if it's actually base64 with "/"
-      const trimmed = input.replace(/\s/g, "");
-      const isMaybeBase64 =
-        trimmed.length > 100 && /^[A-Za-z0-9+/=\n\r]+$/.test(trimmed.slice(0, 500)) && trimmed.length % 4 === 0;
-      if (isMaybeBase64) {
+      const trimmed = input.replace(/\s/g, ""); // base64 wrapped with spaces or tabs as well as line breaks
+      if (looksLikeBase64(trimmed)) {
         const mimeType = explicitMimeType || sniffBase64(trimmed) || "image/jpeg";
         return {
           mimeType,

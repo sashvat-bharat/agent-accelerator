@@ -167,7 +167,7 @@ A result carries `logFile`. Defaults: 1 attempt (3 when `idempotent`), 20,000 re
 
 ## Messages and parts
 
-A `Message` is `{ role, content, name?, thoughtSignature?, providerSteps? }`. `role` is `"system"`, `"user"`, `"assistant"` or `"tool"`. `content` is a string or a list of parts. `providerSteps` is `{ provider, steps }`: a provider's raw output for one assistant turn, kept so a resent history is identical to what the provider produced (Google's steps, Anthropic's signed thinking blocks). Treat it as opaque.
+A `Message` is `{ role, content, name?, thoughtSignature?, providerSteps? }`. `role` is `"system"`, `"user"`, `"assistant"` or `"tool"`. `content` is a string or a list of parts. A `"tool"` message whose content is a string (an imported history) answers the next unanswered call of the tool its `name` gives, in order; with no `name`, it answers the next unanswered call of any tool. Before each request it is turned into a `tool_result` part. `providerSteps` is `{ provider, steps }`: a provider's raw output for one assistant turn, kept so a resent history is identical to what the provider produced (Google's steps, Anthropic's signed thinking blocks). Treat it as opaque.
 
 A `ProviderContext` is `{ systemPrompt?, messages, tools? }`.
 
@@ -266,7 +266,7 @@ All extend `AgentAccelError`, which has `code`, `retryable` and `context`.
 | Class | Raised when |
 |---|---|
 | `ConfigError` | A missing key or address, no model or a bad model string, a removed provider, Gemini 1.x or 2.x, invalid config, or a `steer`, `queue` or `enqueue` call that `midSession` forbids (before any network call). |
-| `ProviderError` | The API failed, or it answered HTTP 200 with something that is not a reply (an empty object, a list, no `choices`). That is treated like a 502 and is retryable. An `error` object sent with HTTP 200 is reported as the provider's own error, with its message and code. A reply over the size cap (64 MB for chat) is not retryable. `code` is `"provider"` (`"incomplete_stream"` for a cut stream). `retryable` says whether a retry can help. Also `statusCode`, `provider`, `model`, `providerCode` (the provider's own code) and `retryAfterMs`, which are not enumerable. |
+| `ProviderError` | The API failed, or it answered HTTP 200 with something that is not a reply (an empty object, a list, no `choices`). That is treated like a 502 and is retryable. An `error` object sent with HTTP 200 is reported as the provider's own error, with its message and code. A reply over the size cap (64 MB for chat) is not retryable. `code` is `"provider"` (`"incomplete_stream"` for a cut stream). `retryable` says whether a retry can help. Its message is always one line: line breaks in a provider's text become ` | `. When you throw one yourself (in a custom provider, say), `new ProviderError(message, { status })` is retryable when the status is 408, 425, 429, 500, 502, 503 or 504, unless you pass `retryable`; `provider`, `model`, `status` and `requestId` set only inside `context` are kept. Also `statusCode`, `provider`, `model`, `providerCode` (the provider's own code) and `retryAfterMs`, which are not enumerable. |
 | `TimeoutError` | A request, first-byte or idle timeout, also inside a provider call or a generator (images, videos, embeddings, decisions). Retryable. Your own abort is an `AbortError`. |
 | `BudgetExceededError` | `budget`, or `limits.maxTotalTokens`, `deadlineMs` or `maxToolCallsPerRun`, was exceeded. Partial usage is attached. |
 | `ToolError` | A tool failed in a way that reaches the caller. |
@@ -278,7 +278,7 @@ All extend `AgentAccelError`, which has `code`, `retryable` and `context`.
 | `SessionLoadError` | A valid session is over the load limits you set (`persist.loadLimits`, or the `limits` argument of `loadSessionDir`/`loadSessionFile`). It is never quarantined. |
 | `SecurityPolicyError`, `RemoteFetchError` | A file root or private-address policy refused a path or URL. |
 
-`isAbortError(err)` is true only when `name === "AbortError"`. It never reads message text, and a signal's `aborted` flag alone is not checked.
+`isAbortError(err)` is true only when `name === "AbortError"`. It never reads message text, and a signal's `aborted` flag alone is not checked. The `AbortError` of an aborted call carries the reason you gave: `controller.abort(new Error("user left"))` or `controller.abort("user left")` both give the message `user left`.
 
 ## Environment variables
 

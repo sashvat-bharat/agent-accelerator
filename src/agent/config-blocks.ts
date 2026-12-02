@@ -55,7 +55,7 @@ export function applyEditable(editable: EditableAgentConfig, base: AgentConfig):
     // A key, base URL and headers belong to the provider they were written for (the model helper's own, and the
     // top-level ones the Agent falls back to): they are never sent to another provider, nor to an unknown one.
     const prev = base.model as { model?: unknown; apiKey?: string; baseUrl?: string } | string | undefined;
-    const prevProvider = namedProviderOf(resolveMainModel(base.model).modelStringOrSpec);
+    const prevProvider = namedProviderOf(resolveMainModel(base.model, base.home).modelStringOrSpec);
     const sameProvider = prevProvider !== undefined && prevProvider === namedProviderOf(next);
     out.model =
       prev && typeof prev === "object" && typeof prev.model === "string"

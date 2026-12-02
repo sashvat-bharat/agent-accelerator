@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setConfig, setConfigs, setHome } from "../src/index.ts";
 import { SETTING_KEYS, resetConfigs } from "../src/config/settings.ts";
-import { Governor, getGovernor, setGovernorLimits, withProviderSlot } from "../src/agent/governor.ts";
+import { Governor, getGovernor, resetGovernor, setGovernorLimits, withProviderSlot } from "../src/agent/governor.ts";
 import { runAgentLoop, streamAgentLoop } from "../src/agent/loop.ts";
 import { AgentContext } from "../src/agent/context.ts";
 import { AssistantMessageEventStream } from "../src/streaming/event-stream.ts";
@@ -320,10 +320,11 @@ describe("429 pause", () => {
 });
 
 describe("the concurrency setting", () => {
+  beforeEach(() => resetGovernor()); // other files leave calls open on purpose (simulated crashes); they would count here
   const settings = (concurrency?: unknown) =>
     setConfigs({ values: { catalog_refresh: "off", ...(concurrency ? { concurrency } : {}) }, editable: [...SETTING_KEYS] });
 
-  test("the setting turns the limit on, and changing it rebuilds the governor", async () => {
+  test("the setting turns the limit on and off", async () => {
     const { getConcurrencyStatus } = await import("../src/index.ts");
     expect(getConcurrencyStatus().limited).toBe(false);
     settings({ max_requests: 2, per_provider: { google: 1 } });
@@ -359,6 +360,86 @@ describe("the concurrency setting", () => {
       setHome(undefined);
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  // A provider call held open until `end()`; `started` turns true once it holds a slot.
+  function heldCall(provider = "a") {
+    const c = { started: false, end: () => {}, done: Promise.resolve() };
+    c.done = withProviderSlot(provider, undefined, () => new Promise<void>((resolve) => ((c.started = true), (c.end = resolve))));
+    return c;
+  }
+
+  test("a lower limit counts the calls already running: no new call starts until enough of them end", async () => {
+    const { getConcurrencyStatus } = await import("../src/index.ts");
+    settings({ max_requests: 3 });
+    const running = [heldCall(), heldCall(), heldCall()];
+    await tick();
+    settings({ max_requests: 1 });
+    const next = heldCall();
+    await tick();
+    expect(next.started).toBe(false);
+    expect(getConcurrencyStatus()).toMatchObject({ active: 3, waiting: 1 });
+    running[0]!.end();
+    running[1]!.end();
+    await tick();
+    expect(next.started).toBe(false); // one still runs, and the limit is 1
+    running[2]!.end();
+    await tick();
+    expect(next.started).toBe(true);
+    next.end();
+    await Promise.all([...running, next].map((c) => c.done));
+  });
+
+  test("a limit turned on while calls run counts them too", async () => {
+    const running = [heldCall(), heldCall()]; // no limit yet: they start at once, and are counted
+    await tick();
+    expect(running.every((c) => c.started)).toBe(true);
+    settings({ max_requests: 2 });
+    const next = heldCall();
+    await tick();
+    expect(next.started).toBe(false);
+    running[0]!.end();
+    await tick();
+    expect(next.started).toBe(true);
+    running[1]!.end();
+    next.end();
+    await Promise.all([...running, next].map((c) => c.done));
+  });
+
+  test("waiting calls keep their place, and a raised limit starts them at once", async () => {
+    settings({ max_requests: 1 });
+    const first = heldCall();
+    const second = heldCall();
+    const third = heldCall();
+    await tick();
+    expect([first.started, second.started, third.started]).toEqual([true, false, false]);
+    settings({ max_requests: 2 }); // no call ends and no new call arrives: the change alone lets the next one in
+    await tick();
+    expect([second.started, third.started]).toEqual([true, false]);
+    settings(); // no limit at all: everyone waiting starts
+    await tick();
+    expect(third.started).toBe(true);
+    for (const c of [first, second, third]) c.end();
+    await Promise.all([first, second, third].map((c) => c.done));
+  });
+
+  test("a 429 pause holds when the limit changes, and ends when the limit is removed", async () => {
+    const { getConcurrencyStatus } = await import("../src/index.ts");
+    settings({ max_requests: 2 });
+    getGovernor().pause("a", 30_000);
+    settings({ max_requests: 3 });
+    expect(getConcurrencyStatus().paused).toEqual(["a"]);
+    const waiting = heldCall("a");
+    await tick();
+    expect(waiting.started).toBe(false);
+    settings();
+    await tick();
+    expect(getConcurrencyStatus().paused).toEqual([]);
+    expect(waiting.started).toBe(true);
+    waiting.end();
+    await waiting.done;
+    getGovernor().pause("a", 30_000);
+    expect(getConcurrencyStatus().paused).toEqual([]); // without a limit, a 429 pauses nothing
   });
 
   test("a bad concurrency value is refused by the settings, naming the problem", () => {

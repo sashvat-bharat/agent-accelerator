@@ -29,13 +29,14 @@ import type { Message, ContentPart } from "../types/message.ts";
 import { CACHE_OPTIONS, type TokenUsage, type CacheOption, type ServiceTier } from "../types/core.ts";
 import type { ModelSpec } from "../types/model.ts";
 import type { AgentResponse } from "../types/response.ts";
-import { base64ToBytes, bytesToBase64 } from "../utils/base64.ts";
+import { base64ToBytes, bytesToBase64, looksLikeBase64 } from "../utils/base64.ts";
 import { getModelFromCatalog } from "../models/catalog.ts";
 import type { SubAgentStep } from "../types/response.ts";
 import { SecurityPolicyError, SessionLoadError, ValidationError } from "../types/errors.ts";
 import { createSessionId } from "../utils/session.ts";
 import { writeFileDurable, readWithBackup } from "../utils/durable.ts";
 import { readFixedUsage, type UsageNode, type UsageTotals } from "./usage.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 
 /** Cumulative per-session token + cost totals (JSON-safe). */
 export interface SessionTotals {
@@ -44,7 +45,10 @@ export interface SessionTotals {
   cacheRead: number;
   cacheWrite: number;
   reasoning: number;
+  /** The cost of the turns whose cost is known, in USD. */
   cost: number;
+  /** Turns whose cost is unknown (a model without catalog prices): they are not in `cost`. Missing in totals saved before 0.9.9. */
+  unpricedTurns?: number;
 }
 
 /** Persisted per-worker trace inside the same session file (dedicated section). */
@@ -135,7 +139,7 @@ export interface PersistedAgentSession {
 
 /** Zeroed cumulative session totals; in: SessionTelemetry, out: a SessionTotals. */
 export function emptyTotals(): SessionTotals {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0 };
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, unpricedTurns: 0 };
 }
 
 // A finite non-negative number, else 0; in: telemetry and formatting, out: a safe number.
@@ -143,6 +147,9 @@ function toNumber(n: unknown): number {
   const v = typeof n === "number" ? n : Number(n);
   return Number.isFinite(v) && v >= 0 ? v : 0;
 }
+
+/** The providers whose models the catalog lists by their own ids: a bare id is looked up there. */
+const FIRST_CLASS_PROVIDERS = ["google", "openai", "anthropic", "openrouter"];
 
 /** Best-effort model resolution without importing the registry (avoids cycles). */
 function specFor(modelStr: string): ReturnType<typeof getModelFromCatalog> {
@@ -152,27 +159,25 @@ function specFor(modelStr: string): ReturnType<typeof getModelFromCatalog> {
     if (raw.includes("/")) {
       const [prefix = "", ...rest] = raw.split("/");
       const id = rest.join("/");
-      const known = getModelFromCatalog(prefix, id) || getModelFromCatalog(prefix.toLowerCase(), id);
+      const provider = canonicalProvider(prefix); // `Gemini/x` and `ANTHROPIC/x` name the first-class providers
+      const known = getModelFromCatalog(provider, id) || getModelFromCatalog(prefix, id);
       if (known) return known;
       // A bare-id global search is only meaningful for first-class prefixes: a
       // custom endpoint's model must not borrow an unrelated model's price.
-      return ["google", "gemini", "openai", "openrouter"].includes(prefix.toLowerCase())
-        ? getModelFromCatalog(id, id)
-        : undefined;
+      return FIRST_CLASS_PROVIDERS.includes(provider) ? getModelFromCatalog(id, id) : undefined;
     }
-    return (
-      getModelFromCatalog("google", raw) ||
-      getModelFromCatalog("openai", raw) ||
-      getModelFromCatalog("openrouter", raw) ||
-      getModelFromCatalog(raw, raw)
-    );
+    for (const provider of FIRST_CLASS_PROVIDERS) {
+      const known = getModelFromCatalog(provider, raw);
+      if (known) return known;
+    }
+    return getModelFromCatalog(raw, raw);
   } catch {
     return undefined;
   }
 }
 
-/** Context window for telemetry display, 1M when the model is unknown. */
-export function getSessionContextWindow(modelStr: string): number {
+/** Context window for telemetry display; undefined when the model is unknown (shown as unknown, never a guess). */
+export function getSessionContextWindow(modelStr: string): number | undefined {
   try {
     const spec = specFor(modelStr);
     if (spec?.limit?.context) return spec.limit.context;
@@ -180,22 +185,24 @@ export function getSessionContextWindow(modelStr: string): number {
   } catch {
     // why: a catalog problem makes the model "unknown", and this call goes ahead.
   }
-  return 1_048_576;
+  return undefined;
 }
 
-/** Turn cost: prefers provider-reported total, else catalog pricing. */
-export function computeSessionTurnCost(usage: TokenUsage, modelStr: string): number {
-  const reported = (usage as TokenUsage)?.cost?.totalCost ?? 0;
-  if (reported > 0) return reported;
+/** Turn cost in USD with the one cost model (`priceUsage`, as `usageReport()`): the cost the SDK or the provider put on the usage (a reported 0 is a known zero), else the catalog price; undefined when unknown, never a made-up 0. */
+export function computeSessionTurnCost(usage: TokenUsage, modelStr: string): number | undefined {
   try {
-    const spec = specFor(modelStr);
-    const priced = priceUsage(usage, spec);
-    if (priced && typeof priced.totalCost === "number" && priced.totalCost > 0) return priced.totalCost;
-    return 0;
+    return priceUsage(usage, specFor(modelStr))?.totalCost;
   } catch {
-    // why: cost is observability-only — pricing failures must never break turns.
-    return 0;
+    // why: cost is observability-only — pricing failures must never break turns; the cost is unknown.
+    return undefined;
   }
+}
+
+/** The running total cost for display: the known cost, plus `+ unknown` when some turns have no price (`cost unknown` when none has). */
+function formatTotalCost(totals: SessionTotals): string {
+  const unpriced = toNumber(totals.unpricedTurns);
+  if (unpriced === 0) return formatSessionCost(totals.cost);
+  return totals.cost > 0 ? `${formatSessionCost(totals.cost)} + unknown` : "cost unknown";
 }
 
 /** Compact token count (`1.2k`, `3.4M`); in: the status bar, out: a string. */
@@ -231,6 +238,7 @@ export class SessionTelemetry {
       cacheWrite: toNumber(totals?.cacheWrite),
       reasoning: toNumber(totals?.reasoning),
       cost: toNumber(totals?.cost),
+      unpricedTurns: toNumber(totals?.unpricedTurns),
     };
   }
 
@@ -246,15 +254,16 @@ export class SessionTelemetry {
     return new SessionTelemetry(raw as SessionTotals);
   }
 
-  /** Adds one turn's usage; returns the turn cost. */
-  add(usage: TokenUsage, modelStr: string): number {
+  /** Adds one turn's usage; returns the turn cost in USD, or undefined when it is unknown (then `totals.unpricedTurns` counts the turn and `totals.cost` leaves it out). */
+  add(usage: TokenUsage, modelStr: string): number | undefined {
     this.totals.input += usage.inputTokens ?? 0;
     this.totals.output += usage.outputTokens ?? 0;
     this.totals.cacheRead += usage.cachedTokens ?? usage.cacheReadTokens ?? 0;
     this.totals.cacheWrite += usage.cacheWriteTokens ?? 0;
     this.totals.reasoning += usage.thinkingTokens ?? 0;
     const turnCost = computeSessionTurnCost(usage, modelStr);
-    this.totals.cost += turnCost;
+    if (turnCost === undefined) this.totals.unpricedTurns = toNumber(this.totals.unpricedTurns) + 1;
+    else this.totals.cost += turnCost;
     return turnCost;
   }
 
@@ -300,11 +309,15 @@ export class SessionTelemetry {
     const modelStr = opts?.model ?? `${res.provider}/${res.model}`;
     const window = getSessionContextWindow(modelStr);
     const usedTokens = this.totals.input + this.totals.output + this.totals.cacheRead;
-    const pct = window > 0 ? ((usedTokens / window) * 100).toFixed(1) : "0.0";
+    // An unknown model's window is not guessed: the share of it is shown as unknown.
+    const context =
+      window !== undefined && window > 0
+        ? `${((usedTokens / window) * 100).toFixed(1)}%/${formatSessionTokens(window)}`
+        : "context unknown";
     const turnCost = computeSessionTurnCost(res.usage, modelStr);
-    const costDelta = turnCost > 0 ? ` (+${formatSessionCost(turnCost)})` : "";
+    const costDelta = turnCost === undefined ? " (+unknown)" : turnCost > 0 ? ` (+${formatSessionCost(turnCost)})` : "";
     const level = opts?.thinkingLevel ?? "none";
-    return `\x1b[35m↑${formatSessionTokens(inTok)} ↓${formatSessionTokens(outTok)} CR${formatSessionTokens(crTok)}${cwTurnLabel} turn-CH${turnRate}% | ↑${formatSessionTokens(this.totals.input)} ↓${formatSessionTokens(this.totals.output)} CR${formatSessionTokens(this.totals.cacheRead)}${totCWLabel} total-CH${totalRate}% ${formatSessionCost(this.totals.cost)}${costDelta} ${pct}%/${formatSessionTokens(window)} • ${res.provider}/${res.model} • ${level} ${res.durationMs}ms ${res.finishReason ?? "STOP"}\x1b[0m`;
+    return `\x1b[35m↑${formatSessionTokens(inTok)} ↓${formatSessionTokens(outTok)} CR${formatSessionTokens(crTok)}${cwTurnLabel} turn-CH${turnRate}% | ↑${formatSessionTokens(this.totals.input)} ↓${formatSessionTokens(this.totals.output)} CR${formatSessionTokens(this.totals.cacheRead)}${totCWLabel} total-CH${totalRate}% ${formatTotalCost(this.totals)}${costDelta} ${context} • ${res.provider}/${res.model} • ${level} ${res.durationMs}ms ${res.finishReason ?? "STOP"}\x1b[0m`;
   }
 }
 
@@ -326,7 +339,7 @@ export function formatSessionBanner(
     const modelLabel = saved.model || "unknown model";
     const levelLabel = saved.thinkingLevel ? ` • ${saved.thinkingLevel}` : "";
     const totalRate = telemetry.totalHitRate().toFixed(1);
-    const costLabel = formatSessionCost(telemetry.totals.cost);
+    const costLabel = formatTotalCost(telemetry.totals);
     const shortId = (saved.sessionId ?? "").slice(0, 8);
     return `\x1b[32m↺ Previous session loaded\x1b[0m \x1b[90m• ${shortId}… (${shortFile}) • ${msgLabel} • ${modelLabel}${levelLabel} • total-CH${totalRate}% • ${costLabel} total\x1b[0m`;
   }
@@ -815,13 +828,6 @@ function parseDataUrl(value: string): { mimeType: string; base64: string } | und
   return undefined;
 }
 
-/** Same embedded-bytes heuristic as the media normalizer (paths fail it on their own). */
-function looksLikeEmbeddedBase64(value: string): boolean {
-  if (value.includes("\\") || value.length <= 100) return false;
-  if (value.length % 4 !== 0) return false;
-  return /^[A-Za-z0-9+/=\n\r]+$/.test(value.slice(0, 500));
-}
-
 // File extension for saved media from its mime type, else its filename, else `bin`; in: embeddedMedia, out: the extension.
 function extForMedia(mimeType?: string, filename?: string): string {
   const mime = beforeFirst((mimeType || "").toLowerCase(), ";").trim();
@@ -873,7 +879,7 @@ export function embeddedMedia(
     if (dataUrl) {
       bytes = base64ToBytes(dataUrl.base64);
       mimeType = mimeType ?? dataUrl.mimeType;
-    } else if (looksLikeEmbeddedBase64(raw)) bytes = base64ToBytes(raw.replace(/\s/g, ""));
+    } else if (looksLikeBase64(raw)) bytes = base64ToBytes(raw.replace(/\s/g, ""));
     else return undefined; // local path or short label: keep as reference
   } else return undefined;
   return {

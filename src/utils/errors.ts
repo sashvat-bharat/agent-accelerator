@@ -1,4 +1,4 @@
-import { AgentAccelError, ProviderError, isAbortError } from "../types/errors.ts";
+import { AgentAccelError, ProviderError, isAbortError, isRetryableStatus } from "../types/errors.ts";
 
 /**
  * Checks whether a provider error is transient and safe to retry.
@@ -20,7 +20,7 @@ export function isTransientError(error: unknown): boolean {
       ((err["lastError"] as Record<string, unknown> | undefined)?.["status"] as number | undefined) ??
       NaN
   );
-  if ([408, 425, 429, 500, 502, 503, 504].includes(status)) return true;
+  if (isRetryableStatus(status)) return true;
   const code = String(
     (err["providerCode"] as string | undefined) ?? (err["code"] as string | undefined) ?? ""
   ).toUpperCase();
@@ -110,7 +110,7 @@ export function toConciseProviderError(error: unknown, providerId: string, model
   // absent to avoid double-printing.
   const rawMeta = text(dig(err, "raw")) ?? text(dig(err, "error", "metadata", "raw"));
   if (rawMeta && !detail.includes(rawMeta.slice(0, 80))) {
-    detail = `${detail}\n${rawMeta.slice(0, 500)}`.slice(0, 800);
+    detail = `${detail} | ${rawMeta.slice(0, 500)}`.slice(0, 800);
   }
   const concise = new ProviderError(
     `[${displayModel(providerId, modelId)}] request failed${status ? ` (${status})` : ""}: ${detail}`,

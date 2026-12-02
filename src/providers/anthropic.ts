@@ -71,6 +71,9 @@ import {
   stripModelScope,
   resultToOutput,
   normalizeThinkingParts,
+  bareMime,
+  callIdsByName,
+  wireSafeId,
 } from "./shared.ts";
 import { getModelFromCatalog, getModelsForProvider, createGenericModelSpec } from "../models/catalog.ts";
 import { modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -90,6 +93,7 @@ import {
   warnIgnoredMediaResolution,
   warnIgnoredVideoProcessing,
   warnIgnoredToolMedia,
+  outputTokenCap,
 } from "../providers.ts";
 
 // ---------------------------------------------------------------------------
@@ -231,8 +235,7 @@ function toAnthropicTools(tools?: StandardToolDeclaration[]): Array<Record<strin
 // An id the API accepts (`^[a-zA-Z0-9_-]+$`, at most 64), the same for a call and its result; in: the history builder, out: the id.
 function safeToolId(id: string): string {
   const first = String(id ?? "").split("|")[0] ?? "";
-  const clean = first.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-  return clean || "toolu_unknown";
+  return wireSafeId(first, 64, "toolu_unknown"); // a changed id carries a hash of the whole one, so two never merge
 }
 
 // One-line "why" for a part the Anthropic wire cannot carry; in: the media converter, out: a ValidationError.
@@ -266,26 +269,28 @@ async function contentPartsToBlocks(
         continue;
       }
       const norm = await normalizeMediaInput(raw, part.mimeType, download);
-      if (!IMAGE_MEDIA_TYPES.has(norm.mimeType)) {
+      const imageType = bareMime(norm.mimeType) ?? "";
+      if (!IMAGE_MEDIA_TYPES.has(imageType)) {
         throw unsupportedInput(`image type ${norm.mimeType}`, modelId, "Use JPEG, PNG, GIF or WebP.");
       }
-      blocks.push({ type: "image", source: { type: "base64", media_type: norm.mimeType, data: norm.base64Data } });
+      blocks.push({ type: "image", source: { type: "base64", media_type: imageType, data: norm.base64Data } });
     } else if (part.type === "file") {
       const raw = part.file;
       const title = part.filename ? { title: part.filename.slice(0, 500) } : {};
       const isUrl = typeof raw === "string" && /^https?:\/\//i.test(raw);
-      if (isUrl && (part.mimeType === "application/pdf" || /\.pdf(\?|#|$)/i.test(raw))) {
+      if (isUrl && (bareMime(part.mimeType) === "application/pdf" || /\.pdf(\?|#|$)/i.test(raw))) {
         blocks.push({ type: "document", source: { type: "url", url: raw }, ...title });
         continue;
       }
       const norm = await normalizeMediaInput(raw, part.mimeType, download);
-      if (norm.mimeType === "application/pdf") {
+      const fileType = bareMime(norm.mimeType); // `application/pdf; charset=binary` is still a PDF
+      if (fileType === "application/pdf") {
         blocks.push({
           type: "document",
           source: { type: "base64", media_type: "application/pdf", data: norm.base64Data },
           ...title,
         });
-      } else if (norm.mimeType === "text/plain") {
+      } else if (fileType === "text/plain") {
         const data = new TextDecoder().decode(Uint8Array.from(atob(norm.base64Data), (c) => c.charCodeAt(0)));
         blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data }, ...title });
       } else {
@@ -340,17 +345,7 @@ async function fullHistoryMessages(
   modelId: string,
   download?: MediaDownload
 ): Promise<AnthropicMessage[]> {
-  const idsByName = new Map<string, string[]>();
-  for (const m of context.messages) {
-    if (m.role === "assistant" && Array.isArray(m.content)) {
-      for (const part of m.content) {
-        if (part.type !== "tool_call") continue;
-        const queue = idsByName.get(part.name) ?? [];
-        queue.push(part.callId || part.id);
-        idsByName.set(part.name, queue);
-      }
-    }
-  }
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
   const pairing = new Map<string, string>();
   for (const m of context.messages) {
     if (m.role === "assistant" && Array.isArray(m.content)) {
@@ -627,10 +622,9 @@ export class AnthropicMessagesProvider implements Provider {
     }
 
     const catalogSpec = getModelFromCatalog("anthropic", modelId);
+    // `max_tokens` is required: a finite cap of the caller's, else the model's own (`Infinity` means "none set", never `null`).
     const maxTokens =
-      typeof options?.maxOutputTokens === "number" && options.maxOutputTokens > 0
-        ? Math.floor(options.maxOutputTokens)
-        : Math.min(catalogSpec?.maxOutputTokens ?? MAX_TOKENS_UNKNOWN_MODEL, MAX_TOKENS_CAP);
+      outputTokenCap(options) ?? Math.min(catalogSpec?.maxOutputTokens ?? MAX_TOKENS_UNKNOWN_MODEL, MAX_TOKENS_CAP);
 
     const body: MessagesRequestBody = {
       model: modelId,

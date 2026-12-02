@@ -828,7 +828,7 @@ describe("tool-call ids and cut-off tool calls in history", () => {
     (globalThis as any).fetch = async () => toolTurn("call:1.a", "{}", "tool_calls");
     const first = await ask([{ role: "user", content: "go" }]);
     const id = first.toolCalls![0]!.id;
-    expect(id).toBe("call_1_a");
+    expect(id).toMatch(/^call_1_a_[0-9a-f]{8}$/); // changed characters add a hash of the whole id, so ids never merge
     const bodies: any[] = [];
     (globalThis as any).fetch = async (_u: unknown, req: any) => (bodies.push(JSON.parse(req.body)), sseReply(TEXT_RESPONSE));
     await ask([

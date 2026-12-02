@@ -105,6 +105,56 @@ export function readWithBackup(
 const heldFolders = new Map<string, number>();
 let exitHookInstalled = false;
 
+/** How often a holder refreshes the heartbeat of its folder locks: the lock file's modification time. */
+const LOCK_HEARTBEAT_MS = 10_000;
+/** A lock with a heartbeat older than this is stale on any machine: its process stopped or hung, or the folder was moved. */
+const LOCK_STALE_MS = 120_000;
+let lockTiming = { heartbeatMs: LOCK_HEARTBEAT_MS, staleMs: LOCK_STALE_MS };
+let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+/** Refreshes the heartbeat (modification time) of every folder lock this process holds. Touching only sets the time, so it never replaces a lock another process took over; in: the heartbeat timer, out: the lock files' times. */
+export function beatHeldLocks(): void {
+  const now = new Date();
+  for (const dir of heldFolders.keys()) {
+    try {
+      fs.utimesSync(path.join(dir, ".lock"), now, now);
+    } catch {
+      // why: a lock removed meanwhile (the folder was deleted) has no heartbeat to keep.
+    }
+  }
+}
+
+// Runs the one heartbeat timer while this process holds a folder and stops it when it holds none; unref'd, so it never keeps the process alive; in: lockFolder and unlockFolder, out: the timer.
+function syncHeartbeat(): void {
+  if (heldFolders.size > 0 && heartbeat === undefined) {
+    heartbeat = setInterval(beatHeldLocks, lockTiming.heartbeatMs);
+    heartbeat.unref?.();
+  } else if (heldFolders.size === 0 && heartbeat !== undefined) {
+    clearInterval(heartbeat);
+    heartbeat = undefined;
+  }
+}
+
+/** Test only: sets the heartbeat period and the stale age of folder locks (no argument restores 10 s and 120 s) and restarts the timer. */
+export function setLockTiming(timing?: { heartbeatMs?: number; staleMs?: number }): void {
+  lockTiming = {
+    heartbeatMs: timing?.heartbeatMs ?? LOCK_HEARTBEAT_MS,
+    staleMs: timing?.staleMs ?? LOCK_STALE_MS,
+  };
+  if (heartbeat !== undefined) clearInterval(heartbeat);
+  heartbeat = undefined;
+  syncHeartbeat();
+}
+
+// How long ago a lock file's heartbeat was, in ms (0 for a time in the future, from another machine's clock); undefined when it is gone; in: lockFolder, out: the age.
+function heartbeatAge(lockFile: string): number | undefined {
+  try {
+    return Math.max(0, Date.now() - fs.statSync(lockFile).mtimeMs);
+  } catch {
+    return undefined;
+  }
+}
+
 // Blocks the thread for `ms` (a lock file being written by another process is the only reason to wait); in: a short delay, out: nothing.
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -157,9 +207,12 @@ function sweepTempFiles(dir: string): void {
 }
 
 /**
- * Takes the one-process lock of a folder (`<dir>/.lock` = pid, host, start time) and sweeps the temp files of writes
- * that never finished. Re-entrant inside one process. Throws `ConfigError` at once when another live process holds it;
- * a lock left by a dead process (same host, pid gone) or an unreadable one is taken over. Local disks only.
+ * Takes the one-process lock of a folder (`<dir>/.lock` = pid, host, start time, heartbeat period) and sweeps the temp
+ * files of writes that never finished. Re-entrant inside one process. While held, the lock file's modification time is
+ * refreshed every 10 s (the heartbeat). Throws `ConfigError` at once when another live process holds it. Taken over: a
+ * lock whose heartbeat is over 120 s old (from any machine: a stopped or hung process, a moved folder), one left by a
+ * dead process on this machine, and an unreadable one. A lock without a heartbeat (an older SDK version) keeps the old
+ * rules: never taken over from another machine. Local disks only.
  */
 export function lockFolder(folder: string): void {
   const dir = path.resolve(folder);
@@ -170,7 +223,12 @@ export function lockFolder(folder: string): void {
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockFile = path.join(dir, ".lock");
-  const mine = JSON.stringify({ pid: process.pid, host: os.hostname(), startedAt: new Date().toISOString() });
+  const mine = JSON.stringify({
+    pid: process.pid,
+    host: os.hostname(),
+    startedAt: new Date().toISOString(),
+    heartbeatMs: LOCK_HEARTBEAT_MS, // says the holder keeps the heartbeat, so a silent lock can be taken over
+  });
   let unreadable = 0;
   for (;;) {
     try {
@@ -182,6 +240,7 @@ export function lockFolder(folder: string): void {
       }
       heldFolders.set(dir, 1);
       installExitHook();
+      syncHeartbeat();
       sweepTempFiles(dir);
       return;
     } catch (err) {
@@ -193,35 +252,44 @@ export function lockFolder(folder: string): void {
     } catch {
       continue; // released between the open and the read: try again
     }
-    let owner: { pid?: unknown; host?: unknown; startedAt?: unknown } | undefined;
+    let owner: { pid?: unknown; host?: unknown; startedAt?: unknown; heartbeatMs?: unknown } | undefined;
     try {
       owner = JSON.parse(text);
     } catch {
       owner = undefined;
     }
+    const age = heartbeatAge(lockFile);
+    if (age === undefined) continue; // released meanwhile: try again
     if (typeof owner?.pid !== "number") {
       // Empty or garbage: another process may be mid-write. Give it a moment, then treat it as stale.
       if (++unreadable <= 5) {
         pause(40);
         continue;
       }
-    } else if (owner.pid !== process.pid) {
-      if (owner.host !== os.hostname()) {
+    } else if (!(typeof owner.heartbeatMs === "number" && age > lockTiming.staleMs)) {
+      // A live heartbeat (or a lock from before heartbeats): the owner decides.
+      const sameHost = owner.host === os.hostname();
+      const wait =
+        typeof owner.heartbeatMs === "number"
+          ? ` It is taken over by itself once its heartbeat stops for ${Math.round(lockTiming.staleMs / 1000)} s (about ${Math.max(1, Math.ceil((lockTiming.staleMs - age) / 1000))} s from now), or delete "${lockFile}".`
+          : ` If that process is gone, delete "${lockFile}".`;
+      if (!sameHost) {
         throw new ConfigError(
-          `[Agent Accelerator] Folder "${dir}" is locked by host "${String(owner.host)}" (process ${owner.pid}). Only local disks are supported: use a folder on this machine.`
+          `[Agent Accelerator] Folder "${dir}" is locked by host "${String(owner.host)}" (process ${owner.pid}). Only local disks are supported: use a folder on this machine.${wait}`
         );
       }
-      if (processAlive(owner.pid)) {
+      if (owner.pid !== process.pid && processAlive(owner.pid)) {
         throw new ConfigError(
           `[Agent Accelerator] Folder "${dir}" is already in use by process ${owner.pid} (started ${String(owner.startedAt)}). ` +
-            `Only one process may use it at a time: stop that process or use another folder (Agent \`home\` or setHome()). ` +
-            `If that process is gone, delete "${lockFile}".`
+            `Only one process may use it at a time: stop that process or use another folder (Agent \`home\` or setHome()).${wait}`
         );
       }
     }
-    // Stale (dead owner, our own pid from an earlier life, or unreadable): take it over, but only if nobody replaced it meanwhile.
+    // Stale (a heartbeat that stopped, a dead owner on this machine, our own pid from an earlier life, or unreadable):
+    // take it over, but only if nobody replaced it or beat it meanwhile.
     try {
-      if (fs.readFileSync(lockFile, "utf8") === text) fs.rmSync(lockFile, { force: true });
+      const still = fs.readFileSync(lockFile, "utf8") === text && (heartbeatAge(lockFile) ?? 0) >= age;
+      if (still) fs.rmSync(lockFile, { force: true });
     } catch {
       // why: it vanished: the next loop turn creates it.
     }
@@ -242,6 +310,7 @@ export function unlockFolder(folder: string, opts?: { removeIfEmpty?: boolean })
     return;
   }
   heldFolders.delete(dir);
+  syncHeartbeat();
   const lockFile = path.join(dir, ".lock");
   try {
     if ((JSON.parse(fs.readFileSync(lockFile, "utf8")) as { pid?: unknown }).pid === process.pid)
@@ -268,7 +337,8 @@ const heldMutexes = new Set<string>();
  * Runs `fn` while holding a short mutex file (`lockFile`, created with O_EXCL, content = pid, host, time), so several
  * processes can change one shared file without losing updates. Hold it for milliseconds only: `fn` must be synchronous and
  * quick. A waiter retries every few ms; a holder whose pid is gone (same host) or whose lock is older than 30 s is taken
- * over. Not re-entrant (a nested call on the same file throws). The folder of `lockFile` must exist: if it is removed meanwhile
+ * over; a holder taken over that way leaves the file alone when it ends (it is the new holder's now). Not re-entrant (a
+ * nested call on the same file throws). The folder of `lockFile` must exist: if it is removed meanwhile
  * (its owner deleted it) the call throws the plain `ENOENT` error, and the caller decides what that means. Throws
  * `ConfigError` after 10 s of waiting. Local disks only.
  */
@@ -330,9 +400,9 @@ export function withFileMutex<T>(lockFile: string, fn: () => T): T {
   } finally {
     heldMutexes.delete(file);
     try {
-      fs.rmSync(file, { force: true });
+      if (fs.readFileSync(file, "utf8") === mine) fs.rmSync(file, { force: true }); // after a pause past 30 s another holder may own it now
     } catch {
-      // why: a leftover mutex is detected as stale by the next caller.
+      // why: gone already (taken over and released) or unreadable: not this holder's to remove; a leftover is stale for the next caller.
     }
   }
 }

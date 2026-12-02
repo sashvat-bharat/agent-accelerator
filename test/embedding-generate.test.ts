@@ -241,7 +241,7 @@ describe("generateEmbedding", () => {
     const txt = path.join(dir, "a.txt");
     fs.writeFileSync(txt, "not a picture");
     await expect(generateEmbedding({ model: "google/gemini-embedding-2", input: { type: "image", image: txt } })).rejects.toThrow(
-      'An input given as image has the type "application/octet-stream"'
+      'An input given as image has the type "text/plain"'
     );
     // a path outside the allowed folders
     const err = await generateEmbedding({

@@ -7,6 +7,7 @@
  * models.dev is not used for these.
  */
 import { openRouterDecisionModels } from "./openrouter-decisions.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 
 /** What a decision model can read. */
 export type DecisionInputKind = "text" | "image" | "audio" | "video" | "pdf";
@@ -84,8 +85,7 @@ function split(model: string): { provider?: string; id: string } {
   const text = String(model ?? "").trim();
   const slash = text.indexOf("/");
   if (slash <= 0) return { id: text.toLowerCase() };
-  const provider = text.slice(0, slash).toLowerCase();
-  return { provider: provider === "gemini" ? "google" : provider, id: text.slice(slash + 1) };
+  return { provider: canonicalProvider(text.slice(0, slash)), id: text.slice(slash + 1) };
 }
 
 // Every known model: the curated Google and OpenAI tables plus the OpenRouter models read from the cached list; in: the public functions, out: the entries.

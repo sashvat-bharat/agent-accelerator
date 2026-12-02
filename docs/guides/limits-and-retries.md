@@ -112,7 +112,7 @@ const agent = new Agent({
 });
 ```
 
-- `0` or `Infinity` turns a timeout off. A value that is not a number falls back to the default.
+- `0` or `Infinity` turns a timeout off. So does a value longer than a timer can wait, about 24.8 days (2,147,483,647 ms). This also holds for tool, scheduled-run and one-call timeouts. A value that is not a number falls back to the default.
 - A timeout throws `TimeoutError`, which counts as a transient failure. A failed `run()` is tried again by `runRetries`. A `stream()` is not retried.
 - Raise `firstByteTimeoutMs` and `streamIdleTimeoutMs` for models that think for minutes before the first token.
 - A long call (Gemini 4 long answers, or a provider whose `isLongRunning()` is true) times each HTTP request only, never the whole call or stream. A status check that times out is retried, and the job keeps running at the provider: only your own abort cancels it.
@@ -159,6 +159,8 @@ console.log(getConcurrencyStatus()); // { limited, active, waiting, byProvider, 
 - A video job takes a slot for each of its requests (the create request, each status check, the download) and holds none while it waits between them.
 - A call that fails with HTTP 429 and a `Retry-After` pauses that provider. No new call to it starts until the wait has passed, never more than 60 seconds. Calls already running are not touched, and other providers keep going.
 - A new `setConfigs` replaces the old one, so leaving `concurrency` out removes the limit. If your program lets the user change it, `setConfig("concurrency", ...)` takes effect at once. It is one setting for the whole process, not per agent.
+- A change counts the calls already running, even ones that started with no limit set: lowering `max_requests` from 8 to 2 while 8 calls run starts no new call until 7 of them have ended. Calls already waiting keep their place, and a higher limit starts them at once. A 429 pause holds through a change. Removing the limit starts every waiting call and ends the pauses.
+- `getConcurrencyStatus()` counts the running calls (`active`, `byProvider`) also when no limit is set.
 - Events on the telemetry bus: `concurrency.queued` (`provider`, `waiting`, `active`, `paused`) and `concurrency.paused` (`provider`, `ms`, `waiting`).
 
 ## Tips

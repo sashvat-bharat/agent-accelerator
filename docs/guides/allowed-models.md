@@ -27,6 +27,7 @@ for (const m of listModels()?.models ?? []) console.log(m.model);
 
 - **Models sit under their provider without the `provider/` prefix.** The SDK joins them into `provider/model`. OpenRouter ids keep their own slash: `"meta/muse-ember"` becomes `openrouter/meta/muse-ember`. Use real catalog ids. Anthropic ids use dashes: `claude-opus-5-5`.
 - **`default.model` and `default.sub_agent_model`** are full `provider/model` strings and must be on the list.
+- **Provider names are read in any case, and `gemini` as `google`,** in the `providers` keys, the defaults and `setModel`, the way models are routed. `default.model: "gemini/gemini-4-argon"` is the listed `google/gemini-4-argon`, and that is the form `listModels()` returns and `setModel` saves. Two keys for one provider, such as `google` and `gemini`, are an error.
 - **The list means "any of these".** It is not a fallback order, and the model never picks from it.
 - **The shape is exact.** A wrong shape, an unknown key, a provider with no models, an empty, duplicate or wildcard (`*`) entry, a `provider/` prefix, or a default outside the list throws one `ConfigError` that lists every problem. Nothing changes.
 - **`listModels()`** returns `{ default, models: [{ provider, id, model }] }`, frozen, or `undefined` until you call `setModels`. Calling `setModels` again replaces the list.
@@ -38,6 +39,7 @@ for (const m of listModels()?.models ?? []) console.log(m.model);
 
 - The id must be a full `provider/model` string that is on your list. Otherwise `ModelNotAllowedError` is thrown and nothing is saved. With no list, any non-empty id is accepted.
 - An `Agent` with no `model` uses the saved choice, then your `default.model`. A worker with no model uses the saved `sub_agent_model`, then `default.sub_agent_model`. This also covers a `subagents: [...]` entry written as data without a `model`; a plain `Agent` without one uses the main model.
+- An `Agent` reads the choice from `configs.json` in its own `home`. An agent without `home` reads the process-wide home (`setHome()` or `.agent-accel/`). `setModel(id)` saves in the process-wide home. To save for agents built with their own `home`, pass it: `setModel("google/gemini-4-argon", { home: "./users/ada" })`.
 - A model you name in the `Agent` config always wins.
 - A saved model that is no longer on the list (you shipped a new list) is ignored, with a `config.saved_model_ignored` warning, and the default is used.
 

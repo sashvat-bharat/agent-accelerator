@@ -16,6 +16,7 @@
  */
 import { ConfigError, SettingNotEditableError } from "../types/errors.ts";
 import { isRecord } from "../utils/guards.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 import { currentUserFile, invalidateUserFile, saveUserFile, warnOnce, configsPath } from "./user-file.ts";
 import { onHomeChange, resolveHome } from "../utils/home.ts";
 
@@ -56,6 +57,31 @@ const oneOf =
   (v: unknown) =>
     typeof v === "string" && allowed.includes(v) ? undefined : `must be one of: ${allowed.join(", ")}`;
 
+// Re-keys a by-provider object with the SDK's provider names (`OpenAI` -> `openai`, `gemini` -> `google`), as routing and the limiter look them up; an empty name or two keys for one provider is a problem; in: the concurrency and base_urls checks, out: the re-keyed object or the problem.
+function byProvider(what: string, entries: Iterable<[string, unknown]>): { value: unknown } | { problem: string } {
+  const out = new Map<string, unknown>();
+  const named = new Map<string, string>();
+  for (const [name, v] of entries) {
+    const key = canonicalProvider(name);
+    if (!key) return bad(`${what} has an empty provider name`);
+    const first = named.get(key);
+    if (first !== undefined) return bad(`${what} names the provider "${key}" twice ("${first}" and "${name}")`);
+    named.set(key, name);
+    out.set(key, v);
+  }
+  return ok(Object.fromEntries(out)); // fromEntries defines own keys, so even "__proto__" stays a plain key
+}
+
+// True for an http(s) URL; in: the base_urls check, out: a boolean.
+function isHttpUrl(text: string): boolean {
+  try {
+    const { protocol } = new URL(text);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false; // why: not a URL at all
+  }
+}
+
 // A check for a spending cap ({ max_cost_usd, max_total_tokens }); in: usage_limit and scheduled_action_budget, out: a Check.
 const cap = (what: string): Check => shape(what, { max_cost_usd: positive, max_total_tokens: positive }, true);
 
@@ -91,7 +117,11 @@ const SETTINGS: Record<SettingKey, Check> = {
       },
       true
     )(v);
-    return r;
+    if ("problem" in r) return r;
+    const value = r.value as { per_provider?: Record<string, unknown> }; // why: the shape check above passed
+    if (!value.per_provider) return r;
+    const keyed = byProvider("concurrency.per_provider", Object.entries(value.per_provider));
+    return "problem" in keyed ? keyed : ok({ ...value, per_provider: keyed.value });
   },
   catalog_refresh: (v) => (v === "on" || v === "off" ? ok(v) : bad('must be "on" or "off"')),
   catalog_cache_dir: (v) => (typeof v === "string" && v.trim() ? ok(v.trim()) : bad("must be a non-empty folder path")),
@@ -100,20 +130,12 @@ const SETTINGS: Record<SettingKey, Check> = {
   base_urls: (v) => {
     if (!isRecord(v) || Object.keys(v).length === 0)
       return bad('expected an object like { "openai": "https://host/v1" }');
-    const out: Record<string, string> = {};
+    const urls: Array<[string, string]> = [];
     for (const [name, url] of Object.entries(v)) {
-      let parsed: URL | undefined;
-      try {
-        parsed = typeof url === "string" ? new URL(url) : undefined;
-      } catch {
-        parsed = undefined;
-      }
-      if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:"))
-        return bad(`base_urls.${name} must be an http(s) URL`);
-      const key = name.trim().toLowerCase();
-      out[key === "gemini" ? "google" : key] = (url as string).trim(); // the SDK routes `gemini/...` to `google`
+      if (typeof url !== "string" || !isHttpUrl(url)) return bad(`base_urls.${name} must be an http(s) URL`);
+      urls.push([name, url.trim()]);
     }
-    return ok(out);
+    return byProvider("base_urls", urls);
   },
   openrouter: shape(
     "openrouter",
@@ -148,7 +170,7 @@ export interface SettingsJson {
 
 interface Policy {
   readonly values: Readonly<Partial<Record<SettingKey, unknown>>>;
-  readonly editable: ReadonlySet<SettingKey>;
+  readonly editable: readonly SettingKey[];
 }
 
 // Recursively freezes a value; in: the stored values, out: the same value, read-only.
@@ -210,7 +232,7 @@ export function parseConfigs(json: unknown): Policy {
       `[Agent Accelerator] Invalid configs (${problems.length} problem${problems.length === 1 ? "" : "s"}): ${problems.map((p, i) => `(${i + 1}) ${p}`).join(" ")}`
     );
   }
-  return freeze({ values, editable });
+  return freeze({ values, editable: [...editable] }); // an array, so freezing it really makes it read-only (a frozen Set still adds)
 }
 
 const changeListeners = new Set<() => void>();
@@ -281,7 +303,7 @@ function userValues(): Map<SettingKey, unknown> {
 
 // True when the end user may change this setting: always without a developer policy, else only when listed in `editable`; in: getConfigs, setConfig and the readers, out: a boolean.
 function isEditable(key: SettingKey): boolean {
-  return !policy || policy.editable.has(key);
+  return !policy || policy.editable.includes(key);
 }
 
 /** The value of one setting as the SDK reads it, or `undefined` for "built-in default": a hidden setting has only the developer's value; an editable one the user's, else the developer's. Internal. */
@@ -335,8 +357,8 @@ export function resetConfigs(): void {
 /** The base URL set for a provider or custom prefix (`base_urls`), or `undefined`. */
 export function baseUrlSetting(provider: string): string | undefined {
   const urls = getSetting("base_urls") as Record<string, string> | undefined;
-  const name = provider.trim().toLowerCase();
-  return urls?.[name === "gemini" ? "google" : name];
+  const name = canonicalProvider(provider);
+  return urls && Object.hasOwn(urls, name) ? urls[name] : undefined;
 }
 
 /** The `openrouter` settings (`{}` when unset): provider routing and request options. */

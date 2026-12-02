@@ -49,7 +49,8 @@ describe("parseConfigs", () => {
     const p = parseConfigs(full());
     expect(p.values.models_dev_sha256).toBe("a".repeat(64));
     expect(p.values.base_urls).toEqual({ openai: "https://host.test/v1", ollama: "http://localhost:11434/v1" });
-    expect([...p.editable]).toEqual(["concurrency", "catalog_refresh"]);
+    expect(p.editable).toEqual(["concurrency", "catalog_refresh"]);
+    expect(Object.isFrozen(p.editable)).toBe(true); // a list really frozen: a frozen Set would still take add()
     expect(Object.isFrozen(p.values)).toBe(true);
     expect(Object.isFrozen((p.values.concurrency as any).per_provider)).toBe(true);
   });
@@ -57,7 +58,7 @@ describe("parseConfigs", () => {
   test("an empty object is valid: nothing set, nothing editable", () => {
     const p = parseConfigs({});
     expect(p.values).toEqual({});
-    expect(p.editable.size).toBe(0);
+    expect(p.editable).toEqual([]);
   });
 
   test("shape problems", () => {
