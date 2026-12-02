@@ -89,12 +89,12 @@ describe("OpenAI Provider & Responses API Compatibility", () => {
   test("should support ModelProvider.OpenAI helper", () => {
     const inst = ModelProvider.OpenAI("gpt-4o", "test-key", {
       baseUrl: "https://my-proxy.com/v1",
-      thinkingLevel: "medium",
+      thinking: "medium",
     });
     expect(inst.model).toBe("openai/gpt-4o");
     expect(inst.apiKey).toBe("test-key");
     expect(inst.baseUrl).toBe("https://my-proxy.com/v1");
-    expect(inst.thinkingLevel).toBe("medium");
+    expect(inst.thinking).toBe("medium");
   });
 
   test("should route by the base_urls.openai setting and OPENAI_BASE_API_KEY (native /responses)", async () => {

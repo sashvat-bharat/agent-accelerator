@@ -108,7 +108,7 @@ const lead = new Agent({
   dynamicSubagents: {
     model: "google/gemini-3.5-flash-lite",
     maxSpawn: 3, // workers open at once. No limit by default.
-    thinkingLevel: "low",
+    thinking: "low",
     tools: { recent_news }, // the pool. The model grants a subset per worker.
   },
 });
@@ -205,6 +205,6 @@ The stream events `subagent_delta` and `subagent_complete` carry the same inform
 ## Tips
 
 - Give each worker a distinct `name`, and keep tool pools small. Workers get only what you grant.
-- Use a cheaper `dynamicSubagents.model` and `thinkingLevel: "low"`. Cap them with `maxSpawn` and `budget`.
+- Use a cheaper `dynamicSubagents.model` and `thinking: "low"`. Cap them with `maxSpawn` and `budget`.
 - Do not delegate a trivial one-step task. Every worker is a full model run.
 - Track workers with `track`, not by reading files.

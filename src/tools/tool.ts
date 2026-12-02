@@ -1,7 +1,5 @@
 import { z } from "zod";
 import type { ToolDefinition, StandardToolDeclaration, ToolExecuteFn } from "../types/tool.ts";
-import type { ThinkingLevel } from "../types/core.ts";
-import type { ThinkingOption } from "../types/agent.ts";
 import { zodToJsonSchema } from "./schema.ts";
 import { ConfigError } from "../types/errors.ts";
 
@@ -30,51 +28,6 @@ export function assertValidToolName(name: string): void {
   }
 }
 
-/**
- * Normalizes the canonical `thinking` option to a bare level.
- * Accepts a level string or `{ level, budgetTokens }`; `budgetTokens` is
- * carried separately by providers, so only the level is returned here.
- * Resolution honors `thinking ?? thinkingLevel`.
- *
- * @example `normalizeThinkingV2({ level: "medium" }, "low"); // "medium"`
- */
-export function normalizeThinkingV2(
-  thinking?: ThinkingOption,
-  thinkingLevel?: ThinkingLevel
-): ThinkingLevel | undefined {
-  if (thinking !== undefined) {
-    if (typeof thinking === "string") return thinking;
-    return thinking.level ?? thinkingLevel;
-  }
-  return thinkingLevel;
-}
-
-/**
- * Resolves the canonical busy policy. `whenBusy` wins over `mode`.
- *
- * @example `resolveWhenBusy({ whenBusy: "queue", mode: "steer" }); // "queue"`
- */
-export function resolveWhenBusy(config?: {
-  mode?: "steer" | "queue" | "auto";
-  whenBusy?: "steer" | "queue" | "auto";
-}): "steer" | "queue" | "auto" {
-  const v = config?.whenBusy ?? config?.mode ?? "auto";
-  return v === "steer" || v === "queue" ? v : "auto";
-}
-
-/**
- * Normalizes the `maxAttempts` alias to a `maxTries` value.
- * `maxTries` wins when both are set.
- *
- * @example `normalizeMaxAttempts({ maxAttempts: 3 }); // 3`
- */
-export function normalizeMaxAttempts(config?: {
-  maxTries?: number | string;
-  maxAttempts?: number | string;
-}): number | string | undefined {
-  return config?.maxTries ?? config?.maxAttempts;
-}
-
 /** Complete configuration accepted by {@link tool}. */
 // biome-ignore lint/suspicious/noExplicitAny: `any` lets a record of tools with different input types be one `tools` value (`unknown` breaks it)
 export interface CreateToolOptions<TInput = any, TOutput = any> {
@@ -90,18 +43,13 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
   strict?: boolean;
   /** Maximum best-effort wall-clock time, in milliseconds, for one attempt. `0`/omitted means unlimited. `ctx.signal` enables cooperative cancellation. */
   timeoutMs?: number;
-  /** Maximum total attempts for transient failures. `0`/omitted means no configured limit. */
-  maxTries?: number | string;
-  /**
-   * Canonical alias for `maxTries`. When both are set, `maxTries` wins.
-   * Normalized by `normalizeMaxAttempts`.
-   */
+  /** Maximum total attempts for transient failures. `0`/omitted: 3 for an idempotent tool, else 1. */
   maxAttempts?: number | string;
   /** Maximum simultaneous executions of this tool. `0`/omitted uses the global pool. */
   maxConcurrency?: number | string;
   /**
    * Whether this tool is safe to retry on transient failures. Retry defaults
-   * to a single attempt unless this is `true` (bounded retries) or `maxTries`
+   * to a single attempt unless this is `true` (bounded retries) or `maxAttempts`
    * explicitly overrides the attempt count.
    */
   idempotent?: boolean;
@@ -123,11 +71,6 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
   maxResultChars?: number | string;
   /** Optional hook to redact/replace the error message sent back to the model. */
   redactError?: (err: unknown) => string;
-  /**
-   * Canonical alias for `redactError`. When both are set,
-   * `redactError` wins.
-   */
-  redact?: (err: unknown) => string;
   /** Implementation invoked with validated input and execution metadata. */
   execute: ToolExecuteFn<TInput, TOutput>;
 }
@@ -137,7 +80,7 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
  *
  * The returned definition can be supplied in `AgentConfig.tools`. The model
  * receives the name, description, and generated JSON Schema; the runtime then
- * validates arguments, applies timeout, `maxTries`/`idempotent` retry and concurrency policies, executes
+ * validates arguments, applies timeout, `maxAttempts`/`idempotent` retry and concurrency policies, executes
  * the function, and makes its result safe for model context.
  *
  * @example
@@ -147,7 +90,7 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
  *   description: "Check user authentication status.",
  *   input: z.object({ username: z.string() }),
  *   timeoutMs: 5_000,
- *   maxTries: 2,
+ *   maxAttempts: 2,
  *   maxConcurrency: 2,
  *   execute: async ({ username }, ctx) => {
  *     return username === "alice" ? "Valid" : "Invalid";
@@ -172,7 +115,6 @@ export function tool<TInput = any, TOutput = any>(
     parameters: options.parameters,
     strict: options.strict,
     timeoutMs: options.timeoutMs,
-    maxTries: normalizeMaxAttempts(options),
     maxConcurrency: options.maxConcurrency,
     execute: options.execute,
     ...(options.idempotent !== undefined ? { idempotent: options.idempotent } : {}),
@@ -180,8 +122,6 @@ export function tool<TInput = any, TOutput = any>(
     ...(options.replay !== undefined ? { replay: options.replay } : {}),
     ...(options.maxResultChars !== undefined ? { maxResultChars: options.maxResultChars } : {}),
     ...(options.redactError !== undefined ? { redactError: options.redactError } : {}),
-    ...(options.redactError === undefined && options.redact !== undefined ? { redactError: options.redact } : {}),
-    ...(options.redact !== undefined ? { redact: options.redact } : {}),
     ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
     [TOOL_IDENTITY]: {},
   } as ToolDefinition<TInput, TOutput>;

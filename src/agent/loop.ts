@@ -1394,7 +1394,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       // is guaranteed fresh, so a cold cache validates permissively. A mismatch
       // discovered here fails the stream instead of reaching the provider.
       {
-        const lvl = config.runOptions?.thinkingLevel ?? config.options?.thinking?.level;
+        const lvl = config.options?.thinking?.level; // the run's own level, else the agent's (buildProviderOptions)
         if (lvl) {
           try {
             validateModelThinking(config.provider.id, config.modelId, lvl);

@@ -58,8 +58,6 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
   strict?: boolean;
   /** Maximum best-effort wall-clock time for one execution attempt in milliseconds. 0/undefined means no bound. Cancellation is cooperative via `signal`. */
   timeoutMs?: number;
-  /** Maximum total attempts for transient failures. 0/undefined means no configured retry limit. */
-  maxTries?: number | string;
   /** Maximum simultaneous calls for this tool. 0/undefined uses the global pool. */
   maxConcurrency?: number | string;
   /** Function executed after validation; its result is made JSON-safe for model context. */
@@ -67,15 +65,12 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
   /** Set by `imageTool` only: marks a picture tool and its model, so the Agent running it counts what each call spends. Internal. */
   imageSpend?: { model: string };
   // Policies the executor enforces (all optional).
-  /**
-   * Canonical alias for `maxTries`. When both are set, `maxTries` wins.
-   * Normalized by `normalizeMaxAttempts` (see tools/tool.ts).
-   */
+  /** Maximum total attempts for transient failures. 0/undefined: 3 for an idempotent tool, else 1. */
   maxAttempts?: number | string;
   /**
    * Whether this tool is safe to retry on transient failures. Retry defaults
-   * to a single attempt unless this is `true` (bounded retries) or `maxTries`/
-   * `maxAttempts` explicitly overrides the attempt count.
+   * to a single attempt unless this is `true` (bounded retries) or `maxAttempts`
+   * explicitly overrides the attempt count.
    */
   idempotent?: boolean;
   /**
@@ -97,11 +92,6 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
   maxResultChars?: number | string;
   /** Optional hook to redact/replace the error message sent back to the model. */
   redactError?: (err: unknown) => string;
-  /**
-   * Canonical alias for `redactError`. When both are set, `redactError` wins.
-   * Kept short for Tool API v2 parity.
-   */
-  redact?: (err: unknown) => string;
   /** Opaque brand marker narrowing bare object literals to `tool()` output. */
   readonly __brand?: "ToolDefinition";
 }

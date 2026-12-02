@@ -334,7 +334,7 @@ describe("Multi-Agent Dynamic Delegation & Metadata", () => {
       return new Response(sse(String(body.input)), { status: 200, headers: { "Content-Type": "text/event-stream" } });
     };
     try {
-      for (const midSession of [undefined, { mode: "steer" as const }]) {
+      for (const midSession of [undefined, { whenBusy: "steer" as const }]) {
         const researcher = new Agent({
           name: "researcher",
           description: "Researches",

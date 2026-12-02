@@ -39,7 +39,7 @@ interface RunHost {
   persistNow(): void;
   startNonStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse>;
   startStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream;
-  readonly midSessionConfig: Required<Pick<MidSessionConfig, "mode">> & MidSessionConfig;
+  readonly midSessionConfig: Required<Pick<MidSessionConfig, "whenBusy">> & MidSessionConfig;
   readonly maxSteers: number;
 }
 
@@ -72,9 +72,9 @@ export class RunControl {
     }
   }
 
-  // Picks steer or queue for a call that arrives while busy: the developer's enforced midSession mode wins over the per-call request; in: run()/stream() `enqueue`, out: their busy branch.
+  // Picks steer or queue for a call that arrives while busy: the developer's enforced `midSession.whenBusy` wins over the per-call request; in: run()/stream() `enqueue`, out: their busy branch.
   resolveEnqueueMode(requested?: "steer" | "queue"): "steer" | "queue" {
-    const enforced = this.host.midSessionConfig.mode;
+    const enforced = this.host.midSessionConfig.whenBusy;
     if (enforced === "steer" || enforced === "queue") return enforced;
     return requested === "steer" ? "steer" : "queue";
   }
@@ -113,7 +113,7 @@ export class RunControl {
     this.queue.splice(firstOrdinary < 0 ? this.queue.length : firstOrdinary, 0, ...this.held.splice(0));
   }
 
-  // Puts a prompt ahead of everything waiting (behind earlier interrupts) and aborts the active run, so it starts as soon as that run has settled; ignores midSession mode and maxQueued; in: run()/stream() with enqueue "interrupt", out: pendingQueue + the abort.
+  // Puts a prompt ahead of everything waiting (behind earlier interrupts) and aborts the active run, so it starts as soon as that run has settled; ignores `midSession.whenBusy` and maxQueued; in: run()/stream() with enqueue "interrupt", out: pendingQueue + the abort.
   queueUrgent(entry: QueuedPrompt): void {
     entry.urgent = true;
     const firstOrdinary = this.queue.findIndex((e) => !e.urgent);

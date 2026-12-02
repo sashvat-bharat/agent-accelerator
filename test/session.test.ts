@@ -72,7 +72,7 @@ describe("session telemetry", () => {
       version: 1,
       sessionId: "accel-abcdef123456",
       model: "google/gemini-3.5-flash-lite",
-      thinkingLevel: "medium",
+      thinking: "medium",
       messages: [{ role: "user", content: "hi" } as any],
       totals: { input: 100, output: 10, cacheRead: 50, cacheWrite: 0, reasoning: 0, cost: 0.01 },
     };
@@ -88,7 +88,7 @@ describe("session serialize/deserialize", () => {
     version: 1,
     sessionId: "accel-test",
     model: "google/gemini-3.5-flash-lite",
-    thinkingLevel: "medium",
+    thinking: "medium",
     messages: [{ role: "user", content: "hi" }],
     totals: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.001 },
   };
@@ -100,19 +100,37 @@ describe("session serialize/deserialize", () => {
     expect(back?.totals?.input).toBe(10);
   });
 
-  it("reads legacy JSONL session files", () => {
-    const jsonl = [
-      JSON.stringify({ type: "session", id: "accel-legacy", cache: { retention: "implicit" } }),
-      JSON.stringify({ type: "mainModel", id: "google/gemini-3.5-flash-lite", thinkingLevel: "low" }),
-      JSON.stringify({ type: "message", message: { role: "user", content: "hello" } }),
-      JSON.stringify({ type: "metrics", metrics: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0 } }),
-    ].join("\n");
-    const back = deserializeSession(jsonl);
-    expect(back?.sessionId).toBe("accel-legacy");
-    expect(back?.model).toBe("google/gemini-3.5-flash-lite");
-    expect(back?.thinkingLevel).toBe("low");
-    expect(back?.messages).toHaveLength(1);
-    expect(back?.totals?.input).toBe(7);
+  it("saves the reasoning level as `thinking` and restores it on import", () => {
+    const a = new Agent({ model: "google/gemini-3.5-flash-lite", thinking: "low" });
+    const data = buildSessionData(a as any, null);
+    expect(data.thinking).toBe("low");
+    const back = deserializeSession(serializeSession(data));
+    expect(back?.thinking).toBe("low");
+    const b = new Agent({ model: "google/gemini-3.5-flash-lite" });
+    b.importSession(back!);
+    expect(b.thinkingConfig?.level).toBe("low");
+  });
+
+  it("a journal `meta` record carries `thinking`", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-sess-meta-"));
+    try {
+      fs.writeFileSync(path.join(dir, "session.json"), JSON.stringify({ version: 1, sessionId: "s", model: "m", epoch: "e1", messages: [] }));
+      const journal = (meta: object) => fs.writeFileSync(path.join(dir, "journal.ndjson"), `{"t":"base","e":"e1"}\n${JSON.stringify({ t: "meta", m: meta })}\n`);
+      journal({ model: "m", thinking: "low" });
+      expect(loadSessionDir(dir)?.session.thinking).toBe("low");
+      journal({ model: "m" });
+      expect(loadSessionDir(dir)?.session.thinking).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads only the snapshot format the SDK writes (version 1)", () => {
+    const lines = [JSON.stringify({ type: "session", id: "s" }), JSON.stringify({ type: "message", message: { role: "user", content: "hi" } })];
+    expect(deserializeSession(lines.join("\n"))).toBeNull(); // the JSON-lines files of versions before 0.5.1
+    expect(deserializeSession(JSON.stringify({ sessionId: "s", model: "m", messages: [] }))).toBeNull(); // no version
+    expect(deserializeSession(JSON.stringify({ version: 2, sessionId: "s", model: "m", messages: [] }))).toBeNull();
+    expect(deserializeSession(JSON.stringify({ version: 1, sessionId: "s", model: "m", messages: [] }))?.sessionId).toBe("s");
   });
 
   it("returns null on empty/corrupt input", () => {
@@ -215,17 +233,15 @@ describe("session serialize/deserialize", () => {
     expect(calls[1].rawArguments).toBe('{}{"a":1}');
   });
 
-  it("stores cache as a plain value and maps legacy { retention } objects on load", () => {
+  it("stores cache as a plain value and reads back only a cache value", () => {
     const a = new Agent({ model: "google/gemini-3.5-flash-lite", cache: "1h" });
     const data = buildSessionData(a as any, null);
     expect(data.sessionId).toBe(a.sessionId);
     expect(data.cache).toBe("1h");
-    const legacy = (retention: string) =>
-      deserializeSession(JSON.stringify({ version: 1, sessionId: "s", model: "m", cache: { retention, sessionId: "s" }, messages: [] }))?.cache;
-    expect(legacy("short")).toBe("5m");
-    expect(legacy("medium")).toBe("1h");
-    expect(legacy("long")).toBe("12h");
-    expect(legacy("implicit")).toBe("implicit");
+    const cacheOf = (cache: unknown) => deserializeSession(JSON.stringify({ version: 1, sessionId: "s", model: "m", cache, messages: [] }))?.cache;
+    expect(cacheOf("1h")).toBe("1h");
+    expect(cacheOf({ retention: "short" })).toBeUndefined(); // the object form of versions before 0.5.1
+    expect(cacheOf("2h")).toBeUndefined();
   });
 });
 
@@ -308,14 +324,14 @@ describe("session directories with media/", () => {
     }
   });
 
-  it("finds the latest session and loads legacy single files", () => {
+  it("finds the latest session and loads a single session file", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "accel-sessdir-latest-"));
     try {
       const a = new Agent({ model: "google/gemini-3.5-flash-lite" });
       const dir = saveSessionDir(root, a, null);
       expect(findLatestSessionDir(root)).toBe(dir);
       expect(findLatestSessionDir(path.join(root, "missing"))).toBeNull();
-      // legacy single-file path still loads through the dir loader
+      // a single session file (persist.file) also loads through the dir loader
       const file = path.join(root, "legacy.json");
       saveSessionFile(file, a, null);
       expect(loadSessionDir(file)?.session.sessionId).toBe(a.sessionId);
@@ -391,7 +407,7 @@ describe("session persistence: over-limit vs corrupt", () => {
       expect(() => new Agent({ model: "google/gemini-3.5-flash-lite", persist: { dir: tmp(), loadLimits: { maxMessages: bad as number } } })).toThrow(ConfigError);
     const parent = new Agent({
       model: "google/gemini-3.5-flash-lite",
-      subagentModel: "google/gemini-3.5-flash-lite",
+      dynamicSubagents: { model: "google/gemini-3.5-flash-lite" },
       persist: { dir: tmp(), loadLimits: { maxMessages: 10, maxBytes: 1000 } },
     });
     const worker = buildDynamicWorkerConfig(parent, { name: "w", instructions: "i", sessionId: "w1", tools: {}, persistent: { dir: "/tmp/w" } });

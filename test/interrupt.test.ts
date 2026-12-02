@@ -231,9 +231,9 @@ describe("interrupt(message): stop what is running and start the new message", (
     expect((await second.result()).text).toBe("second answer");
   });
 
-  it("is allowed even when midSession.mode only permits steer or queue", async () => {
+  it("is allowed even when midSession.whenBusy only permits steer or queue", async () => {
     const f = fake((n, body, signal) => (n === 1 ? hang(signal) : answer("ok", body)));
-    const agent = mk(f, { midSession: { mode: "queue" } });
+    const agent = mk(f, { midSession: { whenBusy: "queue" } });
     const first = agent.run("one");
     await until(() => f.calls.length === 1);
     const now = agent.interrupt("now");

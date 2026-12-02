@@ -144,7 +144,7 @@ describe("what takes the lock", () => {
     expect(() => new Agent({ model, home, telemetry: { persist: true } })).not.toThrow();
     expect(() => listScheduledActions({ home })).not.toThrow();
     expect(
-      () => new Agent({ model, home, subagentModel: model, dynamicSubagents: { allowScheduledActions: true } })
+      () => new Agent({ model, home, dynamicSubagents: { model, allowScheduledActions: true } })
     ).not.toThrow();
   });
 

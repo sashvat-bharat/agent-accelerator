@@ -36,11 +36,10 @@ function recorder(reply: (n: number, body: any) => Response) {
   return { fn, calls };
 }
 
-describe("canonical option names are honored", () => {
-  it("`thinking` wins over `thinkingLevel`, and accepts { level }", () => {
-    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", thinking: "low", thinkingLevel: "high" }).thinkingConfig?.level).toBe("low");
+describe("option names", () => {
+  it("`thinking` takes a bare level or { level }", () => {
+    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", thinking: "low" }).thinkingConfig?.level).toBe("low");
     expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", thinking: { level: "medium" } }).thinkingConfig?.level).toBe("medium");
-    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", thinkingLevel: "high" }).thinkingConfig?.level).toBe("high");
   });
 
   it("per-run `thinking` reaches the request", async () => {
@@ -50,9 +49,9 @@ describe("canonical option names are honored", () => {
     expect(calls[0]!.body.generation_config.thinking_level).toBe("minimal");
   });
 
-  it("`midSession.whenBusy` wins over legacy `mode`", () => {
-    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", midSession: { whenBusy: "steer", mode: "queue" } }).midSessionMode).toBe("steer");
-    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", midSession: { mode: "queue" } }).midSessionMode).toBe("queue");
+  it("`midSession.whenBusy` sets the busy policy (default auto)", () => {
+    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", midSession: { whenBusy: "steer" } }).midSessionMode).toBe("steer");
+    expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k", midSession: { whenBusy: "queue" } }).midSessionMode).toBe("queue");
     expect(new Agent({ model: GOOGLE_MODEL, apiKey: "k" }).midSessionMode).toBe("auto");
   });
 
@@ -64,11 +63,8 @@ describe("canonical option names are honored", () => {
     for (const none of [undefined, 0, Infinity]) expect(dyn(none === undefined ? {} : { workerTimeoutMs: none })).toBe(Infinity);
   });
 
-  it("the removed `timeout` / `modelMaySetTimeout` and a bad `workerTimeoutMs` fail at construction with a fix", async () => {
-    expect(((await import("../src/index.ts")) as Record<string, unknown>).normalizeWorkerTimeout).toBeUndefined(); // the helper of the old options is gone
+  it("a bad `workerTimeoutMs` fails at construction with a fix", () => {
     const make = (d: object) => () => new Agent({ model: GOOGLE_MODEL, apiKey: "k", dynamicSubagents: { model: GOOGLE_MODEL, ...d } });
-    expect(make({ timeout: 99 })).toThrow(/dynamicSubagents\.timeout was removed.*workerTimeoutMs/);
-    expect(make({ modelMaySetTimeout: true })).toThrow(/modelMaySetTimeout was removed/);
     for (const bad of [-1, Number.NaN, "5s", null]) expect(make({ workerTimeoutMs: bad })).toThrow(/Invalid dynamicSubagents\.workerTimeoutMs/);
   });
 

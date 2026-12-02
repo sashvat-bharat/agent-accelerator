@@ -508,7 +508,7 @@ export function validateModelThinking(
         allowedLevels: [],
         supportsThinking: false,
         reason: `Model "${modelId}" does not support thinking/reasoning.`,
-        remedy: `Omit thinkingLevel or set thinkingLevel: "none".`,
+        remedy: `Omit thinking or set thinking: "none".`,
       });
     }
     return;
@@ -524,7 +524,7 @@ export function validateModelThinking(
         allowedLevels: [],
         supportsThinking: true,
         reason: `Model "${modelId}" is a fixed-reasoning model and cannot have thinking disabled ("none").`,
-        remedy: `Omit thinkingLevel to use the model's default reasoning.`,
+        remedy: `Omit thinking to use the model's default reasoning.`,
       });
     }
     return;
@@ -539,7 +539,7 @@ export function validateModelThinking(
       allowedLevels: info.allowedLevels,
       supportsThinking: true,
       reason: `Model "${modelId}" requires thinking and does not support disabling it ("none").`,
-      remedy: `Set thinkingLevel to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinkingLevel to use the model default.`,
+      remedy: `Set thinking to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinking to use the model default.`,
     });
   }
 
@@ -552,7 +552,7 @@ export function validateModelThinking(
       allowedLevels: info.allowedLevels,
       supportsThinking: true,
       reason: `Invalid thinking level "${requestedLevel}" for model "${modelId}".`,
-      remedy: `Set thinkingLevel to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinkingLevel to use the model default.`,
+      remedy: `Set thinking to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinking to use the model default.`,
     });
   }
 }

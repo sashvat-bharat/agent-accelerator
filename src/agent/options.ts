@@ -2,13 +2,23 @@
  * Option handling for an Agent: the normalized run limits, the thinking level, the tool choice and the one function
  * that turns agent config plus per-run options into what every provider call receives.
  */
-import type { AgentConfig, AgentRunOptions, RetryPolicyConfig, ToolChoiceOption } from "../types/agent.ts";
+import type {
+  AgentConfig,
+  AgentRunOptions,
+  RetryPolicyConfig,
+  ThinkingOption,
+  ToolChoiceOption,
+} from "../types/agent.ts";
 import type { ModelSpec, ProviderRequestOptions, StructuredOutputSpec } from "../types/model.ts";
 import type { CacheOption, ServiceTier, ThinkingConfig, ThinkingLevel } from "../types/core.ts";
 import type { Prompts } from "../prompts/prompts.ts";
-import { normalizeThinkingV2 } from "../tools/tool.ts";
 import { validateModelThinking } from "../models/catalog.ts";
 import { telemetryBus } from "../telemetry.ts";
+
+/** The bare level of a `thinking` option (`"high"` or `{ level: "high" }`); in: the Agent constructor, the run starters and `buildProviderOptions`, out: a level or undefined. */
+export function levelOfThinking(thinking: ThinkingOption | undefined): ThinkingLevel | undefined {
+  return typeof thinking === "string" ? thinking : thinking?.level;
+}
 
 /**
  * Resolves a per-run thinking override without mutating agent config.
@@ -104,7 +114,7 @@ export function buildProviderOptions(
     apiKey: agent.apiKey,
     baseUrl: agent.baseUrl,
     headers: { ...(agent.customHeaders ?? {}), ...(runOptions?.headers ?? {}) },
-    thinking: resolveEffectiveThinking(agent.thinkingConfig, runOptions?.thinkingLevel),
+    thinking: resolveEffectiveThinking(agent.thinkingConfig, levelOfThinking(runOptions?.thinking)),
     ...(agent.cache ? { cache: agent.cache } : {}),
     serviceTier: agent.serviceTier,
     sessionId,
@@ -122,11 +132,9 @@ export function buildProviderOptions(
   };
 }
 
-/** Normalizes the public `thinkingLevel` flag into provider-neutral thinking settings. */
+/** Normalizes the `thinking` option (levels: none, dynamic, minimal, low, medium, high, xhigh, max) into provider-neutral thinking settings; `fallbackLevel` is the level a `ModelProvider.*` result carries. */
 export function normalizeThinking(config: AgentConfig, fallbackLevel?: string): ThinkingConfig | undefined {
-  // DX4: only thinkingLevel, values: none, dynamic, minimal, low, medium, high, xhigh, max
-  // `thinking` (canonical) wins over legacy `thinkingLevel`; `{ level }` objects are unwrapped.
-  const rawLevel = normalizeThinkingV2(config.thinking, config.thinkingLevel) ?? fallbackLevel;
+  const rawLevel = levelOfThinking(config.thinking) ?? fallbackLevel;
   if (typeof config.thinking === "object" && config.thinking?.budgetTokens !== undefined) {
     // No provider maps an explicit token budget yet: say so instead of ignoring it silently.
     telemetryBus.emitWarning(

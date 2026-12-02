@@ -12,7 +12,6 @@ import type {
 } from "../types/agent.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { noop } from "../utils/noop.ts";
-import { normalizeThinkingV2, resolveWhenBusy } from "../tools/tool.ts";
 import type { ToolDefinition, ToolExecutionContext, ToolResultRecord } from "../types/tool.ts";
 import { isSubagentResult } from "../tools/subagent-result.ts";
 import {
@@ -52,6 +51,7 @@ import {
   type ProviderOptionSource,
   resolveAgentLimits,
   resolveEffectiveThinking,
+  levelOfThinking,
   type AgentRunLimits,
 } from "./options.ts";
 export { normalizeThinking, resolveEffectiveThinking };
@@ -189,7 +189,7 @@ export class Agent {
     model?: string | ModelSpec;
     /** Open workers at once; `Infinity` (the default) = no limit. */
     maxSpawn: number;
-    thinkingLevel?: ThinkingLevel;
+    thinking?: ThinkingLevel;
     tools: Record<string, ToolDefinition>;
     /** Longest a scheduled run may take, in ms; `Infinity` (the default) = no limit. */
     workerTimeoutMs: number;
@@ -262,7 +262,7 @@ export class Agent {
   /** Durable persistence target: session file rewritten after every step. */
   readonly persistConfig?: AgentConfig["persist"];
   /** Mid-session queue policy for new queries arriving while a run is active. */
-  readonly midSessionConfig: Required<Pick<MidSessionConfig, "mode">> & MidSessionConfig & { maxSteers?: number };
+  readonly midSessionConfig: Required<Pick<MidSessionConfig, "whenBusy">> & MidSessionConfig & { maxSteers?: number };
   /** Max buffered steer entries per run (default 20). */
   readonly maxSteers: number;
   /**
@@ -339,7 +339,7 @@ export class Agent {
    * const agent = new Agent({
    *   model: "google/gemini-3.5-flash-lite",
    *   instructions: "Be concise and factual.",
-   *   thinkingLevel: "medium",
+   *   thinking: "medium",
    *   tools: { get_status },
    * });
    *
@@ -369,15 +369,10 @@ export class Agent {
     // ModelProviderInstance {model,apiKey,...} and ModelSpec {id,provider}; no model = the choice saved in this home.
     const { modelStringOrSpec, rawModel } = resolveMainModel(config.model, this.home);
     this.modelStringOrSpec = modelStringOrSpec as string | ModelSpec;
-    if ((config as { allowedModels?: unknown }).allowedModels !== undefined) {
-      throw new ConfigError(
-        "[Agent Accelerator] AgentConfig.allowedModels was removed: set the program's list once with setModels({ default, providers }) (see the models guide)."
-      );
-    }
     checkModelAllowed(modelStringOrSpec); // fail at construction, not at the first run
     const dynRaw = config.dynamicSubagents;
-    // Unified worker-model chain: dynamicSubagents.model > subagentModel > saved or default worker model.
-    const dynModel = resolveDynamicModelInput(dynRaw, config.subagentModel, this.home);
+    // Worker model: dynamicSubagents.model, else the saved or default worker model.
+    const dynModel = resolveDynamicModelInput(dynRaw, this.home);
     this.subagentModel = dynModel;
     if (dynRaw) checkModelAllowed(dynModel); // the developer's worker model must be on the list too
     const dynEnabled = dynRaw ? (dynRaw.enabled ?? true) : false;
@@ -424,13 +419,6 @@ export class Agent {
       }
       const maxSpawn = rawMax === undefined || rawMax === Infinity ? Infinity : Math.max(1, Math.floor(rawMax));
       // Only scheduled actions are timed: no limit unless the developer sets one (0 and Infinity mean none).
-      for (const removed of ["timeout", "modelMaySetTimeout"]) {
-        if ((dynRaw as Record<string, unknown>)[removed] !== undefined) {
-          throw new ConfigError(
-            `[Agent Accelerator] dynamicSubagents.${removed} was removed: set dynamicSubagents.workerTimeoutMs (the longest a scheduled run may take, optional) and let each scheduled action carry its own timeoutMs.`
-          );
-        }
-      }
       const rawTimeout = (dynRaw as { workerTimeoutMs?: unknown }).workerTimeoutMs;
       if (rawTimeout !== undefined && (typeof rawTimeout !== "number" || Number.isNaN(rawTimeout) || rawTimeout < 0)) {
         throw new ConfigError(
@@ -442,7 +430,7 @@ export class Agent {
         enabled: dynEnabled,
         model: dynModel,
         maxSpawn,
-        thinkingLevel: dynRaw.thinkingLevel,
+        thinking: dynRaw.thinking,
         tools: dynTools,
         workerTimeoutMs,
         allowScheduledActions: dynRaw.allowScheduledActions === true,
@@ -471,12 +459,12 @@ export class Agent {
       config.persist && !config.persist.dir && !config.persist.file
         ? { ...config.persist, dir: path.join(this.home, "sessions") }
         : config.persist;
-    // `whenBusy` (canonical) wins over legacy `mode`; anything else is "auto".
-    const normalizedMode = resolveWhenBusy(config.midSession);
+    // "steer" and "queue" are enforced; anything else is "auto".
+    const whenBusy = config.midSession?.whenBusy;
     const rawMaxQueued = config.midSession?.maxQueued;
     const rawMaxSteers = config.midSession?.maxSteers;
     this.midSessionConfig = {
-      mode: normalizedMode,
+      whenBusy: whenBusy === "steer" || whenBusy === "queue" ? whenBusy : "auto",
       ...(Number.isFinite(rawMaxQueued) && (rawMaxQueued as number) >= 0
         ? { maxQueued: Math.floor(rawMaxQueued as number) }
         : { maxQueued: 20 }),
@@ -499,9 +487,8 @@ export class Agent {
     // Run limits (sub-agents inherit unless overridden).
     this.runLimits = resolveAgentLimits(config);
 
-    // DX4: single thinkingLevel flag — also inherit from ModelProviderInstance when omitted
-    const mpThinking = modelHelper?.thinkingLevel;
-    this.thinkingConfig = normalizeThinking(config, mpThinking);
+    // `thinking`, else the level a `ModelProvider.*` result carries.
+    this.thinkingConfig = normalizeThinking(config, modelHelper?.thinking);
 
     // Structured outputs: validate early so invalid schemas fail fast at construction.
     if (config.output !== undefined && config.output !== null) {
@@ -1130,7 +1117,7 @@ export class Agent {
 
   /** Effective mid-session policy (`steer` | `queue` | `auto`). */
   get midSessionMode(): "steer" | "queue" | "auto" {
-    return this.midSessionConfig.mode;
+    return this.midSessionConfig.whenBusy;
   }
 
   // Runs `make` once per `requestId`: a repeated id returns the first call's promise (a different prompt under the same id warns on the bus); a call that fails or is aborted is forgotten so a retry can run; in: run/steer/queue with `options.requestId`, out: the shared promise.
@@ -1203,7 +1190,7 @@ export class Agent {
    * as a user message into the SAME run — same `AgentResponse`, same
    * `maxTurns` budget. Resolves to the active run's final response.
    * When idle, behaves like `run(prompt, options)`.
-   * Throws when the developer enforces `midSession: { mode: "queue" }`.
+   * Throws when the developer enforces `midSession: { whenBusy: "queue" }`.
    * Note: `options` only honors `additionalContext` mid-turn (thinking level,
    * session, and streaming callbacks stay with the active run). For a
    * streaming follow-up use `stream(prompt, { enqueue: "steer" })`.
@@ -1216,9 +1203,9 @@ export class Agent {
         '[Agent Accelerator] steer() is non-streaming. Use stream(prompt, { enqueue: "steer" }) for a streaming steer.'
       );
     }
-    if (this.midSessionConfig.mode === "queue") {
+    if (this.midSessionConfig.whenBusy === "queue") {
       throw new ConfigError(
-        '[Agent Accelerator] steer() is disabled by midSession.mode "queue". Use queue() or set mode to "auto"/"steer".'
+        '[Agent Accelerator] steer() is disabled by midSession.whenBusy "queue". Use queue() or set whenBusy to "auto"/"steer".'
       );
     }
     if (options?.requestId !== undefined)
@@ -1239,7 +1226,7 @@ export class Agent {
    * The active run finishes completely first; this prompt then starts a new
    * run with its own turn budget and `AgentResponse`. Resolves to that next
    * turn's response. When idle, behaves like `run(prompt, options)`.
-   * Throws when the developer enforces `midSession: { mode: "steer" }` or
+   * Throws when the developer enforces `midSession: { whenBusy: "steer" }` or
    * when `maxQueued` is exceeded. For a streaming follow-up use
    * `stream(prompt, { enqueue: "queue" })`.
    */
@@ -1251,9 +1238,9 @@ export class Agent {
         '[Agent Accelerator] queue() is non-streaming. Use stream(prompt, { enqueue: "queue" }) for a streaming follow-up.'
       );
     }
-    if (this.midSessionConfig.mode === "steer") {
+    if (this.midSessionConfig.whenBusy === "steer") {
       throw new ConfigError(
-        '[Agent Accelerator] queue() is disabled by midSession.mode "steer". Use steer() or set mode to "auto"/"queue".'
+        '[Agent Accelerator] queue() is disabled by midSession.whenBusy "steer". Use steer() or set whenBusy to "auto"/"queue".'
       );
     }
     if (options?.requestId !== undefined)
@@ -1262,9 +1249,9 @@ export class Agent {
     return this.enqueueFollowUp(prompt, options);
   }
 
-  // Throws when `midSession.mode` forbids the requested enqueue kind; in: run() and stream() while busy, out: nothing or a ConfigError.
+  // Throws when `midSession.whenBusy` forbids the requested enqueue kind; in: run() and stream() while busy, out: nothing or a ConfigError.
   private assertEnqueueAllowed(requested: AgentRunOptions["enqueue"]): void {
-    const enforced = this.midSessionConfig.mode;
+    const enforced = this.midSessionConfig.whenBusy;
     if (
       requested &&
       requested !== "interrupt" &&
@@ -1272,7 +1259,7 @@ export class Agent {
       requested !== enforced
     ) {
       throw new ConfigError(
-        `[Agent Accelerator] enqueue "${requested}" is disabled by midSession.mode "${enforced}". Use ${enforced}() or set mode to "auto"/"${requested}".`
+        `[Agent Accelerator] enqueue "${requested}" is disabled by midSession.whenBusy "${enforced}". Use ${enforced}() or set whenBusy to "auto"/"${requested}".`
       );
     }
   }
@@ -1481,12 +1468,6 @@ export class Agent {
     checkBudget(this.budget, this.budgetState);
   }
 
-  /** Folds the canonical per-run `thinking` option into `thinkingLevel` so every downstream reader agrees. */
-  private withResolvedThinking<T extends AgentRunOptions>(runOptions: T): T {
-    const level = normalizeThinkingV2(runOptions.thinking, runOptions.thinkingLevel);
-    return level ? { ...runOptions, thinkingLevel: level } : runOptions;
-  }
-
   // The settings `buildProviderOptions` reads, as one object; in: both run starters, out: options.ts.
   private optionSource(): ProviderOptionSource {
     return {
@@ -1515,13 +1496,13 @@ export class Agent {
     const runController = new AbortController();
     const steerInbox: SteerEntry[] = [];
     const mergedSignal = this.mergeUserSignal(options?.signal, runController);
-    const runOptions = this.withResolvedThinking({ ...options, signal: mergedSignal });
+    const runOptions: AgentRunOptions = { ...options, signal: mergedSignal };
     // Route to the named session context (default = this.context).
     const targetContext = this.getSessionContext(runOptions?.sessionId || this.sessionId);
     const task = (async (): Promise<AgentResponse> => {
       await ensureModelCatalogFresh();
       const resolved = resolveModel(this.modelStringOrSpec);
-      const effectiveLevel = runOptions?.thinkingLevel || this.thinkingConfig?.level;
+      const effectiveLevel = levelOfThinking(runOptions.thinking) || this.thinkingConfig?.level;
       if (effectiveLevel) {
         validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
       }
@@ -1628,7 +1609,7 @@ export class Agent {
   // Starts one streaming run: validates the model and thinking level synchronously, adds the prompt, builds the loop config and returns the loop's event stream, recording the run ending when it settles; in: stream()/pumpQueue, out: an AssistantMessageEventStream.
   private startStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream {
     const resolved = resolveModel(this.modelStringOrSpec);
-    const effectiveLevel = normalizeThinkingV2(options?.thinking, options?.thinkingLevel) || this.thinkingConfig?.level;
+    const effectiveLevel = levelOfThinking(options?.thinking) || this.thinkingConfig?.level;
     if (effectiveLevel) {
       validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
     }
@@ -1640,7 +1621,7 @@ export class Agent {
     this.resetBudgetState();
     const runController = new AbortController();
     const mergedSignal = this.mergeUserSignal(options?.signal, runController);
-    const runOptions = this.withResolvedThinking({ ...options, signal: mergedSignal });
+    const runOptions: AgentRunOptions = { ...options, signal: mergedSignal };
     const steerInbox: SteerEntry[] = [];
 
     const providerOptions = buildProviderOptions(this.optionSource(), runOptions);
@@ -1948,9 +1929,9 @@ export class Agent {
         this.assertPromptValid(prompt);
         return this.rc.steerInto(this.rc.current, prompt, options);
       }
-      if (this.midSessionConfig.mode === "steer") {
+      if (this.midSessionConfig.whenBusy === "steer") {
         throw new ConfigError(
-          '[Agent Accelerator] enqueue "queue" is disabled by midSession.mode "steer". Use steer() or set mode to "auto"/"queue".'
+          '[Agent Accelerator] enqueue "queue" is disabled by midSession.whenBusy "steer". Use steer() or set whenBusy to "auto"/"queue".'
         );
       }
       this.assertPromptValid(prompt);
@@ -2046,9 +2027,9 @@ export class Agent {
         void this.rc.steerInto(this.rc.current, prompt, options, own);
         return own;
       }
-      if (!urgent && !otherSession && this.midSessionConfig.mode === "steer") {
+      if (!urgent && !otherSession && this.midSessionConfig.whenBusy === "steer") {
         throw new ConfigError(
-          '[Agent Accelerator] enqueue "queue" is disabled by midSession.mode "steer". Use steer() or set mode to "auto"/"queue".'
+          '[Agent Accelerator] enqueue "queue" is disabled by midSession.whenBusy "steer". Use steer() or set whenBusy to "auto"/"queue".'
         );
       }
       this.assertPromptValid(prompt);

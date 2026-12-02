@@ -76,7 +76,7 @@ describe("every SDK error is typed", () => {
   });
 
   it("caller mistakes that used to throw a bare Error are typed", async () => {
-    const agent = new Agent({ model: "groq/test-model", apiKey: "k", midSession: { mode: "queue" } });
+    const agent = new Agent({ model: "groq/test-model", apiKey: "k", midSession: { whenBusy: "queue" } });
     // wrong mode for the verb: a configuration policy
     const steerDisabled = await caught(() => agent.steer("x"));
     expect(steerDisabled).toBeInstanceOf(ConfigError);

@@ -120,7 +120,7 @@ Do not generate code for these.
 
 **Agents and models**
 - Create: `new Agent(config: AgentConfig)`. Run: `await agent.run(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse>`.
-- Precedence: explicit config beats the environment. `thinking` beats `thinkingLevel`. A per-run option beats the agent's default, and objects merge key by key.
+- Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects merge key by key. Every option has one name (the reasoning option is `thinking`); the old names are listed in the [migration guide](migration.md).
 - `maxTurns: 0` means unlimited. An unknown or unsupported option is warned about and dropped. It is not an error.
 - To see where a model string goes: `resolveModel(modelString)` returns `{ provider, modelId, modelSpec }`.
 - Errors you can branch on: `ThinkingLevelError`, `ValidationError`, `ConfigError`, `ProviderError`. See the [Reference](reference.md#errors).

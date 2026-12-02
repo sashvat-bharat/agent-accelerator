@@ -132,12 +132,12 @@ describe("Tools & Parallel Execution", () => {
     expect(results[0]!.durationMs).toBeGreaterThanOrEqual(1);
   });
 
-  it("should retry transient failures up to maxTries", async () => {
+  it("should retry transient failures up to maxAttempts", async () => {
     let attempts = 0;
     const flakyTool = tool({
       name: "flaky_tool",
       description: "Fails once with a transient error",
-      maxTries: "2",
+      maxAttempts: "2",
       execute: async () => {
         attempts++;
         if (attempts === 1) {

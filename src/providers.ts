@@ -122,7 +122,7 @@ export function clearSessionRouting(sessionId?: string): void {
  * Maps a canonical ThinkingLevel onto Google Interactions `thinking_level`.
  * Google values: minimal|low|medium|high (no off switch, no xhigh/max).
  */
-export function mapThinkingLevelToGoogle(level: ThinkingLevel | string | undefined): { thinkingLevel?: string } {
+export function mapThinkingLevelToGoogle(level: ThinkingLevel | string | undefined): { level?: string } {
   if (!level) return {};
   const norm = String(level).toLowerCase().trim();
   if (norm === "dynamic") return {}; // server dynamic default (NATIVE)
@@ -144,10 +144,10 @@ export function mapThinkingLevelToGoogle(level: ThinkingLevel | string | undefin
       reason: "Google's maximum thinking level is high.",
       fallback: "thinking_level high",
     });
-    return { thinkingLevel: "high" };
+    return { level: "high" };
   }
   if (norm === "minimal" || norm === "low" || norm === "medium" || norm === "high") {
-    return { thinkingLevel: norm };
+    return { level: norm };
   }
   return {};
 }

@@ -13,12 +13,11 @@ The exported type declarations in `src/types/` are the source of truth.
 | `name`, `description` | Identity. A parent sees `description` when this agent is a worker. | [Sub-agents](guides/workers.md) |
 | `instructions` | The system prompt. Keep it stable. | [Agents](guides/agents.md) |
 | `model` | A model string, a `ModelSpec` or a `ModelProvider.*` value. Without it, the saved choice or the list default. | [Models and providers](guides/models-and-providers.md) |
-| `subagentModel` | Older name of `dynamicSubagents.model`. | [Migration](migration.md) |
 | `apiKey`, `baseUrl`, `headers` | Connection overrides for this agent. | [Models and providers](guides/models-and-providers.md) |
 | `tools` | A record `{ name: tool }`, or an array of tools (`ToolDefinition`). | [Tools](guides/tools.md) |
 | `subagents` | Fixed sub-agents: an `Agent`, `{ name, description, agent }`, or data (`SubAgentSpec`: `{ name, description, instructions, model?, tools? }`, which runs on the worker model when it names none). | [Sub-agents](guides/workers.md) |
 | `dynamicSubagents` | Workers the model starts, persistent workers, scheduled actions (`DynamicSubagentsConfig`). Keys below. | [Sub-agents](guides/workers.md) |
-| `thinking` | The reasoning level, or `{ level, budgetTokens }` (`ThinkingOption`). `thinkingLevel` is the older name. | [Reasoning and caching](guides/reasoning-and-caching.md) |
+| `thinking` | The reasoning level, or `{ level, budgetTokens }` (`ThinkingOption`). | [Reasoning and caching](guides/reasoning-and-caching.md) |
 | `cache` | `"implicit"`, `"5m"`, `"30m"`, `"1h"` or `"12h"` (`CacheOption`), where the provider supports it. | [Reasoning and caching](guides/reasoning-and-caching.md) |
 | `serviceTier` | `"flex"` or `"priority"`. | [Reasoning and caching](guides/reasoning-and-caching.md) |
 | `googleTier` | How long Google keeps a conversation: `"free"` (23 h, default) or `"paid"` (54 days). | [Models and providers](guides/models-and-providers.md) |
@@ -56,7 +55,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 | `maxDepth` | Levels of workers below the agent. No limit by default. A whole number of 1 or more is a cap. |
 | `workerBudget` | `{ maxCostUsd?, maxTotalTokens? }`. The cap of each chat worker's run. None by default. |
 | `scheduledActionBudget` | The same shape. The cap of each scheduled run. None by default. |
-| `thinkingLevel` | The workers' reasoning level. |
+| `thinking` | The workers' reasoning level. Without it, the agent's own level. |
 | `tools` | The pool of tools workers may be granted. |
 | `workerTimeoutMs` | Scheduled actions only: the longest a run may take. No limit by default. `0` and `Infinity` mean none. |
 
@@ -66,7 +65,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 
 | Key | Meaning |
 |---|---|
-| `whenBusy` | `"steer"`, `"queue"` or `"auto"` (default). `mode` is the older name. |
+| `whenBusy` | `"steer"`, `"queue"` or `"auto"` (default). |
 | `maxQueued` | Waiting follow-ups. Default 20. |
 | `maxSteers` | Waiting steers. Default 20. |
 
@@ -148,9 +147,9 @@ The `StreamEventType` type also lists `text_start`, `text_end`, `thinking_start`
 
 ## Tool definition
 
-`tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxTries`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `maxResultChars`, `redactError`, `redact` and `execute`. `__brand` is internal. Never set it.
+`tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `maxResultChars`, `redactError` and `execute`. `__brand` is internal. Never set it.
 
-Every option does something. The executor enforces `input` or `parameters` (`parameters` wins if both are set), `timeoutMs`, `maxTries` or `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay` (read by crash recovery), `maxResultChars` and `redactError` or `redact`. `strict` goes to the provider.
+Every option does something. The executor enforces `input` or `parameters` (`parameters` wins if both are set), `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay` (read by crash recovery), `maxResultChars` and `redactError`. `strict` goes to the provider.
 
 `execute(args, ctx)` gets a `ToolExecutionContext` with:
 

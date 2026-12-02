@@ -998,7 +998,7 @@ export class GoogleInteractionsProvider implements Provider {
   ): Promise<InteractionRequestBody> {
     return (async () => {
       const download: MediaDownload = { signal: options?.signal, fetch: options?.fetch };
-      const { thinkingLevel } = mapThinkingLevelToGoogle(options?.thinking?.level);
+      const { level } = mapThinkingLevelToGoogle(options?.thinking?.level);
       const serviceTier = mapServiceTierToGoogle(options?.serviceTier);
       // The Interactions API caches implicitly only (docs: caching.md).
       resolveCache("google", options?.cache, ["implicit"], `google/${modelId}`);
@@ -1007,7 +1007,7 @@ export class GoogleInteractionsProvider implements Provider {
       const toolChoice = toGoogleToolChoice(options?.toolChoice, toolNames);
 
       const generationConfig: Record<string, unknown> = {};
-      if (thinkingLevel) generationConfig["thinking_level"] = thinkingLevel;
+      if (level) generationConfig["thinking_level"] = level;
       // Summaries surface reasoning as `thought.summary` / deltas; without it
       // only signatures return and canonical `thinking` would always be empty.
       // Enabled whenever thinking is active — including the default/dynamic

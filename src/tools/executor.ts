@@ -807,10 +807,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         parsedInput = parseRes.data;
       }
 
-      const configuredTries = integerOption(toolDef.maxTries);
+      const configuredTries = integerOption(toolDef.maxAttempts);
       // Total attempt count. Default is a single attempt: only tools marked
       // idempotent opt into a bounded retry default (3 attempts). An explicit
-      // maxTries overrides both defaults. An unbounded retry loop on a
+      // maxAttempts overrides both defaults. An unbounded retry loop on a
       // persistently failing dependency (e.g. steady 503/429) would hang the
       // agent loop forever, so retries are always bounded.
       // Attempts run serially in the while loop below — never concurrently —
@@ -859,7 +859,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           // cancellation (which rejects via the abort signal instead and is
           // never retried). Retrying timeouts by default would make timeoutMs
           // ineffective; callers opt into timeout retries with explicit
-          // maxTries. Note ctx.signal is cooperative: the timeout races the
+          // maxAttempts. Note ctx.signal is cooperative: the timeout races the
           // tool body, but a tool that ignores the signal still resolves.
           if (err?.code === "ETIMEDOUT" && (!configuredTries || configuredTries <= 0)) throw err;
           const delayMs = Math.min(30_000, 250 * 2 ** Math.min(attempt - 1, 7));

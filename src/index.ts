@@ -276,7 +276,6 @@ export type {
   SubAgentSpec,
   MidSessionConfig,
   MidSessionMode,
-  WhenBusyMode,
   ModelRef,
   ThinkingOption,
   StructuredOutputOption,

@@ -174,8 +174,7 @@ describe("ctx.stop", () => {
 
   it("can guard a built-in tool by wrapping it on the agent", async () => {
     const { agent, bodies } = mk({}, [() => callsWith({ command: "spawn", name: "w", task: "look it up" }, "subagents"), () => text("never")], {
-      subagentModel: "groq/worker-model",
-      dynamicSubagents: { enabled: true },
+      dynamicSubagents: { enabled: true, model: "groq/worker-model" },
     });
     const original = agent.tools["subagents"]!;
     let workersStarted = 0;

@@ -1,6 +1,28 @@
 # Migration
 
-> What was removed or renamed, and what to use now. Everything that still works but has a better name is marked.
+> What was removed or renamed, and what to use now.
+
+## Upgrading to 1.0.0
+
+1.0.0 is the first stable release. This section is being written while 1.0.0 is prepared.
+
+- **Every option has one name.** The second names are gone. They are not read any more, so TypeScript reports one left in your code as an unknown property:
+
+  | Removed | Use |
+  |---|---|
+  | `thinkingLevel` (on the `Agent`, on a run, on `dynamicSubagents`, in the `ModelProvider.*` options, on `ModelProviderInstance` and on `formatBar`) | `thinking` |
+  | `subagentModel` | `dynamicSubagents.model` |
+  | `midSession.mode` | `midSession.whenBusy` |
+  | Tool option `maxTries` | `maxAttempts` |
+  | Tool option `redact` | `redactError` |
+  | `ModelProvider.Custom`, `ModelProvider.Generic` | `ModelProvider.OpenAICompatible` |
+  | The type `WhenBusyMode` | `MidSessionMode` |
+
+  For example, write `new Agent({ model, thinking: "high" })`. In plain JavaScript an old name is ignored, so search your code for the names in the left column.
+- `ModelProviderConfig` is the type of the helpers' third argument: `{ thinking?, baseUrl? }`. It had an `apiKey` that nothing read; the key is the second argument.
+- `maxAttempts` on a hand-written tool definition (one not made with `tool()`) is now read. Before, only `tool()` passed it on.
+- The checks that refused `allowedModels` (removed in 0.7.0) and `dynamicSubagents.timeout` / `modelMaySetTimeout` (removed in 0.5.5) are gone too: those names are now ignored like any unknown key.
+- **Saved sessions store the reasoning level as `thinking`.** A session saved by 0.9.x still loads with its whole conversation, but its saved level is not read: the `Agent`'s own `thinking` applies. Only the format the SDK writes since 0.5.1 is read (`version: 1`). A session file from an older version (the JSON-lines file, a file without `version`, the `{ retention }` cache object or `metrics` totals) no longer loads: it is set aside as `*.corrupt-<time>` and a new conversation starts. Open and save it once with 0.9.9 first. `PersistedAgentSession` lost its `instructions` field, which the SDK stopped writing long ago (`systemPrompt` holds it).
 
 ## Upgrading to 0.9.9
 
@@ -201,18 +223,7 @@ One change is to a type: `SessionTelemetry.add()` now returns `number | undefine
 | Event `scheduled_action.killed` | `scheduled_action.deleted` | 0.5.5 |
 | The `SubAgent` class, `SubAgentConfig`, `agentFromEnv()`, `Agent.fromEnv()`, `.asTool()` and `.toTool()` | Removed. A fixed worker is a plain `new Agent({ name, model, instructions })` in `subagents: [...]`, or `agentToTool({ name, agent })`. For `agentFromEnv()` and `Agent.fromEnv()`, leave out `model`: an `Agent` without one uses the saved choice, then the list default (see [Allowed models](guides/allowed-models.md)). `fromEnv` also fell back to the saved worker model when nothing else was set, so name the model in that case. Name the model of every worker: the old class used the saved worker model when you named none, but a plain `Agent` looks for the saved main model first. From 0.9.2 an entry written as data, `{ name, description, instructions }`, uses the saved worker model when it names none. See [Sub-agents](guides/workers.md#fixed-workers). | 0.9.0 |
 | `hooks` (a placeholder that only warned) | A working option: `beforeTool`, `afterTool`, `beforeRequest`, `onYield`. An unknown hook name throws a `ConfigError`. | 0.8.9 |
-
-## Names that still work
-
-These older names are still accepted. When both are set, the winner is the one in the last column.
-
-| Older name | Newer name | Wins |
-|---|---|---|
-| `thinkingLevel` | `thinking` | `thinking` |
-| `subagentModel` | `dynamicSubagents.model` | `dynamicSubagents.model` |
-| `midSession.mode` | `midSession.whenBusy` | `whenBusy` |
-
-Two tool options have two names for the same thing: `maxTries` and `maxAttempts` (`maxTries` wins), and `redactError` and `redact` (`redactError` wins).
+| `thinkingLevel`, `subagentModel`, `midSession.mode`, tool `maxTries` and `redact`, `ModelProvider.Custom` and `Generic` | `thinking`, `dynamicSubagents.model`, `midSession.whenBusy`, `maxAttempts`, `redactError`, `ModelProvider.OpenAICompatible`. | 1.0.0 |
 
 ## Names that are no longer exported
 
