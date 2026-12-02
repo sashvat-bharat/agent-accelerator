@@ -79,11 +79,12 @@ To decide yourself, set `resume: "explicit"`. The state loads and nothing runs. 
 
 ## One process per session
 
-An agent that saves a session takes a lock, `<session folder>/.lock`, with the process id, host and start time.
+An agent that saves a session takes a lock, `<session folder>/.lock`, with the process id, host and start time. While the process holds it, it refreshes the lock file's modification time every 10 seconds: the heartbeat.
 
 - A second process that opens the same session fails at once with a `ConfigError` that names the owner.
 - Different sessions in the same home do not interfere.
 - The lock is shared by all agents in one process. It is held until the process exits, or until the last agent of the process that uses the folder closes (`close()`) or moves to another session with `importSession`. A lock left by a process that was killed is taken over, and leftover temp files in the folder are removed.
+- A lock whose heartbeat stopped more than 120 seconds ago is taken over from any machine. That covers a process that hung or was frozen, and a folder moved or copied to another machine after a crash. The error for a lock still in use says how long until it would be taken over. A lock written by an SDK version before 0.9.9 has no heartbeat: it is taken over only when its process is gone on this machine, so delete it by hand if it came from another machine.
 - Everything else in a home is safe to share: scheduled actions use one folder and a short lock per action, telemetry is appended one line at a time, and the model catalog is written atomically.
 - Local disks only. Other processes may read the files, but must not write session files.
 
