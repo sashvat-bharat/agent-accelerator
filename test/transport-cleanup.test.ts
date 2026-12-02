@@ -144,8 +144,9 @@ describe("custom endpoints and ids", () => {
     expect(net.calls[0]?.headers["authorization"]).toBeUndefined();
   });
 
-  test("tool-call ids: a pipe becomes _, and two long ids that share their start stay apart", () => {
-    expect(clampToolCallId("call_1|item_2")).toBe("call_1_item_2");
+  test("tool-call ids: a pipe becomes _ plus a hash, and two long ids that share their start stay apart", () => {
+    expect(clampToolCallId("call_1|item_2")).toMatch(/^call_1_item_2_[0-9a-f]{8}$/);
+    expect(clampToolCallId("call_1_item_2")).toBe("call_1_item_2"); // a valid id is sent as it is, so the two stay apart
     const a = clampToolCallId(`${"c".repeat(45)}|a`);
     const b = clampToolCallId(`${"c".repeat(45)}|b`);
     expect(a.length).toBe(40);

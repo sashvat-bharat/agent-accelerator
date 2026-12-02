@@ -368,15 +368,32 @@ export function shortHashId(value: string): string {
 }
 
 /**
- * Clamps a tool-call ID to the 40-char OpenAI limit: every character outside `[a-zA-Z0-9_-]` (a `callId|itemId` pipe
- * included) becomes `_`; an id still over 40 characters keeps its start plus a hash of the whole id, so two long ids with
- * the same first 40 characters stay apart.
+ * An id made safe for a wire that takes `[a-zA-Z0-9_-]` and at most `max` characters (and, with `noTrailingUnderscore`,
+ * no `_` at the end). A valid id is sent as it is. Any other keeps its readable part (other characters as `_`, cut to
+ * leave room) plus `_` and a hash of the whole id, so two ids that differ only where the change happened (`a.b` and
+ * `a_b`, `call_1` and `call_1_`, a long shared start) never become one. An empty id is `fallback`. A call and its result
+ * go through it alike, so they still pair. In: the adapters' history builders and stream parsers, out: the wire id.
  */
+export function wireSafeId(
+  id: string,
+  max: number,
+  fallback: string,
+  options?: { noTrailingUnderscore?: boolean }
+): string {
+  const raw = String(id ?? "");
+  if (raw === "") return fallback;
+  const valid =
+    raw.length <= max && /^[a-zA-Z0-9_-]+$/.test(raw) && !(options?.noTrailingUnderscore && raw.endsWith("_"));
+  if (valid) return raw;
+  const hash = shortHashId(raw);
+  let readable = raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, max - hash.length - 1);
+  if (options?.noTrailingUnderscore) readable = readable.replace(/_+$/, "");
+  return `${readable || fallback.slice(0, max - hash.length - 1)}_${hash}`;
+}
+
+/** A tool-call id within the 40-character Chat Completions limit (`wireSafeId`: a `callId|itemId` pipe or another character outside `[a-zA-Z0-9_-]`, or a longer id, gets a hash of the whole id, so ids never merge); empty is `call_unknown`. */
 export function clampToolCallId(id: string): string {
-  const clean = String(id ?? "").replace(/[^a-zA-Z0-9_-]/g, "_");
-  if (clean.length <= 40) return clean || "call_unknown";
-  const hash = shortHashId(id);
-  return `${clean.slice(0, 40 - hash.length - 1)}_${hash}`;
+  return wireSafeId(id, 40, "call_unknown");
 }
 
 // The finish reason of a turn that produced tool calls: `tool_calls`, except that a turn cut off by the output limit (`length`) keeps saying so when one of its calls was cut mid-JSON; in: the wire finish reason + the assembled calls, out: each streaming adapter.

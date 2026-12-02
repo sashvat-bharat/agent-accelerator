@@ -488,8 +488,10 @@ describe("Anthropic history", () => {
       ],
     }, { apiKey: API_KEY, fetch: api.fn, tools: [weather] });
     const m = api.calls[0]!.body.messages;
-    expect(m[1].content.map((b: { id: string }) => b.id)).toEqual(["call_9", "call_weird_id_2"]);
-    expect(m[2].content.map((b: { tool_use_id: string }) => b.tool_use_id)).toEqual(["call_9", "call_weird_id_2"]);
+    const weird = m[1].content[1].id as string;
+    expect(weird).toMatch(/^call_weird_id_2_[0-9a-f]{8}$/); // changed characters add a hash of the whole id
+    expect(m[1].content.map((b: { id: string }) => b.id)).toEqual(["call_9", weird]);
+    expect(m[2].content.map((b: { tool_use_id: string }) => b.tool_use_id)).toEqual(["call_9", weird]);
   });
 
   it("pairs plain-text tool messages with their calls by name, in order", async () => {

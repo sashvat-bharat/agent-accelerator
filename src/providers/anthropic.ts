@@ -73,6 +73,7 @@ import {
   normalizeThinkingParts,
   bareMime,
   callIdsByName,
+  wireSafeId,
 } from "./shared.ts";
 import { getModelFromCatalog, getModelsForProvider, createGenericModelSpec } from "../models/catalog.ts";
 import { modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -234,8 +235,7 @@ function toAnthropicTools(tools?: StandardToolDeclaration[]): Array<Record<strin
 // An id the API accepts (`^[a-zA-Z0-9_-]+$`, at most 64), the same for a call and its result; in: the history builder, out: the id.
 function safeToolId(id: string): string {
   const first = String(id ?? "").split("|")[0] ?? "";
-  const clean = first.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-  return clean || "toolu_unknown";
+  return wireSafeId(first, 64, "toolu_unknown"); // a changed id carries a hash of the whole one, so two never merge
 }
 
 // One-line "why" for a part the Anthropic wire cannot carry; in: the media converter, out: a ValidationError.
