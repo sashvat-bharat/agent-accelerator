@@ -39,7 +39,8 @@ Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. A key 
 | Option | What it does |
 |---|---|
 | `description` | What the tool does. Write it like instructions to a colleague. |
-| `input` | A Zod schema (or JSON Schema) for the arguments. Describe every field. |
+| `input` | A Zod schema (or JSON Schema) for the arguments. Describe every field. A Zod type JSON cannot carry (a date, a bigint, `z.custom()`) fails the run with a `ValidationError` before any request; give `parameters` as JSON Schema to keep such a type. |
+| `parameters` | The JSON Schema the model sees, when you write it yourself. It wins over the one made from `input`, which still checks the arguments. |
 | `execute(args, ctx)` | Your function. Its result goes back to the model. |
 | `timeoutMs` | A best-effort deadline for one attempt. Honour `ctx.signal` to really stop. |
 | `idempotent` | `true` if running it twice is harmless. It allows retries and safe replay. |

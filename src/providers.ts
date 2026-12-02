@@ -491,16 +491,9 @@ function sanitizeOutputName(raw: unknown): string {
   return cleaned;
 }
 
-// A Zod schema or JSON Schema object as a JSON Schema object, else a ValidationError; in: normalizeStructuredOutput, out: the schema.
+// A Zod schema or JSON Schema object as a JSON Schema object, else a ValidationError (a Zod schema that cannot be converted is refused, never sent as it is); in: normalizeStructuredOutput, out: the schema.
 function schemaToJsonSchema(schema: unknown, what: string): Record<string, unknown> {
-  if (isZodLike(schema)) {
-    try {
-      const converted = zodToJsonSchema(schema);
-      if (isRecord(converted)) return converted;
-    } catch {
-      // fall through to error below
-    }
-  }
+  if (isZodLike(schema)) return zodToJsonSchema(schema, what);
   if (isRecord(schema)) return schema as Record<string, unknown>;
   throw new ValidationError(
     `[Agent Accelerator] Invalid structured output ${what}: expected a Zod schema, a JSON Schema object, or { name, schema, strict }.`

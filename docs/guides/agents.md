@@ -107,6 +107,7 @@ try {
 ```
 
 - `output` accepts a Zod schema, a JSON Schema object, or `{ name, description, schema, strict }`.
+- A Zod schema is converted to JSON Schema with Zod's own converter. A type JSON cannot carry (`z.date()`, `z.bigint()`, `z.map()`, `z.set()`, `z.custom()`) throws a `ValidationError` when the Agent is created, with Zod's reason. Use `z.iso.datetime()` or `z.string()` for a date, or give a JSON Schema. A transform is described by its input side, which is what the model writes.
 - The final answer is constrained on every provider and checked into `res.parsed`. Turns that only call tools are skipped.
 - If a model has no native JSON support, the SDK asks for JSON in the prompt, checks the answer itself, and warns once.
 - Keep schemas small and describe each field.

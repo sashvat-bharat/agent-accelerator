@@ -206,7 +206,8 @@ export function toStandardToolDeclarations(
 
   return list.map((t) => {
     const name = t.name ?? "unnamed_tool";
-    const schema = t.parameters ?? (t.input ? zodToJsonSchema(t.input) : { type: "object", properties: {} });
+    const schema =
+      t.parameters ?? (t.input ? zodToJsonSchema(t.input, `tool "${name}"`) : { type: "object", properties: {} });
 
     return {
       name,
