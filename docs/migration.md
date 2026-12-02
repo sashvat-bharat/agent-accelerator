@@ -22,6 +22,7 @@
 - `ModelProviderConfig` is the type of the helpers' third argument: `{ thinking?, baseUrl? }`. It had an `apiKey` that nothing read; the key is the second argument.
 - `maxAttempts` on a hand-written tool definition (one not made with `tool()`) is now read. Before, only `tool()` passed it on.
 - The checks that refused `allowedModels` (removed in 0.7.0) and `dynamicSubagents.timeout` / `modelMaySetTimeout` (removed in 0.5.5) are gone too: those names are now ignored like any unknown key.
+- `StreamEventType` lists only the events the SDK sends. The six names it never sent (`text_start`, `text_end`, `thinking_start`, `thinking_end`, `tool_call_start`, `tool_call_delta`) and the `schemaVersion` field of `StreamEvent`, which it never set, are removed. A `switch` on them no longer compiles; delete those cases.
 - **Saved sessions store the reasoning level as `thinking`.** A session saved by 0.9.x still loads with its whole conversation, but its saved level is not read: the `Agent`'s own `thinking` applies. Only the format the SDK writes since 0.5.1 is read (`version: 1`). A session file from an older version (the JSON-lines file, a file without `version`, the `{ retention }` cache object or `metrics` totals) no longer loads: it is set aside as `*.corrupt-<time>` and a new conversation starts. Open and save it once with 0.9.9 first. `PersistedAgentSession` lost its `instructions` field, which the SDK stopped writing long ago (`systemPrompt` holds it).
 
 ## Upgrading to 0.9.9

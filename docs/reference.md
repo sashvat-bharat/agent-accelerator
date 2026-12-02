@@ -143,8 +143,6 @@ Every event (a `StreamEvent`) has a `type`. The other fields depend on it.
 | `done` | The end. | `finishReason`, `rawFinishReason`, `responseId`, `usage` |
 | `error` | The run failed. | `error` |
 
-The `StreamEventType` type also lists `text_start`, `text_end`, `thinking_start`, `thinking_end`, `tool_call_start` and `tool_call_delta`, and `StreamEvent` has a `schemaVersion` field. They are reserved: the SDK does not send them today.
-
 ## Tool definition
 
 `tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `maxResultChars`, `redactError` and `execute`. `__brand` is internal. Never set it.
