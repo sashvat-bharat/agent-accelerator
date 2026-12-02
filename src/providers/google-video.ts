@@ -26,7 +26,6 @@ import type {
 import type { TokenUsage } from "../types/core.ts";
 import type { NormalizedMedia } from "../utils/media.ts";
 import { base64ToBytes } from "../utils/base64.ts";
-import { setHeaderCaseInsensitive } from "../utils/headers.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, TimeoutError, ValidationError, isAbortError } from "../types/errors.ts";
@@ -41,6 +40,7 @@ import {
   resolveProviderBaseUrl,
   retryOptionsFrom,
   timeoutFor,
+  googleHeaders,
 } from "./shared.ts";
 import { GOOGLE_IMAGE_INPUT_MIME, GOOGLE_IMAGE_MIME_ALIASES, throwGoogleHttpError } from "./google-image.ts";
 
@@ -205,8 +205,7 @@ function connect(
     throw new ConfigError(
       "[Agent Accelerator] Missing Google API key. Set GEMINI_API_KEY (or GOOGLE_API_KEY) or pass apiKey."
     );
-  const headers: Record<string, string> = { "Content-Type": "application/json", ...options?.headers };
-  if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+  const headers = googleHeaders(options, apiKey);
   const doFetch = options?.fetch ?? fetch;
   const timeoutMs = timeoutFor(options);
   return {

@@ -12,7 +12,6 @@ import { BULK_REPLY_LIMIT, readTextCapped } from "../utils/body.ts";
 import type { EmbeddingPartData, ProviderEmbeddingRequest, ProviderEmbeddingResult } from "../types/embedding.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { getEmbeddingModel } from "../models/embedding-models.ts";
-import { setHeaderCaseInsensitive } from "../utils/headers.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
@@ -26,6 +25,7 @@ import {
   resolveProviderBaseUrl,
   retryOptionsFrom,
   timeoutFor,
+  googleHeaders,
 } from "./shared.ts";
 import { throwGoogleHttpError } from "./google-image.ts";
 
@@ -111,8 +111,7 @@ export async function googleEmbed(
       ...(style === "taskType" && request.title ? { title: request.title } : {}),
     })),
   };
-  const headers: Record<string, string> = { "Content-Type": "application/json", ...options?.headers };
-  if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+  const headers = googleHeaders(options, apiKey);
   const rawRequest = {
     url,
     method: "POST",

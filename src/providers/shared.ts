@@ -23,6 +23,7 @@ import type { Message } from "../types/message.ts";
 import { AgentResponse } from "../types/response.ts";
 import { ProviderError, TimeoutError, abortError } from "../types/errors.ts";
 import { DEFAULT_BASE_URLS } from "./base-urls.ts";
+import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.ts";
 
 /** The arguments of a tool call as an object: a JSON text is parsed and an object (some OpenAI-compatible servers send one) is taken as it is; anything else becomes the truncated-arguments marker, which always holds text. */
 export function parseArguments(raw: unknown): Record<string, unknown> {
@@ -300,6 +301,18 @@ export function callIdsByName(messages: Message[]): Map<string, string[]> {
     }
   }
   return queues;
+}
+
+/** The headers of every Google request (chat, images, videos, embeddings, decisions): the client headers `User-Agent` and `x-goog-api-client` and the caller's headers (`buildSessionHeaders`, no session-affinity headers: Google keeps context through the interaction chain), JSON unless the caller set a content type, and the key as `x-goog-api-key` (never `?key=` in a URL, which would reach logs; a proxy's `"unused"` key leaves the caller's own auth alone); out: the header record. */
+export function googleHeaders(
+  options: { headers?: Record<string, string> } | undefined,
+  apiKey: string
+): Record<string, string> {
+  const headers = buildSessionHeaders("google", options?.headers, undefined);
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type"))
+    headers["Content-Type"] = "application/json";
+  if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+  return headers;
 }
 
 /** Crypto-backed tool-call id, no Math.random primary. */

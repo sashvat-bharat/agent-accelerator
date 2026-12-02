@@ -12,7 +12,6 @@ import { BULK_REPLY_LIMIT, readTextCapped } from "../utils/body.ts";
 import type { ProviderDecisionRequest, ProviderDecisionResult } from "../types/decision.ts";
 import type { InputPartData } from "../utils/provider-call.ts";
 import type { TokenUsage } from "../types/core.ts";
-import { setHeaderCaseInsensitive } from "../utils/headers.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
@@ -25,6 +24,7 @@ import {
   resolveProviderBaseUrl,
   retryOptionsFrom,
   timeoutFor,
+  googleHeaders,
 } from "./shared.ts";
 import { throwGoogleHttpError } from "./google-image.ts";
 
@@ -125,8 +125,7 @@ export async function googleDecide(
     input: only?.kind === "text" ? only.text : request.input.map((p) => toBlock(p, modelId)),
     questions: request.questions,
   };
-  const headers: Record<string, string> = { "Content-Type": "application/json", ...options?.headers };
-  if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+  const headers = googleHeaders(options, apiKey);
   const rawRequest = {
     url,
     method: "POST",

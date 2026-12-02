@@ -55,7 +55,7 @@ import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
 import { assertModalitiesSupported } from "./modalities.ts";
 import { badReplyError, interactionReplyProblem } from "./reply-guard.ts";
 import { withRetries, sleep } from "../utils/retry.ts";
-import { setHeaderCaseInsensitive, shouldEchoSignature } from "../utils/headers.ts";
+import { shouldEchoSignature } from "../utils/headers.ts";
 import {
   newToolCallId,
   parseArguments,
@@ -83,6 +83,7 @@ import {
   type StreamingResponse,
   type PlainReply,
   bareMime,
+  googleHeaders,
 } from "./shared.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { googleGenerateImage } from "./google-image.ts";
@@ -1101,7 +1102,7 @@ export class GoogleInteractionsProvider implements Provider {
     })();
   }
 
-  // Fetch options with JSON headers and the x-goog-api-key header; in: doFetch and stream, out: RequestInit.
+  // Fetch options with the Google request headers (googleHeaders: client headers, caller headers, JSON, the key); in: doFetch and stream, out: RequestInit.
   private requestInit(
     method: "POST" | "GET",
     body: InteractionRequestBody | undefined,
@@ -1109,12 +1110,7 @@ export class GoogleInteractionsProvider implements Provider {
     apiKey: string,
     signal?: AbortSignal
   ): RequestInit {
-    const headers: Record<string, string> = { "Content-Type": "application/json", ...options?.headers };
-    // Key travels as the `x-goog-api-key` header (never `?key=` in the
-    // URL, which would leak into logs). Case-insensitive merge so a custom
-    // `X-Goog-Api-Key` never duplicates the canonical header. Proxy flows
-    // (`apiKey === "unused"`) preserve custom auth instead of overwriting.
-    if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+    const headers = googleHeaders(options, apiKey);
     return { method, headers, ...(body ? { body: JSON.stringify(body) } : {}), signal };
   }
 
@@ -1278,11 +1274,7 @@ export class GoogleInteractionsProvider implements Provider {
     const makeRawRequest = (b: InteractionRequestBody): ProviderRawData["request"] => ({
       url,
       method: "POST",
-      headers: redactedHeaders({
-        "Content-Type": "application/json",
-        ...options?.headers,
-        "x-goog-api-key": "[REDACTED]",
-      }),
+      headers: redactedHeaders(googleHeaders(options, "[REDACTED]")), // the headers actually sent, key hidden
       body: b,
     });
     let rawRequest = makeRawRequest(body);
@@ -1379,17 +1371,12 @@ export class GoogleInteractionsProvider implements Provider {
         evictSessionId = sessionId;
         usedChain = body.previous_interaction_id !== undefined;
 
-        // Audit trail mirrors generate (custom headers included); the
-        // Interactions API sends no session-affinity headers (implicit
-        // caching + chaining instead), so none are recorded here either.
+        // Audit trail mirrors generate (the headers actually sent, key hidden); the Interactions API gets no
+        // session-affinity headers (implicit caching + chaining instead), so none are recorded here either.
         const rawRequest = {
           url: beforeFirst(url, "?"),
           method: "POST",
-          headers: redactedHeaders({
-            "Content-Type": "application/json",
-            ...options?.headers,
-            "x-goog-api-key": "[REDACTED]",
-          }),
+          headers: redactedHeaders(googleHeaders(options, "[REDACTED]")),
           body,
         };
 

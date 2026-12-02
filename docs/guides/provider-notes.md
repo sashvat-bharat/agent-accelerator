@@ -8,6 +8,8 @@ The SDK talks to every provider with plain `fetch`. Your code is the same for al
 
 The adapter uses the Interactions API (`POST {baseUrl}/interactions`, streaming with `?alt=sse`).
 
+- **Headers.** Every Google request (chat, pictures, videos, embeddings, decisions) sends the key as `x-goog-api-key`, never in the URL. It also sends `User-Agent: Agent-Accelerator/<version>` and `x-goog-api-client: agent-accelerator/<version>`, like the other adapters' requests, and your `headers`. A header you set yourself wins. A browser sends neither client header. No session-affinity header is sent: Google keeps the conversation through the interaction chain.
+
 - **History** is chained on Google's side with `previous_interaction_id`. If the conversation switches to another provider or model, or the chain has expired, the SDK sends the full history again. Each assistant turn keeps Google's raw output steps, so a resent history is identical to what Google produced, thought signatures included. That keeps the reasoning and the cache prefix intact.
 - **Thinking** is sent as `thinking_level` (`minimal`, `low`, `medium` or `high`). `xhigh` and `max` become `high`, `none` and `dynamic` are left out. Reasoning summaries are switched on whenever thinking is on.
 - **Stream endings.** Only `interaction.completed` ends a stream. A stream that stops before it with nothing in it, or while a tool call is still being written (its `step.stop` never came), fails as a retryable `incomplete_stream`, and its tool calls never run. A cut text answer keeps its text, but the next turn sends the full history instead of continuing the unfinished interaction. A call cut off by the output limit never runs, and its saved step holds `{}`.

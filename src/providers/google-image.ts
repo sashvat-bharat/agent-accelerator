@@ -13,7 +13,6 @@ import type { ProviderImageRequest, ProviderImageResult } from "../types/image.t
 import type { TokenUsage } from "../types/core.ts";
 import { base64ToBytes } from "../utils/base64.ts";
 import { sniffMimeType } from "../utils/media.ts";
-import { setHeaderCaseInsensitive } from "../utils/headers.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
@@ -28,6 +27,7 @@ import {
   resolveProviderBaseUrl,
   retryOptionsFrom,
   timeoutFor,
+  googleHeaders,
 } from "./shared.ts";
 
 /** Image types Google reads as input (and the common spelling it is not given as). */
@@ -151,8 +151,7 @@ export async function googleGenerateImage(
     ...(request.thinking ? { generation_config: { thinking_level: request.thinking } } : {}),
     ...(request.previousInteractionId ? { previous_interaction_id: request.previousInteractionId } : {}),
   };
-  const headers: Record<string, string> = { "Content-Type": "application/json", ...options?.headers };
-  if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "x-goog-api-key", apiKey);
+  const headers = googleHeaders(options, apiKey);
   const rawRequest = {
     url,
     method: "POST",

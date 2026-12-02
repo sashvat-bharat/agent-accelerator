@@ -188,7 +188,7 @@ export function buildSessionHeaders(
       applyOpenRouterAttribution();
     } else if (provider === "google") {
       if (getHeader("x-goog-api-client") === undefined) {
-        headers["x-goog-api-client"] = "agent-accel/1.0";
+        headers["x-goog-api-client"] = `agent-accelerator/${sdkVersion()}`;
       }
       setHeaderCaseInsensitive(headers, "x-session-id", sessionId);
       setHeaderCaseInsensitive(headers, "x-client-request-id", sessionId);
@@ -207,8 +207,9 @@ export function buildSessionHeaders(
     applyOpenRouterAttribution();
   }
 
+  // Google's client header names the library and its version, as Google's own SDKs do (`name/version`).
   if (provider === "google" && !browser && getHeader("x-goog-api-client") === undefined) {
-    headers["x-goog-api-client"] = "agent-accel/1.0";
+    headers["x-goog-api-client"] = `agent-accelerator/${sdkVersion()}`;
   }
 
   if (browser) return stripForBrowser(headers);
