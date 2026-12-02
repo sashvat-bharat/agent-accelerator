@@ -7,6 +7,7 @@
  */
 import { toConciseProviderError } from "../utils/errors.ts";
 import { noop } from "../utils/noop.ts";
+import { beforeFirst } from "../utils/text.ts";
 import { CHAT_REPLY_LIMIT, ERROR_BODY_LIMIT, readTextCapped } from "../utils/body.ts";
 import { isTimerDelay } from "../utils/timer.ts";
 import { getApiKey } from "../utils/env.ts";
@@ -278,6 +279,11 @@ export function combinedSignal(
     ctrl.abort(signal.reason); // the caller's reason survives (`interrupt(new Error("..."))`)
   } else signal?.addEventListener("abort", onParentAbort, { once: true });
   return { signal: ctrl.signal, cleanup };
+}
+
+/** A MIME type lower-cased and without parameters (`application/pdf; charset=binary` -> `application/pdf`), `undefined` when empty; in: the adapters' and the modality check's type comparisons, out: the bare type. */
+export function bareMime(mime: string | undefined): string | undefined {
+  return mime ? beforeFirst(mime, ";").trim().toLowerCase() || undefined : undefined;
 }
 
 /** Crypto-backed tool-call id, no Math.random primary. */

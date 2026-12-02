@@ -23,6 +23,9 @@ Written with the release's last commit.
 - HEIC, HEIF and AVIF photos passed as bytes, base64 or a file are now `image/heic`, `image/heif` or `image/avif`. Before, they were sent as `video/mp4`. A `.heic`, `.heif` or `.avif` file name now gives the image type too.
 - Base64 wrapped over several lines (every 76 characters, as MIME writes it) is now always read as base64. Before, `fileAccess.roots` refused it as a path outside the roots, and a saved session kept it inline instead of in `media/`.
 - An MP4 whose header says its length is unknown (every bit set) now has no length, so the video length checks leave it to the provider. Before, it read as a very long clip (up to about 50 days), and the length check refused it.
+- On Anthropic, `maxOutputTokens: Infinity` now sends the model's own output cap. Before, it was sent as `max_tokens: null`, which is not a valid cap (the field must be a whole number). A PDF or image whose type carries parameters (`application/pdf; charset=binary`) is now recognized. Before, it was refused as an unknown type.
+- An OpenAI-compatible service now takes audio as WAV or MP3 only, the two formats of Chat Completions audio input. Other audio throws a `ValidationError` before the network. Before, OGG, FLAC, M4A and audio of unknown type were sent labelled as MP3.
+- The input check before the network now asks for the model's document input only for a PDF file, or a file whose type cannot be told. Before, every file needed it, so a text or CSV file was refused on a model without PDF input. Pictures, sound and video that a tool returned in its result are now checked too. Before, they reached the provider unchecked. A `.txt`, `.csv` or `.md` file name now gives a text type instead of `application/octet-stream`.
 
 ## Upgrading to 0.9.8
 

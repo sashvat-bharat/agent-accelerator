@@ -433,8 +433,8 @@ interface GenerationParams {
   maxOutputTokens?: number;
 }
 
-// The output-token cap as a whole number above zero, else undefined; in: the three generation-param mappers, out: their wire field.
-function outputTokenCap(params: GenerationParams | undefined): number | undefined {
+/** The output token cap to send: a finite whole number above 0, else none (`Infinity` means "no cap", never `null` on the wire); in: every adapter's request builder, out: the cap or undefined. */
+export function outputTokenCap(params: { maxOutputTokens?: number } | undefined): number | undefined {
   const n = params?.maxOutputTokens;
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }

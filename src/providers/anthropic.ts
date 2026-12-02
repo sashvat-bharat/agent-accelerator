@@ -71,6 +71,7 @@ import {
   stripModelScope,
   resultToOutput,
   normalizeThinkingParts,
+  bareMime,
 } from "./shared.ts";
 import { getModelFromCatalog, getModelsForProvider, createGenericModelSpec } from "../models/catalog.ts";
 import { modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -90,6 +91,7 @@ import {
   warnIgnoredMediaResolution,
   warnIgnoredVideoProcessing,
   warnIgnoredToolMedia,
+  outputTokenCap,
 } from "../providers.ts";
 
 // ---------------------------------------------------------------------------
@@ -266,26 +268,28 @@ async function contentPartsToBlocks(
         continue;
       }
       const norm = await normalizeMediaInput(raw, part.mimeType, download);
-      if (!IMAGE_MEDIA_TYPES.has(norm.mimeType)) {
+      const imageType = bareMime(norm.mimeType) ?? "";
+      if (!IMAGE_MEDIA_TYPES.has(imageType)) {
         throw unsupportedInput(`image type ${norm.mimeType}`, modelId, "Use JPEG, PNG, GIF or WebP.");
       }
-      blocks.push({ type: "image", source: { type: "base64", media_type: norm.mimeType, data: norm.base64Data } });
+      blocks.push({ type: "image", source: { type: "base64", media_type: imageType, data: norm.base64Data } });
     } else if (part.type === "file") {
       const raw = part.file;
       const title = part.filename ? { title: part.filename.slice(0, 500) } : {};
       const isUrl = typeof raw === "string" && /^https?:\/\//i.test(raw);
-      if (isUrl && (part.mimeType === "application/pdf" || /\.pdf(\?|#|$)/i.test(raw))) {
+      if (isUrl && (bareMime(part.mimeType) === "application/pdf" || /\.pdf(\?|#|$)/i.test(raw))) {
         blocks.push({ type: "document", source: { type: "url", url: raw }, ...title });
         continue;
       }
       const norm = await normalizeMediaInput(raw, part.mimeType, download);
-      if (norm.mimeType === "application/pdf") {
+      const fileType = bareMime(norm.mimeType); // `application/pdf; charset=binary` is still a PDF
+      if (fileType === "application/pdf") {
         blocks.push({
           type: "document",
           source: { type: "base64", media_type: "application/pdf", data: norm.base64Data },
           ...title,
         });
-      } else if (norm.mimeType === "text/plain") {
+      } else if (fileType === "text/plain") {
         const data = new TextDecoder().decode(Uint8Array.from(atob(norm.base64Data), (c) => c.charCodeAt(0)));
         blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data }, ...title });
       } else {
@@ -627,10 +631,9 @@ export class AnthropicMessagesProvider implements Provider {
     }
 
     const catalogSpec = getModelFromCatalog("anthropic", modelId);
+    // `max_tokens` is required: a finite cap of the caller's, else the model's own (`Infinity` means "none set", never `null`).
     const maxTokens =
-      typeof options?.maxOutputTokens === "number" && options.maxOutputTokens > 0
-        ? Math.floor(options.maxOutputTokens)
-        : Math.min(catalogSpec?.maxOutputTokens ?? MAX_TOKENS_UNKNOWN_MODEL, MAX_TOKENS_CAP);
+      outputTokenCap(options) ?? Math.min(catalogSpec?.maxOutputTokens ?? MAX_TOKENS_UNKNOWN_MODEL, MAX_TOKENS_CAP);
 
     const body: MessagesRequestBody = {
       model: modelId,

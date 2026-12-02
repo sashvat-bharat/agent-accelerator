@@ -82,6 +82,7 @@ import {
   stripModelScope,
   type StreamingResponse,
   type PlainReply,
+  bareMime,
 } from "./shared.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { googleGenerateImage } from "./google-image.ts";
@@ -509,11 +510,6 @@ function toGoogleToolChoice(
 }
 
 type MediaValue = string | Uint8Array | ArrayBuffer;
-
-// Lower-cases a MIME type and drops parameters (`text/csv; charset=utf-8` -> `text/csv`); in: part or response MIME, out: list checks.
-function bareMime(mime: string | undefined): string | undefined {
-  return mime ? beforeFirst(mime, ";").trim().toLowerCase() || undefined : undefined;
-}
 
 // Returns the `uri` block for a link Google fetches itself (YouTube, Files API, `gs://`, https URL of a URL-supported type), else undefined; in: a media part's string value, out: contentPartsToBlocks.
 function uriBlock(type: MediaBlockType, value: string, mimeType?: string): MediaBlock | undefined {

@@ -41,6 +41,9 @@ export function inferMimeType(input: string, fallback = "application/octet-strea
   if (clean.endsWith(".webm")) return "video/webm";
   if (clean.endsWith(".mov")) return "video/quicktime";
   if (clean.endsWith(".pdf")) return "application/pdf";
+  if (clean.endsWith(".txt")) return "text/plain";
+  if (clean.endsWith(".csv")) return "text/csv";
+  if (clean.endsWith(".md")) return "text/markdown";
   return fallback;
 }
 

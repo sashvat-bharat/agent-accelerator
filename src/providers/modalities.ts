@@ -4,18 +4,60 @@ import type { ProviderContext } from "../types/message.ts";
 import { getModelFromCatalog } from "../models/catalog.ts";
 import { ValidationError } from "../types/errors.ts";
 import { dig, displayModel } from "../utils/errors.ts";
+import { inferMimeType, sniffMimeType } from "../utils/media.ts";
+import { base64ToBytes, looksLikeBase64 } from "../utils/base64.ts";
+import { bareMime } from "./shared.ts";
 
-const PART_TO_MODALITY: Record<string, "image" | "audio" | "video" | "pdf"> = {
+const PART_TO_MODALITY: Record<string, "image" | "audio" | "video"> = {
   image: "image",
   audio: "audio",
   video: "video",
-  file: "pdf",
 };
+
+// What a `file` part holds, told without reading a file or downloading a link: its `mimeType`, a data URL's type, the ending of its filename or path, or the first bytes of inline data; undefined when none says; in: needsPdfInput, out: a bare MIME type.
+function fileTypeOf(part: unknown): string | undefined {
+  const given = bareMime(dig(part, "mimeType") as string | undefined);
+  if (given && given !== "application/octet-stream") return given;
+  const name = dig(part, "filename");
+  const byName = typeof name === "string" ? inferMimeType(name, "") : "";
+  if (byName) return byName;
+  const raw: unknown = dig(part, "file");
+  if (raw instanceof Uint8Array) return sniffMimeType(raw);
+  if (raw instanceof ArrayBuffer) return sniffMimeType(new Uint8Array(raw, 0, Math.min(raw.byteLength, 64)));
+  if (typeof raw !== "string") return undefined;
+  if (raw.startsWith("data:")) return bareMime(raw.slice(5, raw.search(/[;,]/)));
+  if (looksLikeBase64(raw)) {
+    const head = raw.replace(/\s/g, "").slice(0, 64);
+    return sniffMimeType(base64ToBytes(head.slice(0, head.length - (head.length % 4))));
+  }
+  return inferMimeType(raw, "") || undefined; // a path or a link: its ending
+}
+
+// True when a `file` part needs the model's document ("pdf") input: a PDF, or a file whose type cannot be told before it is read (as before); a text or CSV file needs only text; in: the modality walk, out: a boolean.
+function needsPdfInput(part: unknown): boolean {
+  const type = fileTypeOf(part);
+  return type === undefined || type === "application/pdf";
+}
+
+// Adds the input modalities `parts` need to `needed`, including the media a tool returned inside its result; in: assertModalitiesSupported, out: the set.
+function collectModalities(parts: unknown[], needed: Set<string>): void {
+  for (const part of parts) {
+    const kind = String(dig(part, "type"));
+    const mapped = Object.hasOwn(PART_TO_MODALITY, kind) ? PART_TO_MODALITY[kind] : undefined; // "constructor" is not a part type
+    if (mapped) needed.add(mapped);
+    else if (kind === "file" && needsPdfInput(part)) needed.add("pdf");
+    else if (kind === "tool_result") {
+      const inner: unknown = dig(part, "parts");
+      if (Array.isArray(inner)) collectModalities(inner, needed);
+    }
+  }
+}
 
 /**
  * Fails fast — before any network call — when the catalog knows the model
- * lacks a requested input modality (image/audio/video/document; files are
- * not checked on OpenRouter, which parses them for any model). Unknown
+ * lacks a requested input modality (image/audio/video/document, also inside
+ * tool results; only a PDF file, or a file of unknown type, needs the document
+ * input; files are not checked on OpenRouter, which parses them for any model). Unknown
  * models (custom providers, dynamic routers) are skipped: the provider
  * verdict stands and surfaces via toConciseProviderError instead. Throws a `ValidationError`.
  */
@@ -23,12 +65,7 @@ export function assertModalitiesSupported(context: ProviderContext, providerId: 
   const needed = new Set<string>();
   for (const msg of context.messages) {
     const content: unknown = dig(msg, "content");
-    if (!Array.isArray(content)) continue;
-    for (const part of content) {
-      const kind = String(dig(part, "type"));
-      const mapped = Object.hasOwn(PART_TO_MODALITY, kind) ? PART_TO_MODALITY[kind] : undefined; // "constructor" is not a part type
-      if (mapped) needed.add(mapped);
-    }
+    if (Array.isArray(content)) collectModalities(content, needed);
   }
   // OpenRouter reads a file with the model's native support or its own parser, so the catalog's "pdf" flag never gates a file there.
   if (providerId === "openrouter") needed.delete("pdf");

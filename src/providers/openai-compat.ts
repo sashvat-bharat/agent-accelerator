@@ -88,6 +88,7 @@ import {
   combinedSignal,
   timeoutFor,
   hasAuthHeader,
+  bareMime,
   clampToolCallId,
   openStreamResponse,
   retryOptionsFrom,
@@ -324,11 +325,15 @@ function warnThinkingDropped(prefix: string, thinking: ThinkingConfig | undefine
   });
 }
 
-// `wav` or `mp3`, the only formats Chat audio input takes here; in: contentPartsToBlocks, out: input_audio.format.
-function audioFormatFor(mimeType?: string): string {
-  const mime = (mimeType || "").toLowerCase();
-  if (mime.includes("wav")) return "wav";
-  return "mp3";
+// The Chat Completions `input_audio.format` of an audio type: `wav` or `mp3`, the only two that input takes; any other type (OGG, FLAC, M4A, unknown) is a ValidationError before the network instead of a wrong label; in: contentPartsToBlocks, out: input_audio.format.
+function audioFormatFor(mimeType: string, model: ModelRef): "wav" | "mp3" {
+  const subtype = (bareMime(mimeType) ?? "").split("/")[1]?.replace(/^x-/, "") ?? "";
+  if (subtype === "wav" || subtype === "wave") return "wav";
+  if (subtype === "mpeg" || subtype === "mp3") return "mp3";
+  throw new ValidationError(
+    `[${model.provider}/${model.id}] unsupported audio type ${mimeType || "(unknown)"}: OpenAI-compatible Chat Completions take audio as WAV or MP3. Convert it first, or pass mimeType when the type was not recognized.`,
+    { provider: model.provider, model: model.id }
+  );
 }
 
 /**
@@ -360,8 +365,18 @@ function assertNoVideoOrFileParts(context: ProviderContext, prefix: string, mode
   throw new ValidationError(message, { provider: prefix, model: modelId });
 }
 
+/** The provider prefix and model id a request is for, named in its input errors. */
+interface ModelRef {
+  provider: string;
+  id: string;
+}
+
 // Text, image (link or data URL) and audio parts as Chat content blocks; in: a user message's parts, out: fullHistoryMessages.
-async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownload): Promise<ChatContentPart[]> {
+async function contentPartsToBlocks(
+  parts: ContentPart[],
+  model: ModelRef,
+  download?: MediaDownload
+): Promise<ChatContentPart[]> {
   const blocks: ChatContentPart[] = [];
   for (const part of parts) {
     if (part.type === "text" && part.text) {
@@ -385,7 +400,7 @@ async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownlo
       const norm = await normalizeMediaInput(raw as string | Uint8Array | ArrayBuffer, mimeType, download);
       blocks.push({
         type: "input_audio",
-        input_audio: { data: norm.base64Data, format: audioFormatFor(norm.mimeType) },
+        input_audio: { data: norm.base64Data, format: audioFormatFor(norm.mimeType, model) },
       });
     }
     // video/file never reach here: assertNoVideoOrFileParts runs first.
@@ -405,6 +420,7 @@ async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownlo
  */
 async function fullHistoryMessages(
   context: ProviderContext,
+  model: ModelRef,
   bridge = DEFAULT_PROMPTS.toolBridge,
   download?: MediaDownload
 ): Promise<ChatMessage[]> {
@@ -436,7 +452,7 @@ async function fullHistoryMessages(
           lastRole = "user";
         }
       } else {
-        const blocks = await contentPartsToBlocks(m.content, download);
+        const blocks = await contentPartsToBlocks(m.content, model, download);
         if (blocks.length > 0) {
           messages.push({ role: "user", content: blocks });
           lastRole = "user";
@@ -797,10 +813,15 @@ export class OpenAICompatibleChatProvider implements Provider {
         fallback: "emulated JSON instruction + client validation (no response_format is sent)",
       });
     }
-    const messages = await fullHistoryMessages(effectiveContext, options?.prompts?.toolBridge, {
-      signal: options?.signal,
-      fetch: options?.fetch,
-    });
+    const messages = await fullHistoryMessages(
+      effectiveContext,
+      { provider: this.prefix, id: modelId },
+      options?.prompts?.toolBridge,
+      {
+        signal: options?.signal,
+        fetch: options?.fetch,
+      }
+    );
     const body: ChatRequestBody = {
       model: modelId,
       messages,
