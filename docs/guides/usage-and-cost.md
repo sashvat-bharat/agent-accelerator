@@ -11,12 +11,14 @@ const agent = new Agent({ model: "google/gemini-3.5-flash-lite" });
 const telemetry = new SessionTelemetry();
 
 const res = await agent.run("Summarize the plot of Hamlet.");
-telemetry.add(res.usage, `${res.provider}/${res.model}`);
+const turnCost = telemetry.add(res.usage, `${res.provider}/${res.model}`); // undefined when unknown
 
 console.log(telemetry.formatBar(res)); // tokens, cache hit rates, cost, context use
-// { input, output, cacheRead, cacheWrite, reasoning, cost }
-console.log(telemetry.totals);
+// { input, output, cacheRead, cacheWrite, reasoning, cost, unpricedTurns }
+console.log(telemetry.totals, turnCost);
 ```
+
+`SessionTelemetry` follows the same cost rule as `usageReport()`. `add()` returns the turn's cost, or `undefined` when it is unknown. Then `totals.unpricedTurns` counts the turn, and `totals.cost` (the known part) leaves it out. `formatBar()` shows `+ unknown` (or `cost unknown`) instead of `$0.00`, and `context unknown` for a model the catalog does not know, instead of guessing its window.
 
 `res.usage` has these fields:
 
