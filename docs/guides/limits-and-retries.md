@@ -112,7 +112,7 @@ const agent = new Agent({
 });
 ```
 
-- `0` or `Infinity` turns a timeout off. A value that is not a number falls back to the default.
+- `0` or `Infinity` turns a timeout off. So does a value longer than a timer can wait, about 24.8 days (2,147,483,647 ms). This also holds for tool, scheduled-run and one-call timeouts. A value that is not a number falls back to the default.
 - A timeout throws `TimeoutError`, which counts as a transient failure. A failed `run()` is tried again by `runRetries`. A `stream()` is not retried.
 - Raise `firstByteTimeoutMs` and `streamIdleTimeoutMs` for models that think for minutes before the first token.
 - A long call (Gemini 4 long answers, or a provider whose `isLongRunning()` is true) times each HTTP request only, never the whole call or stream. A status check that times out is retried, and the job keeps running at the provider: only your own abort cancels it.

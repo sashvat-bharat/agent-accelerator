@@ -67,6 +67,7 @@ import {
   resolveDelivery,
   toLocalIso,
 } from "./time.ts";
+import { isTimerDelay } from "../utils/timer.ts";
 
 /** Default lead time (10 minutes) when the developer API omits `startCookingInAdvance`. */
 const DEFAULT_COOK_LEAD = "00:00:10";
@@ -773,7 +774,9 @@ export class Scheduler {
     const onDelete = () => controller.abort(entry.controller.signal.reason ?? new Error("deleted"));
     if (entry.controller.signal.aborted) onDelete();
     else entry.controller.signal.addEventListener("abort", onDelete, { once: true });
-    const timer = ms > 0 ? setTimeout(() => controller.abort(new Error(`timed out after ${ms}ms`)), ms) : undefined;
+    const timer = isTimerDelay(ms)
+      ? setTimeout(() => controller.abort(new Error(`timed out after ${ms}ms`)), ms)
+      : undefined;
     // Raced so a timeout or delete ends the attempt even if the provider ignores the signal.
     const aborted = new Promise<never>((_, reject) => {
       controller.signal.addEventListener("abort", () => reject(controller.signal.reason ?? new Error("aborted")), {

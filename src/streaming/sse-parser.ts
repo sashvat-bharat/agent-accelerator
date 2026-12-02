@@ -19,7 +19,14 @@ export class SSEParser {
   // Persist across feed() calls — otherwise split SSE messages lose state (S1 fix)
   private currentEvent: string | undefined = undefined;
   private currentData: string[] = [];
+  /** Characters held in `currentData`, so the size of an unfinished event is known without summing. */
+  private dataLength = 0;
   private currentId: string | undefined = undefined;
+
+  /** Characters of input not handed out yet: the unfinished line plus the data lines of the unfinished event; readers cap it so a stream that never ends an event cannot fill the memory. */
+  pendingLength(): number {
+    return this.buffer.length + this.dataLength;
+  }
 
   /** Feeds a chunk and returns all complete messages found in it. */
   feed(chunk: string): SSEMessage[] {
@@ -53,6 +60,7 @@ export class SSEParser {
         }
         this.currentEvent = undefined;
         this.currentData = [];
+        this.dataLength = 0;
         this.currentId = undefined;
       } else if (line.charCodeAt(0) === 58) {
         // Comment / ping
@@ -60,7 +68,9 @@ export class SSEParser {
       } else if (line.startsWith("data:")) {
         // Per WHATWG SSE, strip exactly one leading space — never tabs or
         // further whitespace, so indented code/JSON payloads survive intact.
-        this.currentData.push(line.startsWith("data: ") ? line.slice(6) : line.slice(5));
+        const data = line.startsWith("data: ") ? line.slice(6) : line.slice(5);
+        this.currentData.push(data);
+        this.dataLength += data.length;
       } else if (line.startsWith("event:")) {
         const val = line.slice(6);
         this.currentEvent = (val.startsWith(" ") ? val.slice(1) : val).trim();
@@ -94,6 +104,7 @@ export class SSEParser {
     }
     this.currentEvent = undefined;
     this.currentData = [];
+    this.dataLength = 0;
     this.currentId = undefined;
     this.buffer = "";
     return messages;

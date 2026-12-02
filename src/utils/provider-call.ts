@@ -11,8 +11,9 @@ import type { ProviderRequestOptions } from "../types/model.ts";
 import type { AudioPart, FilePart, ImagePart, MediaResolution, TextPart, VideoPart } from "../types/message.ts";
 import { normalizeMediaInput, type MediaDownload, type NormalizedMedia } from "./media.ts";
 import { assertPathAllowed, isLocalPathInput } from "./safe-io.ts";
+import { isTimerDelay } from "./timer.ts";
 
-/** Runs `task`, rejecting with a `TimeoutError` after `ms` or an `AbortError` as soon as `signal` aborts, even when the adapter ignores its signal; in: each provider request, out: the task's result. */
+/** Runs `task`, rejecting with a `TimeoutError` after `ms` (no timer when `ms` is 0, `Infinity` or past the timer maximum) or an `AbortError` as soon as `signal` aborts, even when the adapter ignores its signal; whichever comes first clears the timer and the listener at once; in: each provider request, out: the task's result. */
 export function bounded<T>(
   task: () => Promise<T>,
   ms: number,
@@ -21,21 +22,31 @@ export function bounded<T>(
 ): Promise<T> {
   if (signal.aborted) return Promise.reject(abortErrorFor(signal, names.aborted));
   return new Promise<T>((resolve, reject) => {
-    const timer =
-      Number.isFinite(ms) && ms > 0
-        ? setTimeout(
-            () => reject(new TimeoutError(`[Agent Accelerator] ${names.timeout} timed out after ${ms}ms.`)),
-            ms
-          )
-        : undefined;
-    const onAbort = (): void => reject(abortErrorFor(signal, names.aborted));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (): void => {
+      if (timer) clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = (): void => {
+      settle();
+      reject(abortErrorFor(signal, names.aborted));
+    };
+    if (isTimerDelay(ms))
+      timer = setTimeout(() => {
+        settle();
+        reject(new TimeoutError(`[Agent Accelerator] ${names.timeout} timed out after ${ms}ms.`));
+      }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
-    task()
-      .then(resolve, reject)
-      .finally(() => {
-        if (timer) clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-      });
+    task().then(
+      (value) => {
+        settle();
+        resolve(value);
+      },
+      (err: unknown) => {
+        settle();
+        reject(err);
+      }
+    );
   });
 }
 

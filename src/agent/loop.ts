@@ -44,6 +44,7 @@ import { noteProviderTurn, normalizeStructuredOutput, parseStructuredOutput } fr
 import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
+import { isTimerDelay } from "../utils/timer.ts";
 
 /** One mid-session steer request buffered while a run is active. */
 export interface SteerEntry {
@@ -468,7 +469,7 @@ function checkDeadline(startTime: number, deadlineMs: number): void {
 
 // Races one provider call against the request timeout (a TimeoutError), clearing its timer either way; in: runAgentLoop, out: the call's result.
 async function generateWithTimeout<T>(task: () => Promise<T>, timeoutMs: number): Promise<T> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs === Infinity) return task();
+  if (!isTimerDelay(timeoutMs)) return task(); // off: 0, Infinity, or longer than a timer can wait
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeoutP = new Promise<never>((_, reject) => {
@@ -1449,23 +1450,22 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
                   ? streamLimits.firstByteTimeoutMs
                   : streamLimits.streamIdleTimeoutMs;
               let timer: ReturnType<typeof setTimeout> | undefined;
-              const timeoutP =
-                Number.isFinite(waitMs) && waitMs !== Infinity && waitMs > 0
-                  ? new Promise<never>((_, reject) => {
-                      timer = setTimeout(() => {
-                        reject(
-                          new TimeoutError(
-                            `[Agent Accelerator] Stream ${first ? "first-byte" : "idle"} timed out after ${waitMs}ms.`
-                          )
-                        );
-                      }, waitMs);
-                      try {
-                        timer.unref?.();
-                      } catch {
-                        // why: cancelling or releasing something that is already closed is harmless.
-                      }
-                    })
-                  : null;
+              const timeoutP = isTimerDelay(waitMs)
+                ? new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => {
+                      reject(
+                        new TimeoutError(
+                          `[Agent Accelerator] Stream ${first ? "first-byte" : "idle"} timed out after ${waitMs}ms.`
+                        )
+                      );
+                    }, waitMs);
+                    try {
+                      timer.unref?.();
+                    } catch {
+                      // why: cancelling or releasing something that is already closed is harmless.
+                    }
+                  })
+                : null;
               try {
                 const nextP = it.next();
                 const res = timeoutP ? await Promise.race([nextP, timeoutP]) : await nextP;

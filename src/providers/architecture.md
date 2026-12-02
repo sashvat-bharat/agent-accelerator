@@ -33,6 +33,7 @@ All HTTP and wire parsing. Canonical mappers (thinking, cache, tool choice, stru
 ## Invariants
 
 - Provider hosts are written once, in `base-urls.ts` (`test/base-urls.test.ts` checks it); adapters call `resolveProviderBaseUrl("google", options)` and never hold an address.
+- `readSseData` cancels the body on any early end (abort, a handler throwing, an event over 64 MB) and takes its abort listener off; `combinedSignal`'s cleanup takes its listener off the run's signal. `hasAuthHeader` (compat only) accepts `authorization`, `cf-aig-authorization`, `x-api-key`, `api-key`, `x-goog-api-key`.
 - Fix shared streaming behaviour in `shared.ts`, never per adapter. Event parsing and request building stay in each adapter.
 - OpenRouter and compat chat chunk handlers are deliberately not merged.
 - A custom prefix never gets another provider's key or base URL.

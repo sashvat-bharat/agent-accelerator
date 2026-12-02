@@ -19,7 +19,7 @@ Always write the provider. Rules worth knowing:
 
 - The provider part is read in any case, so `OpenAI/gpt-6` goes to OpenAI and `Gemini/<id>` to Google.
 - A custom prefix never falls back to another vendor's key or default address. A missing address is an error before any network call. When the whole string is an OpenRouter model, such as `meta-llama/llama-3.3-70b-instruct`, the error tells you to write `openrouter/meta-llama/llama-3.3-70b-instruct`.
-- A local service (localhost, a LAN address, `*.local`) may have no key.
+- A local service (localhost, a LAN address, `*.local`) may have no key. An OpenAI-compatible service also needs no key when your `headers` carry one: `Authorization`, `x-api-key`, `api-key`, `x-goog-api-key` or `cf-aig-authorization`.
 - Gemini older than version 3 is rejected before the network.
 - If you set `base_urls.openai`, a model with no provider goes to OpenAI.
 
