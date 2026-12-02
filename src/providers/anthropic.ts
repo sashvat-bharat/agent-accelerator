@@ -72,6 +72,7 @@ import {
   resultToOutput,
   normalizeThinkingParts,
   bareMime,
+  callIdsByName,
 } from "./shared.ts";
 import { getModelFromCatalog, getModelsForProvider, createGenericModelSpec } from "../models/catalog.ts";
 import { modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -344,17 +345,7 @@ async function fullHistoryMessages(
   modelId: string,
   download?: MediaDownload
 ): Promise<AnthropicMessage[]> {
-  const idsByName = new Map<string, string[]>();
-  for (const m of context.messages) {
-    if (m.role === "assistant" && Array.isArray(m.content)) {
-      for (const part of m.content) {
-        if (part.type !== "tool_call") continue;
-        const queue = idsByName.get(part.name) ?? [];
-        queue.push(part.callId || part.id);
-        idsByName.set(part.name, queue);
-      }
-    }
-  }
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
   const pairing = new Map<string, string>();
   for (const m of context.messages) {
     if (m.role === "assistant" && Array.isArray(m.content)) {

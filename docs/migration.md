@@ -26,6 +26,7 @@ Written with the release's last commit.
 - On Anthropic, `maxOutputTokens: Infinity` now sends the model's own output cap. Before, it was sent as `max_tokens: null`, which is not a valid cap (the field must be a whole number). A PDF or image whose type carries parameters (`application/pdf; charset=binary`) is now recognized. Before, it was refused as an unknown type.
 - An OpenAI-compatible service now takes audio as WAV or MP3 only, the two formats of Chat Completions audio input. Other audio throws a `ValidationError` before the network. Before, OGG, FLAC, M4A and audio of unknown type were sent labelled as MP3.
 - The input check before the network now asks for the model's document input only for a PDF file, or a file whose type cannot be told. Before, every file needed it, so a text or CSV file was refused on a model without PDF input. Pictures, sound and video that a tool returned in its result are now checked too. Before, they reached the provider unchecked. A `.txt`, `.csv` or `.md` file name now gives a text type instead of `application/octet-stream`.
+- A history with plain-string messages (imported or written by hand) is now rebuilt correctly. A `"tool"` message whose content is a string answers the next call of its tool. Before, an Agent replaced it with an "interrupted" error, and a direct OpenAI-compatible call dropped it. On OpenRouter and OpenAI-compatible services, an assistant reply written as a string after a tool result no longer gets an extra bridge turn before the next user message.
 
 ## Upgrading to 0.9.8
 

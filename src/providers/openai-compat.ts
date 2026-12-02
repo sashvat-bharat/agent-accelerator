@@ -89,6 +89,7 @@ import {
   timeoutFor,
   hasAuthHeader,
   bareMime,
+  callIdsByName,
   clampToolCallId,
   openStreamResponse,
   retryOptionsFrom,
@@ -435,6 +436,7 @@ async function fullHistoryMessages(
     }
   }
 
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
   const messages: ChatMessage[] = [];
   if (context.systemPrompt) {
     messages.push({ role: "system", content: context.systemPrompt });
@@ -462,6 +464,7 @@ async function fullHistoryMessages(
       if (typeof m.content === "string") {
         if (m.content) {
           messages.push({ role: "assistant", content: m.content });
+          lastRole = "assistant"; // else the next user message gets a bridge turn it does not need
         }
         continue;
       }
@@ -507,7 +510,18 @@ async function fullHistoryMessages(
       });
       lastRole = "assistant";
     } else if (m.role === "tool") {
-      if (!Array.isArray(m.content)) continue;
+      if (typeof m.content === "string") {
+        // An imported history's tool message: no part id, so it pairs with the next call of its tool (as on OpenRouter).
+        const queue = (m.name && idsByName.get(m.name)) || [];
+        messages.push({
+          role: "tool",
+          tool_call_id: clampToolCallId(queue.shift() || newToolCallId()),
+          content: m.content,
+          ...(m.name ? { name: m.name } : {}),
+        });
+        lastRole = "tool";
+        continue;
+      }
       for (const part of m.content) {
         if (part.type === "tool_result") {
           messages.push({

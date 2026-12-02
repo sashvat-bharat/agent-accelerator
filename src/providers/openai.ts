@@ -90,6 +90,7 @@ import {
   resultToOutput,
   hasTruncatedToolArguments,
   shortHashId,
+  callIdsByName,
 } from "./shared.ts";
 import { createGenericModelSpec } from "../models/catalog.ts";
 import { getModelFromCatalog, getModelsForProvider, modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -400,21 +401,14 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
   // function_call_output items pair correctly even though the executor keys
   // results by the item id.
   const pairing = new Map<string, string>();
-  // Queues of assistant call ids per tool name, consumed in order when a tool
-  // message carries a plain string (no part id to pair with).
-  const idsByName = new Map<string, string[]>();
   for (const m of context.messages) {
     if (m.role === "assistant" && Array.isArray(m.content)) {
       for (const part of m.content) {
-        if (part.type === "tool_call") {
-          pairing.set(part.id, part.callId || part.id);
-          const queue = idsByName.get(part.name) ?? [];
-          queue.push(part.callId || part.id);
-          idsByName.set(part.name, queue);
-        }
+        if (part.type === "tool_call") pairing.set(part.id, part.callId || part.id);
       }
     }
   }
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
 
   // Assistant turns after the last user message (the current tool loop) replay the items the model returned, reasoning included.
   let lastUser = -1;

@@ -87,6 +87,7 @@ import {
   stripModelScope,
   resultToOutput,
   OPENROUTER_ROUTING_KEYS,
+  callIdsByName,
 } from "./shared.ts";
 import type { StreamingResponse } from "./shared.ts";
 import { badReplyError, chatReplyProblem } from "./reply-guard.ts";
@@ -471,21 +472,14 @@ async function fullHistoryMessages(
   // Map assistant tool_call ids so tool results pair even though the
   // executor keys results by the call id.
   const pairing = new Map<string, string>();
-  // Queues of assistant call ids per tool name, consumed in order when a tool
-  // message carries a plain string (no part id to pair with).
-  const idsByName = new Map<string, string[]>();
   for (const m of context.messages) {
     if (m.role === "assistant" && Array.isArray(m.content)) {
       for (const part of m.content) {
-        if (part.type === "tool_call") {
-          pairing.set(part.id, part.callId || part.id);
-          const queue = idsByName.get(part.name) ?? [];
-          queue.push(part.callId || part.id);
-          idsByName.set(part.name, queue);
-        }
+        if (part.type === "tool_call") pairing.set(part.id, part.callId || part.id);
       }
     }
   }
+  const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
 
   const messages: ChatMessage[] = [];
   if (context.systemPrompt) {
@@ -517,6 +511,7 @@ async function fullHistoryMessages(
       if (typeof m.content === "string") {
         if (m.content) {
           messages.push({ role: "assistant", content: m.content, ...replay });
+          lastRole = "assistant"; // else the next user message gets a bridge turn it does not need
         }
         continue;
       }

@@ -19,6 +19,7 @@ import { redactHeadersCentral } from "../utils/cache.ts";
 import { TRUNCATED_ARGS_KEY, isTruncatedArguments } from "../types/tool.ts";
 import { SSEParser } from "../streaming/sse-parser.ts";
 import type { AssistantMessageEventStream } from "../streaming/event-stream.ts";
+import type { Message } from "../types/message.ts";
 import { AgentResponse } from "../types/response.ts";
 import { ProviderError, TimeoutError, abortError } from "../types/errors.ts";
 import { DEFAULT_BASE_URLS } from "./base-urls.ts";
@@ -284,6 +285,21 @@ export function combinedSignal(
 /** A MIME type lower-cased and without parameters (`application/pdf; charset=binary` -> `application/pdf`), `undefined` when empty; in: the adapters' and the modality check's type comparisons, out: the bare type. */
 export function bareMime(mime: string | undefined): string | undefined {
   return mime ? beforeFirst(mime, ";").trim().toLowerCase() || undefined : undefined;
+}
+
+/** The assistant tool-call ids of a history, queued per tool name in order: a tool message whose content is a plain string (an imported or hand-built history) has no part id, so it takes the next id of its tool's queue; in: the Chat Completions history builders, out: the queues they `shift()`. */
+export function callIdsByName(messages: Message[]): Map<string, string[]> {
+  const queues = new Map<string, string[]>();
+  for (const m of messages) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type !== "tool_call") continue;
+      const queue = queues.get(part.name) ?? [];
+      queue.push(part.callId || part.id);
+      queues.set(part.name, queue);
+    }
+  }
+  return queues;
 }
 
 /** Crypto-backed tool-call id, no Math.random primary. */
