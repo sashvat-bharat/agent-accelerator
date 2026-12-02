@@ -29,7 +29,7 @@ import type { Message, ContentPart } from "../types/message.ts";
 import { CACHE_OPTIONS, type TokenUsage, type CacheOption, type ServiceTier } from "../types/core.ts";
 import type { ModelSpec } from "../types/model.ts";
 import type { AgentResponse } from "../types/response.ts";
-import { base64ToBytes, bytesToBase64 } from "../utils/base64.ts";
+import { base64ToBytes, bytesToBase64, looksLikeBase64 } from "../utils/base64.ts";
 import { getModelFromCatalog } from "../models/catalog.ts";
 import type { SubAgentStep } from "../types/response.ts";
 import { SecurityPolicyError, SessionLoadError, ValidationError } from "../types/errors.ts";
@@ -815,13 +815,6 @@ function parseDataUrl(value: string): { mimeType: string; base64: string } | und
   return undefined;
 }
 
-/** Same embedded-bytes heuristic as the media normalizer (paths fail it on their own). */
-function looksLikeEmbeddedBase64(value: string): boolean {
-  if (value.includes("\\") || value.length <= 100) return false;
-  if (value.length % 4 !== 0) return false;
-  return /^[A-Za-z0-9+/=\n\r]+$/.test(value.slice(0, 500));
-}
-
 // File extension for saved media from its mime type, else its filename, else `bin`; in: embeddedMedia, out: the extension.
 function extForMedia(mimeType?: string, filename?: string): string {
   const mime = beforeFirst((mimeType || "").toLowerCase(), ";").trim();
@@ -873,7 +866,7 @@ export function embeddedMedia(
     if (dataUrl) {
       bytes = base64ToBytes(dataUrl.base64);
       mimeType = mimeType ?? dataUrl.mimeType;
-    } else if (looksLikeEmbeddedBase64(raw)) bytes = base64ToBytes(raw.replace(/\s/g, ""));
+    } else if (looksLikeBase64(raw)) bytes = base64ToBytes(raw.replace(/\s/g, ""));
     else return undefined; // local path or short label: keep as reference
   } else return undefined;
   return {

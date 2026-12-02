@@ -42,7 +42,10 @@ function boxes(
   }
 }
 
-/** The length in seconds of an MP4 or MOV file, or `undefined` when it is not one or its header cannot be read. */
+/** A 64-bit duration with every bit set, as `uint` reads it (2^64 - 1 rounds to 2^64 in a double). */
+const UNKNOWN_DURATION_64 = 2 ** 64;
+
+/** The length in seconds of an MP4 or MOV file, or `undefined` when it is not one, its header cannot be read or it says the length is unknown. */
 export function mp4DurationSeconds(bytes: Uint8Array): number | undefined {
   if (bytes.length < 16 || typeAt(bytes, 4) !== "ftyp") return undefined;
   let seconds: number | undefined;
@@ -53,7 +56,10 @@ export function mp4DurationSeconds(bytes: Uint8Array): number | undefined {
       const version = bytes[f];
       const timescale = version === 1 ? uint(bytes, f + 20, 4) : uint(bytes, f + 12, 4);
       const duration = version === 1 ? uint(bytes, f + 24, 8) : uint(bytes, f + 16, 4);
-      if (timescale && duration !== undefined && f + (version === 1 ? 32 : 20) <= t) seconds = duration / timescale;
+      // All bits set is how the format writes "duration unknown" (a live or fragmented file): no length then, not 49.7 days.
+      const unknown = version === 1 ? duration === UNKNOWN_DURATION_64 : duration === 0xffffffff;
+      if (timescale && duration !== undefined && !unknown && f + (version === 1 ? 32 : 20) <= t)
+        seconds = duration / timescale;
       return true;
     });
     return true;

@@ -4,9 +4,8 @@ import type { Message } from "../types/message.ts";
 import { mediaKeyOf } from "./media-part.ts";
 import { isBrowserRuntime } from "./headers.ts";
 import { SecurityPolicyError } from "../types/errors.ts";
-
-/** Default cap for one remote media download (bytes). */
-const MAX_REMOTE_FETCH_BYTES = 200_000_000;
+import { looksLikeBase64 } from "./base64.ts";
+import { MEDIA_INPUT_LIMIT } from "./body.ts";
 
 /**
  * True when a media string would be read from the local filesystem
@@ -17,15 +16,7 @@ export function isLocalPathInput(input: unknown): input is string {
   if (typeof input !== "string" || !input) return false;
   if (input.startsWith("data:")) return false;
   if (input.startsWith("http://") || input.startsWith("https://")) return false;
-  if (
-    !input.includes("\\") &&
-    input.length > 100 &&
-    /^[A-Za-z0-9+/=\n\r]+$/.test(input.slice(0, 200)) &&
-    input.length % 4 === 0
-  ) {
-    return false;
-  }
-  return true;
+  return !looksLikeBase64(input);
 }
 
 const MAX_REDIRECTS = 5;
@@ -294,7 +285,7 @@ export async function fetchRemoteBytes(
   opts: { signal?: AbortSignal; maxBytes?: number; allowPrivateNetwork?: boolean; fetch?: typeof fetch } = {}
 ): Promise<RemoteBytes> {
   const doFetch = opts.fetch ?? fetch;
-  const maxBytes = opts.maxBytes ?? MAX_REMOTE_FETCH_BYTES;
+  const maxBytes = opts.maxBytes ?? MEDIA_INPUT_LIMIT;
   const allowPrivate = opts.allowPrivateNetwork ?? false;
   let current = new URL(input);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
