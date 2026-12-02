@@ -48,8 +48,8 @@ Every SDK error extends `AgentAccelError`, which has a `code`, a `retryable` fla
 
 The [Reference](../reference.md#errors) lists exactly when each is raised.
 
-- **Abort** means `signal.aborted` or `name === "AbortError"` only. Use `isAbortError(err)`.
-- **Provider failures** are one-line `ProviderError`s. `err.code` is `"provider"` (`"incomplete_stream"` for a cut stream). `err.retryable` is true for HTTP 408, 425, 429 and 5xx, network errors and a cut stream.
+- **Abort** means `name === "AbortError"` only (a signal's `aborted` flag alone is not checked). Use `isAbortError(err)`. Its message is the reason you passed to `abort()`, an error or a string.
+- **Provider failures** are `ProviderError`s with a one-line message: line breaks in a provider's text become ` | `. `err.code` is `"provider"` (`"incomplete_stream"` for a cut stream). `err.retryable` is true for HTTP 408, 425, 429, 500, 502, 503 and 504 (Anthropic's 529 "overloaded" too), network errors and a cut stream.
 - **Details** such as `statusCode`, `provider`, `model`, `url`, `responseBody`, `errorType`, `providerCode`, `retryAfterMs` and `raw` are not enumerable, so logs stay small.
 - A failed run attaches what it had as `err.partial`: usage, turns, text, and tool calls and results.
 

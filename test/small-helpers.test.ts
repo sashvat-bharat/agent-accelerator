@@ -129,15 +129,20 @@ describe("abortError and abortErrorFor", () => {
     expect(isAbortError(new Error("Stream aborted"))).toBe(false);
   });
 
-  it("take the signal's reason message when it is an error, else the fallback", () => {
+  it("take the signal's reason: an error's message, a text reason on one line, else the fallback", () => {
     const withError = new AbortController();
     withError.abort(new Error("the user pressed stop"));
     expect(abortErrorFor(withError.signal, "fallback").message).toBe("the user pressed stop");
     const withText = new AbortController();
-    withText.abort("plain text");
+    withText.abort(" user left\nthe page ");
     const err = abortErrorFor(withText.signal, "Video generation aborted");
-    expect(err.message).toBe("Video generation aborted");
+    expect(err.message).toBe("user left | the page");
     expect(isAbortError(err)).toBe(true);
+    for (const reason of ["  ", 42, { why: "x" }]) {
+      const other = new AbortController();
+      other.abort(reason);
+      expect(abortErrorFor(other.signal, "Video generation aborted").message).toBe("Video generation aborted");
+    }
   });
 });
 
