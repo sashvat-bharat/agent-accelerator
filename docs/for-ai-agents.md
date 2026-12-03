@@ -78,6 +78,7 @@ console.log(res.text, res.usage.cost ?? "cost unknown");
 - **Keep a scheduled action's creating `Agent` referenced.** Several processes may share a home. The process that registered the agent runs and delivers its actions.
 - **Never edit the model catalog cache** (`<home>/catalog/<provider>/models.json`). Use `registerModel()`. The catalog keeps only gemini-3+, gpt-5+, claude-5+ and text-output OpenRouter models. Anything else is unknown: no price and permissive thinking.
 - **Everything the SDK stores lives in one folder.** Move it with `setHome(dir)` or an agent's `home`. Never write SDK state anywhere else.
+- **Import from `"agent-accelerator"` only.** It is stable since 1.0.0 ([Versioning](versioning.md)); files inside the package (`agent-accelerator/src/...`) are internal and change in any release.
 
 ## Things that do not exist
 

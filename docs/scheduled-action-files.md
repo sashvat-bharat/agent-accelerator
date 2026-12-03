@@ -258,12 +258,13 @@ The events on `telemetryBus` (`code`, then `data`) are part of the same contract
 - Both JSON files carry `"version": 2`.
 - **Additive changes keep the version:** a new optional field in a record, a delivery entry or the run header, and a new key in an event's `data`. Readers must ignore what they do not know (the SDK does).
 - **Breaking changes bump `version`:** removing or renaming a field, changing its type, unit or meaning, a new value in an enum a reader may switch on (`state`, `status`, `costSource`, `onMissed`, `reason`), a new time format, or a new file layout. A breaking change ships with a migration of existing files and is listed below and in the release notes.
-- Until v1.0 a breaking change can still happen, but never silently: it follows these rules.
+- From SDK 1.0.0 a breaking change of this format waits for a major version of the SDK (see [Versioning](versioning.md)), and still follows these rules.
 
 ### Changelog
 
 | SDK version | Change |
 |---|---|
+| 1.0.0 | No change to the files. The format is now covered by the 1.0 promise: a breaking change waits for SDK 2.0. |
 | 0.6.9 | Added (additive, the format version stays 2): the optional `definition` key of the run header, and the `<id>/definitions/<hash>.json` files it points to. Run files written before this release have no `definition` key. |
 | 0.5.8 | Several processes can share one home: the home-wide `.lock` is no longer taken by scheduled actions or telemetry (sessions lock only their own folder). |
 | 0.5.8 | **Format version 2: one folder per action.** `tasks.json` and `deliveries.json` are gone; each action has `<home>/scheduled/<id>/task.json` (`{ "version": 2, "task": { ... } }`, the record fields are unchanged) and, while results wait for their delivery time, `<id>/delivery.json` (`{ "version": 2, "pending": [...] }`, the entry fields are unchanged). Run files keep their path. While a run is in flight its owner keeps `<id>/.heartbeat` fresh, which is how other processes tell a live run from a dead one. **Nothing is converted for you:** actions saved in an old `tasks.json` are not read; create them again. |
