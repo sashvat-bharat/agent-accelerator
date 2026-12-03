@@ -217,7 +217,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `config.thinking_budget_ignored` | `thinking.budgetTokens` is not forwarded. |
 | `config.not_editable` | `Agent.fromConfig` got keys other than `model`, `instructions` and `tools`. They were ignored (`data.fields`). |
 | `config.file_invalid`, `config.file_restored`, `config.file_ignored_key`, `config.saved_model_ignored` | Problems with `<home>/configs.json`: invalid or another version (`data.reason`), restored from its backup, an entry that is unknown, invalid or hidden (`data.key`, `data.reason`), or a saved model that left your list. |
-| `provider_warning` | A provider option was dropped, for example `thinking: "none"` on Google. |
+| `provider_warning` | A provider option was dropped, for example `cache: "1h"` on Google, which caches implicitly only. |
 | `cache_clamp` | A provider's cached-token count was larger than its input count and was reduced to it. |
 | `interaction_chain_evicted`, `interaction_chain_ttl_expired`, `interaction_history_shrink` | Google chaining: the server chain was dropped or expired, or the input tokens fell. |
 | `stream_buffer_overflow`, `stream_event_oversize` | A stream buffer limit was hit. |
