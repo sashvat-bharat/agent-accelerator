@@ -6,7 +6,7 @@ import { beatHeldLocks, lockFolder, setLockTiming, unlockFolder } from "../src/u
 import { ConfigError } from "../src/types/errors.ts";
 
 // A folder lock carries a heartbeat (its file's modification time, refreshed while held). A lock whose heartbeat
-// stopped is taken over from any machine; a lock from before heartbeats keeps the old rules.
+// stopped is taken over from any machine.
 
 const roots: string[] = [];
 const held: string[] = [];
@@ -40,11 +40,11 @@ const ageOf = (dir: string): number => Date.now() - fs.statSync(lockOf(dir)).mti
 const MINUTES = 60_000;
 
 describe("the heartbeat", () => {
-  test("a held lock says it beats, and its time is refreshed while held", async () => {
+  test("a held lock names its holder, and its time is refreshed while held", async () => {
     setLockTiming({ heartbeatMs: 20 });
     const dir = tmp();
     take(dir);
-    expect(owner(dir).heartbeatMs).toBe(10_000);
+    expect(Object.keys(owner(dir)).sort()).toEqual(["host", "pid", "startedAt"]);
     const old = new Date(Date.now() - 10 * MINUTES);
     fs.utimesSync(lockOf(dir), old, old);
     await Bun.sleep(120);
@@ -54,7 +54,7 @@ describe("the heartbeat", () => {
   test("a beat never replaces a lock another process took over: it only touches its time", () => {
     const dir = tmp();
     take(dir);
-    foreignLock(dir, { pid: 4242, host: "elsewhere", heartbeatMs: 10_000 }, 10 * MINUTES);
+    foreignLock(dir, { pid: 4242, host: "elsewhere" }, 10 * MINUTES);
     beatHeldLocks();
     expect(owner(dir)).toMatchObject({ pid: 4242, host: "elsewhere" });
     expect(ageOf(dir)).toBeLessThan(5_000);
@@ -64,7 +64,7 @@ describe("the heartbeat", () => {
 describe("taking over", () => {
   test("a lock from another machine is taken over once its heartbeat is over 120 s old, and refused before", () => {
     const fresh = tmp();
-    foreignLock(fresh, { pid: 7, host: "other-machine", heartbeatMs: 10_000 }, 30_000);
+    foreignLock(fresh, { pid: 7, host: "other-machine" }, 30_000);
     let error: unknown;
     try {
       lockFolder(fresh);
@@ -75,7 +75,7 @@ describe("taking over", () => {
     expect((error as Error).message).toMatch(/locked by host "other-machine".*once its heartbeat stops for 120 s \(about 9\d s from now\)/);
 
     const silent = tmp();
-    foreignLock(silent, { pid: 7, host: "other-machine", heartbeatMs: 10_000 }, 3 * MINUTES);
+    foreignLock(silent, { pid: 7, host: "other-machine" }, 3 * MINUTES);
     take(silent);
     expect(owner(silent)).toMatchObject({ pid: process.pid, host: os.hostname() });
   });
@@ -83,30 +83,24 @@ describe("taking over", () => {
   test("a live process on this machine whose heartbeat stopped (hung) loses its lock; with a fresh heartbeat it keeps it", () => {
     const alive = process.ppid; // the test runner's parent: certainly running
     const fresh = tmp();
-    foreignLock(fresh, { pid: alive, host: os.hostname(), heartbeatMs: 10_000 }, 5_000);
+    foreignLock(fresh, { pid: alive, host: os.hostname() }, 5_000);
     expect(() => lockFolder(fresh)).toThrow(/already in use by process/);
     const hung = tmp();
-    foreignLock(hung, { pid: alive, host: os.hostname(), heartbeatMs: 10_000 }, 3 * MINUTES);
+    foreignLock(hung, { pid: alive, host: os.hostname() }, 3 * MINUTES);
     take(hung);
     expect(owner(hung).pid).toBe(process.pid);
   });
 
-  test("a lock from before heartbeats (no heartbeatMs) keeps the old rules: never taken over from another machine", () => {
-    const dir = tmp();
-    foreignLock(dir, { pid: 7, host: "old-version-machine" }, 60 * MINUTES);
-    expect(() => lockFolder(dir)).toThrow(/old-version-machine.*If that process is gone, delete/);
-  });
-
   test("our own pid on this machine, in a lock we do not hold, is an earlier life of this pid: taken over at once", () => {
     const dir = tmp();
-    foreignLock(dir, { pid: process.pid, host: os.hostname(), heartbeatMs: 10_000 }, 1_000);
+    foreignLock(dir, { pid: process.pid, host: os.hostname() }, 1_000);
     take(dir);
     expect(owner(dir).startedAt).not.toBe("earlier");
   });
 
   test("another machine's process with our pid is not mistaken for our own earlier life", () => {
     const dir = tmp();
-    foreignLock(dir, { pid: process.pid, host: "twin-machine", heartbeatMs: 10_000 }, 1_000);
+    foreignLock(dir, { pid: process.pid, host: "twin-machine" }, 1_000);
     expect(() => lockFolder(dir)).toThrow(/twin-machine/);
   });
 });
