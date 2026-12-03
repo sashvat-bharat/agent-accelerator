@@ -11,7 +11,8 @@ import { resolveModelUnchecked } from "../providers/registry.ts";
 import { unregisterSessionFolder } from "../telemetry-file.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { clearSessionRouting } from "../providers.ts";
-import { findInvalidMessage, telemetryBus, type PersistedAgentSession } from "../session/store.ts";
+import { findInvalidMessage, type PersistedAgentSession } from "../session/store.ts";
+import { telemetryBus } from "../telemetry.ts";
 import { isLocalPathInput } from "../utils/safe-io.ts";
 import type { SubAgentTrace } from "./delegation.ts";
 

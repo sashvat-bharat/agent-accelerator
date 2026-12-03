@@ -98,13 +98,13 @@ import {
   loadSessionDir,
   loadSessionFile,
   priceUsage,
-  telemetryBus,
   type SessionRunMark,
   type SessionRunEnd,
   type SessionPending,
   type SessionToolRecord,
 } from "../session/store.ts";
 import { SessionJournal } from "../session/journal.ts";
+import { telemetryBus } from "../telemetry.ts";
 import { ToolLogs, type ToolLogWriter } from "../session/tool-log.ts";
 import { clearSessionRouting, normalizeStructuredOutput } from "../providers.ts";
 import type { ModelSpec, StructuredOutputSpec } from "../types/model.ts";

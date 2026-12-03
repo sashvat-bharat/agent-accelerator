@@ -41,27 +41,6 @@ const FIRST_CLASS = new Set(["google", "gemini", "openrouter", "openai", "anthro
 // The providers with their own adapter, by the name `canonicalProvider` gives them (`gemini` reads as `google`).
 const NATIVE = new Set(["google", "openrouter", "openai", "anthropic"]);
 
-// Removed providers: fail loudly instead of misrouting. OpenCode free models
-// are harness-only since 2026, so the opencode/opencode-go prefixes no longer
-// resolve anywhere.
-const REMOVED_PROVIDERS = new Set(["opencode", "opencode-go"]);
-
-// The error text for a removed provider prefix; in: assertProviderNotRemoved, out: a message.
-function removedProviderMessage(id: string): string {
-  return (
-    `[Agent Accelerator] Provider "${id}" has been removed: OpenCode free models are ` +
-    `harness-only and are no longer served over the API. Use google, openai, anthropic, openrouter, or any ` +
-    `OpenAI-compatible endpoint ({PREFIX}_API_KEY + the base_urls.<prefix> setting) instead.`
-  );
-}
-
-/** Throws for removed provider prefixes. */
-function assertProviderNotRemoved(id: string): void {
-  if (REMOVED_PROVIDERS.has(id.trim().toLowerCase())) {
-    throw new ConfigError(removedProviderMessage(id.trim()));
-  }
-}
-
 /**
  * Normalizes a provider prefix for registry lookup and environment resolution.
  * @example `const prefix = normalizeProviderPrefix("  Groq/llama  ");`
@@ -80,7 +59,6 @@ export function ensureCustomProvider(
   prefix: string,
   opts?: { baseUrl?: string; apiKey?: string; name?: string }
 ): Provider {
-  assertProviderNotRemoved(prefix);
   const id = normalizeProviderPrefix(prefix) as ProviderId;
   if (FIRST_CLASS.has(id.toLowerCase())) {
     if (opts?.baseUrl !== undefined || opts?.apiKey !== undefined) {
@@ -118,7 +96,6 @@ export function ensureCustomProvider(
  */
 export function getProvider(id: ProviderId | string): Provider {
   const key = String(id).trim() as ProviderId;
-  assertProviderNotRemoved(key);
   const provider = providerRegistry.get(key);
   if (provider) return provider;
   if (!key) {
@@ -187,7 +164,6 @@ export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel 
     const parts = modelStr.split("/");
     const providerPrefix = canonicalProvider(parts[0] ?? ""); // `Gemini/x` and `OpenAI/x` route like `google/x` and `openai/x`
     const remainingModel = parts.slice(1).join("/");
-    assertProviderNotRemoved(providerPrefix);
 
     // 1. A first-class prefix always routes to its own adapter.
     if (NATIVE.has(providerPrefix)) {

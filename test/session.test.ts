@@ -484,7 +484,7 @@ describe("untrusted session files", () => {
   });
 
   it("warns on the telemetry bus when an import references local files without a roots policy", async () => {
-    const { telemetryBus } = await import("../src/session/store.ts");
+    const { telemetryBus } = await import("../src/telemetry.ts");
     const seen: string[] = [];
     const off = telemetryBus.onEvent((e) => seen.push(e.code));
     try {

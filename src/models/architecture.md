@@ -23,7 +23,7 @@ The model catalog: context limits, prices, modalities and reasoning options come
 - The global bare-id fallback applies to first-class providers and explicit bare-id lookups only. A custom prefix never borrows another provider's price or modalities: unknown stays unknown.
 - A payload that is not a catalog (fewer than 3 providers with models) never overwrites the cache.
 - Do not keep static copies of catalog data; use the lookups or the update listener.
-- A model outside the kept series (gemini-2, gpt-4, claude-4, other providers) is unknown on purpose. `meta.json` is the commit marker: shards are written first. A `models.dev.json` left by a release before 0.6.8 is never read and is removed by the next successful refresh.
+- A model outside the kept series (gemini-2, gpt-4, claude-4, other providers) is unknown on purpose. `meta.json` is the commit marker: shards are written first.
 - Keep the rule table in `catalog-shards.ts` the only place that says which models are kept; adding a catalog provider means a `CATALOG_PROVIDERS` entry, a `KEEP` rule and a `PROVIDER_ALIASES` entry.
 - With `setModels` set, the catalog is filtered when it is read (`getShardModels` in `catalog.ts`, memoized and dropped on `onModelsChange`): the cache files are never rewritten, because several processes may share a home.
 - Decision models: the Google and OpenAI tables hold only facts the providers state (checked 20 Nov 2026); there is no hand-written OpenRouter table. The list needs an OpenRouter key and is cached next to the catalog shards.

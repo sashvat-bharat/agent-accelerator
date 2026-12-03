@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { resolveModel, getProvider, ModelProvider, getModelFromCatalog, getModelThinkingInfo } from "../src/index.ts";
+import { resolveModel, ModelProvider, getModelFromCatalog, getModelThinkingInfo } from "../src/index.ts";
 import { GOOGLE_MODELS, ANTHROPIC_MODELS, OPENAI_MODELS, OPENROUTER_MODELS } from "../src/models/catalog.ts";
 import { computeSessionTurnCost } from "../src/session/store.ts";
 
@@ -12,12 +12,6 @@ describe("Model Resolution & Providers", () => {
     const res2 = resolveModel("gemini-3.7-flash");
     expect(res2.provider.id).toBe("google");
     expect(res2.modelId).toBe("gemini-3.7-flash");
-  });
-
-  it("should reject removed OpenCode prefixes", () => {
-    expect(() => resolveModel("opencode/hy3-free")).toThrow(/has been removed/);
-    expect(() => resolveModel("opencode-go/mimo-v2.5-free")).toThrow(/has been removed/);
-    expect(() => getProvider("opencode")).toThrow(/has been removed/);
   });
 
   it("should resolve OpenRouter models", () => {

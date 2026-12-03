@@ -38,6 +38,7 @@ import { writeFileDurable, readWithBackup } from "../utils/durable.ts";
 import { readFixedUsage, type UsageNode, type UsageTotals } from "./usage.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
 import { isRecord } from "../utils/guards.ts";
+import { telemetryBus } from "../telemetry.ts";
 
 /** Cumulative per-session token + cost totals (JSON-safe). */
 export interface SessionTotals {
@@ -1191,19 +1192,6 @@ export function validateSessionData(data: unknown, limits?: SessionLimits): Pers
   }
   return data as PersistedAgentSession;
 }
-
-// ---------------------------------------------------------------------------
-// Context-window lookup without the legacy 1M fallback.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Telemetry bus lives in `../telemetry.ts` (dependency-free, so low-level
-// modules such as the catalog cache and event stream can emit without import
-// cycles). Re-exported here for backward compatibility.
-// ---------------------------------------------------------------------------
-import { telemetryBus } from "../telemetry.ts";
-export { telemetryBus };
-export type { TelemetryEvent, TelemetryListener } from "../telemetry.ts";
 
 /** Reports a usage or cost anomaly on the telemetry bus. The bus never throws and never logs. */
 export function reportUsageAnomaly(detail: { type: string; [k: string]: unknown }): void {

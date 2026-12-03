@@ -36,10 +36,10 @@ const agentWith = (limits: Record<string, number>, toolMs = 0) =>
   });
 
 describe("every SDK error is typed", () => {
-  it("setup problems are ConfigErrors: no model, a removed provider, a missing key, Gemini 2.x", async () => {
+  it("setup problems are ConfigErrors: no model, no base URL, a missing key, Gemini 2.x", async () => {
     const errors = [
       await caught(() => resolveModel("")),
-      await caught(() => resolveModel("opencode/some-model")),
+      await caught(() => new OpenAICompatibleChatProvider("nobaseurl", { apiKey: "k" }).generate("m", { messages: [{ role: "user", content: "hi" }] })),
       await caught(() => new OpenAICompatibleChatProvider("nokeyprefix", { baseUrl: "https://example.test/v1" }).generate("m", { messages: [{ role: "user", content: "hi" }] })),
       await caught(() => new GoogleInteractionsProvider().generate("gemini-2.5-flash", { messages: [{ role: "user", content: "hi" }] }, { apiKey: "k" })),
     ];
