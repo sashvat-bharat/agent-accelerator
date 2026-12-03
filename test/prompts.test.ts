@@ -117,12 +117,12 @@ describe("overriding a prompt changes exactly what the model sees", () => {
   it("reasoningDirective is in the system instruction instead of the default", async () => {
     const { fn, bodies } = recorder();
     await new Agent({
-      model: GOOGLE, apiKey: "k", fetch: fn, thinkingLevel: "low", instructions: "BASE",
+      model: GOOGLE, apiKey: "k", fetch: fn, thinking: "low", instructions: "BASE",
       prompts: { reasoningDirective: "[My Directive] think quietly." },
     }).run("hi");
     expect(bodies[0].system_instruction).toBe("BASE\n\n[My Directive] think quietly.");
     const def = recorder();
-    await new Agent({ model: GOOGLE, apiKey: "k", fetch: def.fn, thinkingLevel: "low", instructions: "BASE" }).run("hi");
+    await new Agent({ model: GOOGLE, apiKey: "k", fetch: def.fn, thinking: "low", instructions: "BASE" }).run("hi");
     expect(def.bodies[0].system_instruction).toBe(`BASE\n\n${DEFAULT_PROMPTS.reasoningDirective}`);
   });
 

@@ -212,10 +212,6 @@ describe("the program's model list (setModels)", () => {
     expect(Agent.fromConfig({ model: "openai/gpt-5.5" }, noModel).apiKey).toBeUndefined();
   });
 
-  it("allowedModels was removed and says what to use instead", () => {
-    expect(() => new Agent(base({ allowedModels: ["groq/x"] }))).toThrow(/allowedModels was removed.*setModels/);
-  });
-
   it("a fork keeps the rule", () => {
     setModels(list(allowed));
     const agent = new Agent(base());

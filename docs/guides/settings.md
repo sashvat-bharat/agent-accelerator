@@ -58,7 +58,7 @@ All are optional, written in snake_case. A whole object is replaced, never merge
 `setConfig` and `setModel` save in a small, visible file, `<home>/configs.json`. The user may edit it by hand.
 
 ```json
-{ "version": 1, "model": "google/gemini-4-argon", "concurrency": { "max_requests": 2 } }
+{ "version": 1, "model": "google/gemini-4-hydrogen", "concurrency": { "max_requests": 2 } }
 ```
 
 - It holds the chosen `model` and `sub_agent_model` (see [Allowed models](allowed-models.md)) and the values of editable settings.

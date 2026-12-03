@@ -1176,7 +1176,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         break;
       }
 
-      // Execute tool calls — always parallel (model-driven, bloatfree DX7)
+      // Execute tool calls — always parallel (model-driven)
       // Check abort before tools (throws AbortError with partial).
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
       emitProgress(config); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
@@ -1394,7 +1394,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       // is guaranteed fresh, so a cold cache validates permissively. A mismatch
       // discovered here fails the stream instead of reaching the provider.
       {
-        const lvl = config.runOptions?.thinkingLevel ?? config.options?.thinking?.level;
+        const lvl = config.options?.thinking?.level; // the run's own level, else the agent's (buildProviderOptions)
         if (lvl) {
           try {
             validateModelThinking(config.provider.id, config.modelId, lvl);

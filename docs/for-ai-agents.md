@@ -51,7 +51,7 @@ const search_docs = tool({
 });
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "You answer questions using the search_docs tool. Be concise.",
   tools: { search_docs },
   maxTurns: 8,
@@ -78,6 +78,7 @@ console.log(res.text, res.usage.cost ?? "cost unknown");
 - **Keep a scheduled action's creating `Agent` referenced.** Several processes may share a home. The process that registered the agent runs and delivers its actions.
 - **Never edit the model catalog cache** (`<home>/catalog/<provider>/models.json`). Use `registerModel()`. The catalog keeps only gemini-3+, gpt-5+, claude-5+ and text-output OpenRouter models. Anything else is unknown: no price and permissive thinking.
 - **Everything the SDK stores lives in one folder.** Move it with `setHome(dir)` or an agent's `home`. Never write SDK state anywhere else.
+- **Import from `"agent-accelerator"` only.** It is stable since 1.0.0 ([Versioning](versioning.md)); files inside the package (`agent-accelerator/src/...`) are internal and change in any release.
 
 ## Things that do not exist
 
@@ -120,7 +121,7 @@ Do not generate code for these.
 
 **Agents and models**
 - Create: `new Agent(config: AgentConfig)`. Run: `await agent.run(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse>`.
-- Precedence: explicit config beats the environment. `thinking` beats `thinkingLevel`. A per-run option beats the agent's default, and objects merge key by key.
+- Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects merge key by key. Every option has one name (the reasoning option is `thinking`); the old names are listed in the [migration guide](migration.md).
 - `maxTurns: 0` means unlimited. An unknown or unsupported option is warned about and dropped. It is not an error.
 - To see where a model string goes: `resolveModel(modelString)` returns `{ provider, modelId, modelSpec }`.
 - Errors you can branch on: `ThinkingLevelError`, `ValidationError`, `ConfigError`, `ProviderError`. See the [Reference](reference.md#errors).

@@ -1,6 +1,38 @@
 # Migration
 
-> What was removed or renamed, and what to use now. Everything that still works but has a better name is marked.
+> What was removed or renamed, and what to use now.
+
+## Upgrading to 1.0.0
+
+1.0.0 is the first stable release: from here on, a minor or patch release never breaks code written for `1.x` ([Versioning](versioning.md)). Before making that promise, it removes what was kept only for older code. Every option has one name, saved sessions and folder locks are read in today's format only, the SDK prints nothing, and a few types lose fields that were never set or that repeated another field. Nothing new was added. The changes, in this order:
+
+- **Every option has one name.** The second names are gone. They are not read any more, so TypeScript reports one left in your code as an unknown property:
+
+  | Removed | Use |
+  |---|---|
+  | `thinkingLevel` (on the `Agent`, on a run, on `dynamicSubagents`, in the `ModelProvider.*` options, on `ModelProviderInstance` and on `formatBar`) | `thinking` |
+  | `subagentModel` | `dynamicSubagents.model` |
+  | `midSession.mode` | `midSession.whenBusy` |
+  | Tool option `maxTries` | `maxAttempts` |
+  | Tool option `redact` | `redactError` |
+  | `ModelProvider.Custom`, `ModelProvider.Generic` | `ModelProvider.OpenAICompatible` |
+  | The type `WhenBusyMode` | `MidSessionMode` |
+
+  For example, write `new Agent({ model, thinking: "high" })`. In plain JavaScript an old name is ignored, so search your code for the names in the left column.
+- `ModelProviderConfig` is the type of the helpers' third argument: `{ thinking?, baseUrl? }`. It had an `apiKey` that nothing read; the key is the second argument.
+- `maxAttempts` on a hand-written tool definition (one not made with `tool()`) is now read. Before, only `tool()` passed it on.
+- The checks that refused `allowedModels` (removed in 0.7.0) and `dynamicSubagents.timeout` / `modelMaySetTimeout` (removed in 0.5.5) are gone too: those names are now ignored like any unknown key.
+- **Saved sessions store the reasoning level as `thinking`.** A session saved by 0.9.x still loads with its whole conversation, but its saved level is not read: the `Agent`'s own `thinking` applies. Only the format the SDK writes since 0.5.1 is read (`version: 1`). A session file from an older version (the JSON-lines file, a file without `version`, the `{ retention }` cache object or `metrics` totals) no longer loads: it is set aside as `*.corrupt-<time>` and a new conversation starts. Open and save it once with 0.9.9 first. `PersistedAgentSession` lost its `instructions` field, which the SDK stopped writing long ago (`systemPrompt` holds it).
+- `StreamEventType` lists only the events the SDK sends. The six names it never sent (`text_start`, `text_end`, `thinking_start`, `thinking_end`, `tool_call_start`, `tool_call_delta`) and the `schemaVersion` field of `StreamEvent`, which it never set, are removed. A `switch` on them no longer compiles; delete those cases.
+- `ModelSpec` gives a model's limits one name each: `contextWindow` and `maxOutputTokens`. Its `limit` field, an optional copy of the same two numbers, is removed. Write `spec.contextWindow` for `spec.limit.context`, and `spec.maxOutputTokens` for `spec.limit.output`. The catalog's own entry is still in `spec.raw`. A spec passed to `registerModel` drops `limit` too.
+- **Provider warnings are no longer printed.** A `provider_warning` (an option a provider cannot apply, for example `cache: "1h"` on Google) was sent to the telemetry bus and also written with `console.warn`. Now it goes to the bus only, so the SDK prints nothing at all. To see the warnings, listen on the bus: `telemetryBus.onEvent((e) => { if (e.level === "warn") console.warn(e.message); })`. See [Errors and telemetry](guides/errors-and-telemetry.md#telemetry).
+- The `opencode/` and `opencode-go/` prefixes are no longer refused with "has been removed". They are custom prefixes like any other, so without a `base_urls` entry a request fails with the usual `ConfigError` before anything is sent.
+- A catalog refresh no longer deletes the `models.dev.json` that versions before 0.6.8 left in `<home>/catalog/`. It has never been read since then; delete it by hand if it is there.
+- `jobId` is now in the type of every SDK error (`AgentAccelError`), so `err instanceof TimeoutError && err.jobId` needs no cast. Nothing changes at run time: it is still set only on errors of a video call, and not enumerable.
+- **Stop every 0.9.x program before a 1.0 program uses the same session folders.** A session lock is judged by its heartbeat only: a lock not refreshed for 120 seconds is taken over, from this machine or another one. A lock written by 0.9.8 or older is never refreshed, so it counts as silent after 120 seconds even while that old program still runs, and two programs would then write the same conversation. Locks written by 0.9.9 have a heartbeat and are fine. The `heartbeatMs` field is no longer written into the lock file.
+- `ModelCapabilities.modalities` is removed. It was one list that mixed what a model reads with what it writes. Read `spec.modalities.input` or `spec.modalities.output` instead.
+- A `__proto__` key in model output is kept as data when a conversation is copied. The deep copy used for a checkpoint, a rollback, the history a worker inherits and a saved worker trace made it the copy's prototype and dropped the key, so the copy of a tool call's arguments could inherit properties the model had put under `__proto__`. Nothing global was ever changed, and the copies the SDK made for logs and tool results already kept the key (0.9.7). Nothing to change in your code.
+- An embedding, picture, decision or video call whose provider answers HTTP 200 with a body that is not a JSON object (`null`, a list, a string) now fails as a retryable 502 `ProviderError`, like the chat calls do since 0.9.0, and is tried again under `retry`. Before, `null` failed at once with the engine's own message (`null is not an object`), and a list or a string failed as an unusable or empty reply; none of them was retried.
 
 ## Upgrading to 0.9.9
 
@@ -201,18 +233,7 @@ One change is to a type: `SessionTelemetry.add()` now returns `number | undefine
 | Event `scheduled_action.killed` | `scheduled_action.deleted` | 0.5.5 |
 | The `SubAgent` class, `SubAgentConfig`, `agentFromEnv()`, `Agent.fromEnv()`, `.asTool()` and `.toTool()` | Removed. A fixed worker is a plain `new Agent({ name, model, instructions })` in `subagents: [...]`, or `agentToTool({ name, agent })`. For `agentFromEnv()` and `Agent.fromEnv()`, leave out `model`: an `Agent` without one uses the saved choice, then the list default (see [Allowed models](guides/allowed-models.md)). `fromEnv` also fell back to the saved worker model when nothing else was set, so name the model in that case. Name the model of every worker: the old class used the saved worker model when you named none, but a plain `Agent` looks for the saved main model first. From 0.9.2 an entry written as data, `{ name, description, instructions }`, uses the saved worker model when it names none. See [Sub-agents](guides/workers.md#fixed-workers). | 0.9.0 |
 | `hooks` (a placeholder that only warned) | A working option: `beforeTool`, `afterTool`, `beforeRequest`, `onYield`. An unknown hook name throws a `ConfigError`. | 0.8.9 |
-
-## Names that still work
-
-These older names are still accepted. When both are set, the winner is the one in the last column.
-
-| Older name | Newer name | Wins |
-|---|---|---|
-| `thinkingLevel` | `thinking` | `thinking` |
-| `subagentModel` | `dynamicSubagents.model` | `dynamicSubagents.model` |
-| `midSession.mode` | `midSession.whenBusy` | `whenBusy` |
-
-Two tool options have two names for the same thing: `maxTries` and `maxAttempts` (`maxTries` wins), and `redactError` and `redact` (`redactError` wins).
+| `thinkingLevel`, `subagentModel`, `midSession.mode`, tool `maxTries` and `redact`, `ModelProvider.Custom` and `Generic` | `thinking`, `dynamicSubagents.model`, `midSession.whenBusy`, `maxAttempts`, `redactError`, `ModelProvider.OpenAICompatible`. | 1.0.0 |
 
 ## Names that are no longer exported
 

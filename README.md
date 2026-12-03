@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Docs](https://img.shields.io/badge/docs-online-black?logo=vercel)](https://agent-accelerator-sdk.vercel.app/)
 
-> **Stability notice:** Pre-1.0 and under active development. Public APIs, provider transports and configuration options may change in breaking ways between releases. Pin an exact version for production.
+> **Stable since 1.0.0.** The public API follows semantic versioning: a minor or patch release never breaks code written for an earlier `1.x`. See [Versioning](docs/versioning.md) for exactly what is covered.
 
 A small, typed SDK for building LLM agents in TypeScript. One `Agent` class works with Google Gemini, OpenAI, Anthropic, OpenRouter and any OpenAI-compatible service. It uses plain `fetch`. There are no provider SDKs, and the only dependency is `zod`.
 
@@ -100,6 +100,7 @@ The full documentation is online at [agent-accelerator-sdk.vercel.app](https://a
 | Test my agents with no network and no cost | [Testing](docs/guides/testing.md) |
 | Look up an option, field, event or error | [Reference](docs/reference.md) |
 | Upgrade from an older version | [Migration](docs/migration.md) |
+| Know what a new release may change | [Versioning](docs/versioning.md) |
 
 Preview the docs as a site with `bun run docs:dev`.
 

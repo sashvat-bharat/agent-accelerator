@@ -65,7 +65,7 @@ describe("maxConcurrency", () => {
 
   it("makes a retry after a timeout wait for the attempt that is still running", async () => {
     const c = counter();
-    const t = tool({ name: "retried", description: "d", input: z.object({}), maxConcurrency: 1, timeoutMs: 20, maxTries: 2, execute: c.execute });
+    const t = tool({ name: "retried", description: "d", input: z.object({}), maxConcurrency: 1, timeoutMs: 20, maxAttempts: 2, execute: c.execute });
     const done = batch(t);
     await settle(400); // past the timeout and the retry backoff (250 ms)
     expect(c.stats()).toMatchObject({ started: 1, running: 1 });

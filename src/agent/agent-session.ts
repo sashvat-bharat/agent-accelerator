@@ -11,7 +11,8 @@ import { resolveModelUnchecked } from "../providers/registry.ts";
 import { unregisterSessionFolder } from "../telemetry-file.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { clearSessionRouting } from "../providers.ts";
-import { findInvalidMessage, telemetryBus, type PersistedAgentSession } from "../session/store.ts";
+import { findInvalidMessage, type PersistedAgentSession } from "../session/store.ts";
+import { telemetryBus } from "../telemetry.ts";
 import { isLocalPathInput } from "../utils/safe-io.ts";
 import type { SubAgentTrace } from "./delegation.ts";
 
@@ -93,8 +94,8 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
     }
   }
   if (data.model) self.modelStringOrSpec = data.model;
-  if (data.thinkingLevel) {
-    const lvl = String(data.thinkingLevel) as ThinkingLevel;
+  if (data.thinking) {
+    const lvl = String(data.thinking) as ThinkingLevel;
     self.thinkingConfig =
       lvl === "none"
         ? { enabled: false, level: "none", budgetTokens: 0 }
@@ -102,7 +103,6 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
           ? { enabled: true, level: "dynamic", budgetTokens: -1 }
           : { enabled: true, level: lvl };
   }
-  if (typeof data.instructions === "string") agent.instructions = data.instructions;
   if (data.cache) self.cache = data.cache;
   if (data.subagentModel) {
     self.subagentModel = data.subagentModel;

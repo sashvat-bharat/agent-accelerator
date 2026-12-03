@@ -57,10 +57,10 @@ describe("Canonical provider contract", () => {
   it("maps thinking levels for Google (xhigh clamps, none warns, dynamic omits)", () => {
     const w = captureWarnings();
     try {
-      expect(mapThinkingLevelToGoogle("low")).toEqual({ thinkingLevel: "low" });
+      expect(mapThinkingLevelToGoogle("low")).toEqual({ level: "low" });
       expect(mapThinkingLevelToGoogle("dynamic")).toEqual({});
       expect(mapThinkingLevelToGoogle(undefined)).toEqual({});
-      expect(mapThinkingLevelToGoogle("xhigh")).toEqual({ thinkingLevel: "high" });
+      expect(mapThinkingLevelToGoogle("xhigh")).toEqual({ level: "high" });
       expect(mapThinkingLevelToGoogle("none")).toEqual({});
       expect(w.messages.some((m) => m.includes("xhigh") || m.includes("high"))).toBe(true);
       expect(w.messages.some((m) => m.includes("none") || m.includes("off"))).toBe(true);

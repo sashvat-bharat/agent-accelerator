@@ -45,7 +45,7 @@ function sdkVersion(): string {
 }
 
 // ---------------------------------------------------------------------------
-// Attribution: configurable, default none except OpenRouter legacy.
+// Attribution: opt-in OpenRouter headers, none by default.
 // ---------------------------------------------------------------------------
 
 /** Configurable attribution headers (OpenRouter `HTTP-Referer` / `X-Title`). */
@@ -107,7 +107,7 @@ export function setHeaderCaseInsensitive(headers: Record<string, string>, name: 
 
 /**
  * Returns true when a stored signature may be echoed on `currentProvider`:
- * untagged (legacy) echoes everywhere, tagged echoes only on a match.
+ * one with no provider recorded (a hand-built history) echoes everywhere, a tagged one only on a match.
  */
 export function shouldEchoSignature(storedProvider: unknown, currentProvider: string): boolean {
   if (!storedProvider) return true;

@@ -9,19 +9,19 @@ import type { ProviderDecisionRequest, ProviderDecisionResult } from "./decision
 import type { ProviderVideoRequest, ProviderVideoResult, ProviderVideoResumeRequest } from "./video.ts";
 
 // ---------------------------------------------------------------------------
-// Provider identity — battle-tested: matches models.dev provider keys
+// Provider identity: matches models.dev provider keys
 // Known first-class: google | openrouter | openai, plus aliases. Allow string for future.
 // ---------------------------------------------------------------------------
 /** Supported provider IDs plus arbitrary custom prefixes. */
 export type ProviderId = "google" | "openrouter" | "openai" | "anthropic" | (string & {});
 
 // ---------------------------------------------------------------------------
-// Raw models.dev shapes — battle-tested, 1:1 with https://models.dev/api.json
+// Raw models.dev shapes, 1:1 with https://models.dev/api.json
 // ---------------------------------------------------------------------------
 export interface ModelLimit {
-  /** Total context window (input + output). Canonical field: limit.context */
+  /** Total context window (input + output); `ModelSpec.contextWindow`. */
   context: number;
-  /** Max output tokens. Canonical: limit.output */
+  /** Max output tokens; `ModelSpec.maxOutputTokens`. */
   output: number;
   /** Optional extra limits (e.g. input) */
   input?: number;
@@ -81,7 +81,7 @@ export interface RawModelData {
 }
 
 // ---------------------------------------------------------------------------
-// Capabilities — normalized, battle-tested from raw flags
+// Capabilities — normalized from raw flags
 // ---------------------------------------------------------------------------
 export interface ModelCapabilities {
   supportsThinking?: boolean;
@@ -93,7 +93,6 @@ export interface ModelCapabilities {
   supportsParallelToolCalls?: boolean;
   supportsStreaming?: boolean;
   supportsStructuredOutput?: boolean;
-  modalities?: ("text" | "image" | "audio" | "video" | "pdf")[];
   // derived
   supportsReasoningToggle?: boolean;
   supportsReasoningEffort?: boolean;
@@ -111,8 +110,7 @@ interface ModelPricing {
 }
 
 // ---------------------------------------------------------------------------
-// ModelSpec — battle-tested, single source from models.dev
-// Keep legacy aliases contextWindow/maxOutputTokens for BC, plus full raw.
+// ModelSpec — single source from models.dev, plus the raw entry
 // ---------------------------------------------------------------------------
 /** Normalized model catalog entry used for routing, validation, and pricing. */
 export interface ModelSpec {
@@ -122,12 +120,11 @@ export interface ModelSpec {
   description?: string;
   family?: string;
   api?: string; // agent-accel-style: openai-completions | openai-responses | anthropic-messages | google-generative-ai etc.
-  /** Alias of `limit.context`. */
+  /** Total context window in tokens (input + output), from the catalog's `limit.context` (`limit.input` when it has none). */
   contextWindow: number;
-  /** Alias of `limit.output`. */
+  /** Most output tokens in one reply, from the catalog's `limit.output`. */
   maxOutputTokens: number;
-  // Full battle-tested fields (optional for BC with stale per-provider files, required when from catalog)
-  limit?: ModelLimit;
+  // models.dev fields, as the catalog has them
   cost?: ModelCost;
   modalities?: ModelModalities;
   reasoning?: boolean;

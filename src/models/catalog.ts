@@ -25,7 +25,7 @@ import { ConfigError, ValidationError } from "../types/errors.ts";
 
 // ---------------------------------------------------------------------------
 // Provider aliases — maps our internal ids to models.dev keys
-// battle-tested: google covers vertex variants
+// google covers vertex variants
 // ---------------------------------------------------------------------------
 const PROVIDER_ALIASES: Record<string, string[]> = {
   google: ["google"],
@@ -76,7 +76,7 @@ function normalizeModelIdForLookup(modelId: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Internal cache — battle-tested: avoid repeated global scans (7487 models)
+// Internal cache: avoids repeated global scans of the catalog
 // Bound lookupCache to 1000 entries LRU: evict oldest on overflow.
 // ---------------------------------------------------------------------------
 const lookupCache = new Map<string, ModelSpec | undefined>();
@@ -156,14 +156,8 @@ export function getModelSource(provider: string, modelId: string): "catalog" | "
     : "catalog";
 }
 
-// Derives capability flags (thinking, caching, tools, structured output, modalities) from a raw catalog entry; in: mapModelSpec, out: ModelCapabilities.
-function mapCapabilities(
-  raw: RawEntry,
-  cost: ModelCost,
-  reasoning: boolean,
-  toolCall: boolean,
-  modalities: ModelModalities
-) {
+// Derives capability flags (thinking, caching, tools, structured output) from a raw catalog entry; in: mapModelSpec, out: ModelCapabilities.
+function mapCapabilities(raw: RawEntry, cost: ModelCost, reasoning: boolean, toolCall: boolean) {
   return {
     supportsThinking: reasoning,
     supportsThinkingLevel: !!raw.reasoning_options,
@@ -179,7 +173,6 @@ function mapCapabilities(
       Array.isArray(raw.reasoning_options) && raw.reasoning_options.some((o) => o.type === "toggle"),
     supportsReasoningEffort:
       Array.isArray(raw.reasoning_options) && raw.reasoning_options.some((o) => o.type === "effort"),
-    modalities: [...(modalities.input || []), ...(modalities.output || [])].filter((v, i, a) => a.indexOf(v) === i),
   };
 }
 
@@ -195,11 +188,6 @@ function mapModelSpec(provider: string, modelId: string, raw: RawEntry): ModelSp
   const reasoning = !!raw.reasoning;
   const toolCall = !!raw.tool_call;
 
-  // Ensure limit.context / limit.output exist
-  const contextWindow = limit.context ?? limit.input ?? 128000;
-  const maxOutputTokens = limit.output ?? 8192;
-
-  const mergedLimit: ModelLimit = Object.assign({ context: contextWindow, output: maxOutputTokens }, limit);
   return {
     id: raw.id || modelId,
     provider: provider as ProviderId,
@@ -207,10 +195,8 @@ function mapModelSpec(provider: string, modelId: string, raw: RawEntry): ModelSp
     description: raw.description,
     family: raw.family,
     api: raw.provider?.api || raw.api,
-    contextWindow,
-    maxOutputTokens,
-    // Battle-tested full fields
-    limit: mergedLimit,
+    contextWindow: limit.context ?? limit.input ?? 128000,
+    maxOutputTokens: limit.output ?? 8192,
     cost,
     modalities,
     reasoning: raw.reasoning,
@@ -220,7 +206,7 @@ function mapModelSpec(provider: string, modelId: string, raw: RawEntry): ModelSp
     knowledge: raw.knowledge,
     release_date: raw.release_date,
     last_updated: raw.last_updated,
-    capabilities: mapCapabilities(raw, cost, reasoning, toolCall, modalities),
+    capabilities: mapCapabilities(raw, cost, reasoning, toolCall),
     pricing: {
       inputPerMillion: cost.input,
       outputPerMillion: cost.output,
@@ -261,7 +247,7 @@ function getGlobalIndex(): Map<string, IndexEntry> {
 }
 
 // ---------------------------------------------------------------------------
-// Public: getModelFromCatalog — battle-tested, cached, alias-aware
+// Public: getModelFromCatalog — cached, alias-aware
 // ---------------------------------------------------------------------------
 /**
  * Looks up one model using provider aliases, normalized IDs, and the global catalog index.
@@ -508,7 +494,7 @@ export function validateModelThinking(
         allowedLevels: [],
         supportsThinking: false,
         reason: `Model "${modelId}" does not support thinking/reasoning.`,
-        remedy: `Omit thinkingLevel or set thinkingLevel: "none".`,
+        remedy: `Omit thinking or set thinking: "none".`,
       });
     }
     return;
@@ -524,7 +510,7 @@ export function validateModelThinking(
         allowedLevels: [],
         supportsThinking: true,
         reason: `Model "${modelId}" is a fixed-reasoning model and cannot have thinking disabled ("none").`,
-        remedy: `Omit thinkingLevel to use the model's default reasoning.`,
+        remedy: `Omit thinking to use the model's default reasoning.`,
       });
     }
     return;
@@ -539,7 +525,7 @@ export function validateModelThinking(
       allowedLevels: info.allowedLevels,
       supportsThinking: true,
       reason: `Model "${modelId}" requires thinking and does not support disabling it ("none").`,
-      remedy: `Set thinkingLevel to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinkingLevel to use the model default.`,
+      remedy: `Set thinking to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinking to use the model default.`,
     });
   }
 
@@ -552,14 +538,13 @@ export function validateModelThinking(
       allowedLevels: info.allowedLevels,
       supportsThinking: true,
       reason: `Invalid thinking level "${requestedLevel}" for model "${modelId}".`,
-      remedy: `Set thinkingLevel to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinkingLevel to use the model default.`,
+      remedy: `Set thinking to one of: ${info.allowedLevels.map((l) => `"${l}"`).join(" | ")}, or omit thinking to use the model default.`,
     });
   }
 }
 
 // ---------------------------------------------------------------------------
-// getModelsForProvider — battle-tested view for BaseProvider.models
-// Total context length now comes from catalog, not stale hardcoded file.
+// getModelsForProvider — the view behind each provider's `models`
 // ---------------------------------------------------------------------------
 /**
  * Returns normalized catalog specs for a provider and its configured aliases.
@@ -691,7 +676,6 @@ export function createGenericModelSpec(provider: string, modelId: string): Model
     name: clean,
     contextWindow: 128000,
     maxOutputTokens: 8192,
-    limit: { context: 128000, output: 8192 },
     cost: {},
     modalities: { input: ["text"], output: ["text"] },
     reasoning: true,
@@ -713,7 +697,6 @@ export function createGenericModelSpec(provider: string, modelId: string): Model
       supportsParallelToolCalls: true,
       supportsStreaming: true,
       supportsStructuredOutput: true,
-      modalities: ["text"],
     },
     pricing: {},
   };

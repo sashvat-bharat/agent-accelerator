@@ -21,23 +21,18 @@ import { telemetryBus } from "./telemetry.ts";
 import { DEFAULT_PROMPTS, fillPrompt } from "./prompts/prompts.ts";
 
 /**
- * Single warning mechanism for provider capability differences.
+ * The one warning mechanism for provider capability differences: a requested capability that cannot be applied as asked
+ * (e.g. an unsupported `cache` TTL) becomes a `provider_warning` event on the telemetry bus, so it never disappears in
+ * silence. The SDK prints nothing itself; a program shows the events through `telemetryBus.onEvent`.
  *
- * There is no pre-existing logger in `src/` (only CLI logs in
- * `update-models.ts`), so this `console.warn` line IS the mechanism — do not
- * introduce a second one. Used when a requested capability cannot be applied
- * as-is (e.g. an unsupported `cache` TTL) so it never silently
- * disappears.
- *
- * Warnings are deduped per provider+capability+requested: agent loops call
- * mappers once per turn, and repeating the same warning every turn is noise.
- * A repeated identical request logs once per process.
+ * Warnings are deduped per provider+capability+requested: agent loops call mappers once per turn, and repeating the same
+ * warning every turn is noise. A repeated identical request warns once per process.
  *
  * @example `emitProviderWarning({ provider: "google", capability: "cache", requested: "12h", reason: "...", fallback: "..." })`
  */
 const emittedWarnings = new Set<string>();
 
-/** Warns once per provider, capability and request about something that cannot be applied as asked: a `provider_warning` bus event, the legacy global sink and console; in: the mappers and adapters, out: those channels. */
+/** Warns once per provider, capability and request about something that cannot be applied as asked; in: the mappers and adapters, out: one `provider_warning` bus event. */
 export function emitProviderWarning(options: {
   provider: string;
   capability: string;
@@ -49,9 +44,6 @@ export function emitProviderWarning(options: {
   if (emittedWarnings.has(key)) return;
   emittedWarnings.add(key);
   const requested = options.requested ? ` (requested: "${options.requested}")` : "";
-  // Primary channel: the telemetry bus (code `provider_warning`). The legacy
-  // global sink and `console.warn` remain for existing capture-based tests and
-  // CLIs that predate the bus.
   const msg = `[Agent Accelerator] WARNING [${options.provider}] ${options.capability}${requested}: ${options.reason} Using ${options.fallback} instead.`;
   telemetryBus.emitWarning("provider_warning", msg, {
     provider: options.provider,
@@ -60,11 +52,6 @@ export function emitProviderWarning(options: {
     reason: options.reason,
     fallback: options.fallback,
   });
-  try {
-    console.warn(msg);
-  } catch {
-    // why: a console that throws (some embedded runtimes) must not break the call.
-  }
 }
 
 /** Clears deduped-warning state (mainly for tests). */
@@ -122,7 +109,7 @@ export function clearSessionRouting(sessionId?: string): void {
  * Maps a canonical ThinkingLevel onto Google Interactions `thinking_level`.
  * Google values: minimal|low|medium|high (no off switch, no xhigh/max).
  */
-export function mapThinkingLevelToGoogle(level: ThinkingLevel | string | undefined): { thinkingLevel?: string } {
+export function mapThinkingLevelToGoogle(level: ThinkingLevel | string | undefined): { level?: string } {
   if (!level) return {};
   const norm = String(level).toLowerCase().trim();
   if (norm === "dynamic") return {}; // server dynamic default (NATIVE)
@@ -144,10 +131,10 @@ export function mapThinkingLevelToGoogle(level: ThinkingLevel | string | undefin
       reason: "Google's maximum thinking level is high.",
       fallback: "thinking_level high",
     });
-    return { thinkingLevel: "high" };
+    return { level: "high" };
   }
   if (norm === "minimal" || norm === "low" || norm === "medium" || norm === "high") {
-    return { thinkingLevel: norm };
+    return { level: norm };
   }
   return {};
 }
@@ -261,7 +248,7 @@ export function warnIgnoredToolMedia(provider: string, messages: Message[], mode
   });
 }
 
-// Warns once that the `validated` tool choice (Google only) is dropped and the provider default (auto) is used; in: the OpenRouter and OpenAI tool-choice mappers (compat goes through the OpenAI one), out: a provider_warning on the bus.
+// Warns once that the `validated` tool choice (Google only) is dropped and the provider default (auto) is used; in: the OpenRouter and OpenAI tool-choice mappers (the OpenAI-compatible adapter goes through the OpenAI one), out: a provider_warning on the bus.
 function warnValidatedToolChoice(provider: string): void {
   emitProviderWarning({
     provider,
@@ -439,7 +426,7 @@ export function outputTokenCap(params: { maxOutputTokens?: number } | undefined)
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
 
-/** Chat Completions (OpenRouter + generic compat endpoints): `max_tokens`, only when the caller set it, so strict endpoints never see anything unasked. */
+/** Chat Completions (OpenRouter + OpenAI-compatible endpoints): `max_tokens`, only when the caller set it, so strict endpoints never see anything unasked. */
 export function mapGenerationParamsToChat(params: GenerationParams | undefined): { max_tokens?: number } {
   const cap = outputTokenCap(params);
   return cap === undefined ? {} : { max_tokens: cap };
@@ -644,7 +631,7 @@ export function mapOutputToGoogle(
   };
 }
 
-/** Chat Completions `response_format` wire shape (OpenRouter + compat). */
+/** Chat Completions `response_format` wire shape (OpenRouter + OpenAI-compatible). */
 type ChatCompletionsResponseFormat = {
   type: "json_schema";
   json_schema: { name: string; schema: Record<string, unknown>; strict: boolean; description?: string };
@@ -673,7 +660,7 @@ export function mapOutputToOpenRouterChat(
 }
 
 /**
- * Maps a normalized spec onto generic compat Chat Completions
+ * Maps a normalized spec onto OpenAI-compatible Chat Completions
  * `response_format` (same standard shape as OpenRouter Chat).
  */
 export function mapOutputToCompatChat(

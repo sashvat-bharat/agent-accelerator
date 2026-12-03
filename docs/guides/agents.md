@@ -9,7 +9,7 @@ import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
   name: "support",
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "You are a friendly support agent. Be brief.",
   maxTurns: 10,
 });
@@ -28,7 +28,7 @@ Put anything that changes from turn to turn in `additionalContext` or in the mes
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "You are a friendly support agent. Be brief.",
 });
 
@@ -59,7 +59,7 @@ Call `close()` when an agent is done, for example at the end of each request in 
 ```ts
 import { Agent } from "agent-accelerator";
 
-const agent = new Agent({ model: "google/gemini-3.5-flash-lite", persist: { dir: "sessions" } });
+const agent = new Agent({ model: "google/gemini-4-hydrogen", persist: { dir: "sessions" } });
 try {
   console.log((await agent.run("Hello")).text);
 } finally {
@@ -92,7 +92,7 @@ const Invoice = z.object({
   currency: z.string(),
 });
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   output: Invoice,
 });
 

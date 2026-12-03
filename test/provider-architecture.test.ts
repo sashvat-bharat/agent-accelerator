@@ -7,10 +7,6 @@ import { OpenAICompatibleChatProvider } from "../src/providers/openai-compat.ts"
 import { stripSchemaForGoogle } from "../src/tools/schema.ts";
 import { isValidThoughtSignature, retainThoughtSignature } from "../src/utils/thought-signature.ts";
 import { GOOGLE_MODELS, OPENAI_MODELS, OPENROUTER_MODELS } from "../src/models/catalog.ts";
-// Minimalist core: legacy wire types removed; structural records used instead.
-type GoogleGenerateContentRequest = Record<string, any>;
-type OpenAIChatCompletionRequest = Record<string, any>;
-type OpenRouterChatRequest = Record<string, any>;
 
 describe("Single-File Provider Architecture & Provider-Specific Types", () => {
   it("should have all providers defined in single .ts files and registered", () => {
@@ -60,35 +56,6 @@ describe("Single-File Provider Architecture & Provider-Specific Types", () => {
     expect(retainThoughtSignature(undefined, "incoming")).toBe("incoming");
   });
 
-  it("should allow type-checking provider-specific request payload types", () => {
-    // Compile-time and runtime check of provider-specific types
-    const googleReq: GoogleGenerateContentRequest = {
-      contents: [{ role: "user", parts: [{ text: "Hello" }] }],
-      generationConfig: {
-        thinkingConfig: {
-          thinkingLevel: "HIGH",
-        },
-      },
-    };
-    expect(googleReq.contents[0].parts[0].text).toBe("Hello");
-    expect(googleReq.generationConfig?.thinkingConfig?.thinkingLevel).toBe("HIGH");
-
-    const openaiReq: OpenAIChatCompletionRequest = {
-      model: "gpt-4o",
-      messages: [{ role: "user", content: "Hello" }],
-      reasoning_effort: "medium",
-    };
-    expect(openaiReq.model).toBe("gpt-4o");
-    expect(openaiReq.reasoning_effort).toBe("medium");
-
-    const openrouterReq: OpenRouterChatRequest = {
-      model: "anthropic/claude-3.7-sonnet",
-      messages: [{ role: "user", content: "Hello" }],
-      reasoning: { effort: "high" },
-    };
-    expect(openrouterReq.reasoning?.effort).toBe("high");
-  });
-
   it("should ensure skills subsystem is completely eliminated", () => {
     // Verify that index.ts does not export any skill functions
     const mod: any = require("../src/index.ts");
@@ -119,6 +86,6 @@ describe("Single-File Provider Architecture & Provider-Specific Types", () => {
 
     // Thinking maps to the canonical Google level (no budget field exists natively).
     const { mapThinkingLevelToGoogle } = await import("../src/providers.ts");
-    expect(mapThinkingLevelToGoogle("high")).toEqual({ thinkingLevel: "high" });
+    expect(mapThinkingLevelToGoogle("high")).toEqual({ level: "high" });
   });
 });

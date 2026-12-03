@@ -1,6 +1,6 @@
 # Agent Accelerator
 
-> TypeScript SDK (Bun, ships TypeScript source): one `Agent` class over Google Gemini, OpenAI, Anthropic, OpenRouter and any OpenAI-compatible service. Tools, streaming, hooks, workers, scheduled actions, steer/queue/interrupt, saved sessions with crash recovery, structured output, media input, prompt caching, budgets and retries, a telemetry bus, safe file and URL handling. Pre-1.0: pin a version. Import everything from "agent-accelerator". Paths are relative to docs/.
+> TypeScript SDK (Bun, ships TypeScript source): one `Agent` class over Google Gemini, OpenAI, Anthropic, OpenRouter and any OpenAI-compatible service. Tools, streaming, hooks, workers, scheduled actions, steer/queue/interrupt, saved sessions with crash recovery, structured output, media input, prompt caching, budgets and retries, a telemetry bus, safe file and URL handling. Stable since 1.0.0 (semantic versioning, see versioning.md). Import everything from "agent-accelerator". Paths are relative to docs/.
 
 - [For AI agents](for-ai-agents.md): decision table, a safe template, hard rules, what does NOT exist, error-to-fix lookup, notes by feature
 - [Getting started](getting-started.md): install, keys, first agent, streaming, a tool, running with no key, first-run errors
@@ -29,4 +29,5 @@
 - [Decisions](guides/decisions.md): `generateDecision`, typed `noul`, `choice` and `score` questions, probabilities and `confidence`
 - [Reference](reference.md): all AgentConfig keys, run options, response fields, stream events, telemetry codes, errors, environment variables
 - [Scheduled action files](scheduled-action-files.md): the stable on-disk format of scheduled actions, reading, editing rules, changelog
-- [Migration](migration.md): what changed in each 0.9 release, what was removed or renamed, and the old environment variables
+- [Migration](migration.md): what changed in each release, what was removed or renamed, and the old environment variables
+- [Versioning](versioning.md): what 1.0 promises, what a patch, minor or major release may change, what is not covered, which version range to depend on

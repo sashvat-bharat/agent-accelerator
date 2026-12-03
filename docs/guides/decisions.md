@@ -151,7 +151,7 @@ Every answer is checked before you get it (right type, probabilities from 0 to 1
 | `ModelNotAllowedError` | The model is outside the `setModels` list |
 | `ValidationError` | The request does not fit the model (every problem listed), or an unusable `budget` |
 | `BudgetExceededError` | The cost passed `budget.maxCostUsd` |
-| `ProviderError` | The provider failed, or sent back an unusable answer |
+| `ProviderError` | The provider failed, or sent back an unusable answer. A body that is not a JSON object (`null`, a list) is retried like a 502 |
 | `TimeoutError`, `AbortError` | A request took longer than `timeoutMs`; `signal` aborted |
 
 A runnable walkthrough is in [`examples/19-decisions.ts`](../../examples/19-decisions.ts): offline by default (scripted providers, no key), `--live <model>` for a real call.

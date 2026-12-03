@@ -30,6 +30,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenRouterHttpError } from "./openrouter-image.ts";
 
 /** `input_audio.format` for the MIME subtypes that are spelled differently. */
@@ -148,6 +149,8 @@ export async function openrouterDecide(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openrouter", modelId, url, problem, text);
     return {
       answers: reply.answers ?? {},
       usage: mapUsage(reply.usage),

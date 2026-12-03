@@ -1,6 +1,6 @@
 import type { Message, ContentPart, ProviderSteps } from "../types/message.ts";
 import type { ToolCallRecord, ToolResultRecord } from "../types/tool.ts";
-import { safeStringify } from "../utils/serialization.ts";
+import { safeStringify, setOwn } from "../utils/serialization.ts";
 import { clearSessionRouting } from "../providers.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { ValidationError } from "../types/errors.ts";
@@ -19,7 +19,8 @@ export function deepCloneValue<T>(value: T): T {
   if (Array.isArray(value)) return value.map((v) => deepCloneValue(v)) as T;
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = deepCloneValue(v);
+    // why: setOwn keeps an own `__proto__` key (from JSON.parse of model output) as data; a plain assignment would make it the clone's prototype and drop the key.
+    for (const [k, v] of Object.entries(value)) setOwn(out, k, deepCloneValue(v));
     return out as T;
   }
   return value;

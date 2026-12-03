@@ -74,8 +74,8 @@ describe("Unified Multi-Provider Layer (no OpenRouter fee)", () => {
     expect(resolved.modelId).toBe("llama-v3p3-70b-instruct");
   });
 
-  test("ModelProvider.Custom helper wires model + key + baseUrl", () => {
-    const inst = ModelProvider.Custom("groq/llama-3.3-70b-versatile", "gsk_x", {
+  test("ModelProvider.OpenAICompatible helper wires model + key + baseUrl", () => {
+    const inst = ModelProvider.OpenAICompatible("groq/llama-3.3-70b-versatile", "gsk_x", {
       baseUrl: "https://api.groq.com/openai/v1",
     });
     expect(inst.model).toBe("groq/llama-3.3-70b-versatile");

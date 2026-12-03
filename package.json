@@ -1,6 +1,6 @@
 {
   "name": "agent-accelerator",
-  "version": "0.9.9",
+  "version": "1.0.0",
   "description": "High-performance SDK for AI agents with a unified API across AI providers. Optimized for high cache hit rates, observability, and seamless agent orchestration. Built to power production-grade agentic systems and harnesses for teams at any scale.",
   "license": "MIT",
   "author": "Sashvat Bharat",
@@ -11,15 +11,25 @@
   "bugs": {
     "url": "https://github.com/sashvat-bharat/agent-accelerator/issues"
   },
-  "homepage": "https://github.com/sashvat-bharat/agent-accelerator#readme",
+  "homepage": "https://agent-accelerator-sdk.vercel.app/",
   "keywords": [
     "ai",
-    "agents",
-    "agents sdk",
-    "ai agents sdk",
+    "ai-agents",
+    "ai-sdk",
+    "agent-sdk",
+    "agent-framework",
     "typescript",
-    "agent accelerator",
-    "agent accel"
+    "bun",
+    "llm",
+    "multi-agent",
+    "tool-calling",
+    "durable-agents",
+    "structured-output",
+    "zod",
+    "openai",
+    "anthropic",
+    "gemini",
+    "openrouter"
   ],
   "files": [
     "src",

@@ -22,7 +22,7 @@ Every provider has its own key and its own way to write the model name. Always w
 
 | Provider | Model example | Key |
 |---|---|---|
-| Google Gemini | `google/gemini-3.5-flash-lite` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
+| Google Gemini | `google/gemini-4-hydrogen` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
 | OpenAI | `openai/gpt-5.5` | `OPENAI_API_KEY` |
 | Anthropic | `anthropic/claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
 | OpenRouter | `openrouter/z-ai/glm-5.3-flash` | `OPENROUTER_API_KEY` |
@@ -44,7 +44,7 @@ Save this as `agent.ts` and run it with `bun run agent.ts`:
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "You are a concise assistant.",
 });
 
@@ -63,7 +63,7 @@ To show the answer as it is written, use `stream()`:
 ```ts
 import { Agent } from "agent-accelerator";
 
-const agent = new Agent({ model: "google/gemini-3.5-flash-lite" });
+const agent = new Agent({ model: "google/gemini-4-hydrogen" });
 
 const stream = agent.stream("Write a haiku about caching.");
 for await (const event of stream) {
@@ -90,7 +90,7 @@ const get_weather = tool({
 });
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   tools: { get_weather },
 });
 

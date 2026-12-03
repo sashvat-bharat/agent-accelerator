@@ -90,7 +90,7 @@ describe("every path that picks a model", () => {
     expect(() => new Agent(cfg("groq/main", { dynamicSubagents: { enabled: false, allowScheduledActions: true, model: "groq/nope" } }))).toThrow(
       ModelNotAllowedError
     );
-    expect(() => new Agent(cfg("groq/main", { subagentModel: "groq/nope", dynamicSubagents: { enabled: true } }))).toThrow(ModelNotAllowedError);
+    expect(() => new Agent(cfg("groq/main", { dynamicSubagents: { enabled: true, model: "groq/nope" } }))).toThrow(ModelNotAllowedError);
   });
 
   test("a run that starts after the list changed is refused before any request", async () => {

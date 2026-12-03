@@ -1,6 +1,7 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { resolveModel, ModelProvider, getProvider, setConfigs } from "../src/index.ts";
 import { OpenAIResponsesProvider } from "../src/providers/openai.ts";
+import { captureWarnings } from "./helpers.ts";
 import {
   mapThinkingLevelToOpenAI,
   mapServiceTierToOpenAI,
@@ -31,11 +32,7 @@ describe("Canonical OpenAI mappings", () => {
 
   test("resolveCache keeps supported values and warns+drops the rest", () => {
     clearEmittedWarnings();
-    const messages: string[] = [];
-    const orig = console.warn;
-    console.warn = (...args: unknown[]) => {
-      messages.push(args.map(String).join(" "));
-    };
+    const { messages, restore } = captureWarnings();
     try {
       const supported = ["implicit", "12h"] as const;
       expect(resolveCache("openai", "1h", supported, "openai/x")).toBeUndefined();
@@ -45,7 +42,7 @@ describe("Canonical OpenAI mappings", () => {
       expect(messages.length).toBe(1);
       expect(messages[0]).toMatch(/openai.*cache/i);
     } finally {
-      console.warn = orig;
+      restore();
       clearEmittedWarnings();
     }
   });
@@ -89,12 +86,12 @@ describe("OpenAI Provider & Responses API Compatibility", () => {
   test("should support ModelProvider.OpenAI helper", () => {
     const inst = ModelProvider.OpenAI("gpt-4o", "test-key", {
       baseUrl: "https://my-proxy.com/v1",
-      thinkingLevel: "medium",
+      thinking: "medium",
     });
     expect(inst.model).toBe("openai/gpt-4o");
     expect(inst.apiKey).toBe("test-key");
     expect(inst.baseUrl).toBe("https://my-proxy.com/v1");
-    expect(inst.thinkingLevel).toBe("medium");
+    expect(inst.thinking).toBe("medium");
   });
 
   test("should route by the base_urls.openai setting and OPENAI_BASE_API_KEY (native /responses)", async () => {

@@ -207,12 +207,11 @@ function sweepTempFiles(dir: string): void {
 }
 
 /**
- * Takes the one-process lock of a folder (`<dir>/.lock` = pid, host, start time, heartbeat period) and sweeps the temp
- * files of writes that never finished. Re-entrant inside one process. While held, the lock file's modification time is
- * refreshed every 10 s (the heartbeat). Throws `ConfigError` at once when another live process holds it. Taken over: a
- * lock whose heartbeat is over 120 s old (from any machine: a stopped or hung process, a moved folder), one left by a
- * dead process on this machine, and an unreadable one. A lock without a heartbeat (an older SDK version) keeps the old
- * rules: never taken over from another machine. Local disks only.
+ * Takes the one-process lock of a folder (`<dir>/.lock` = pid, host, start time) and sweeps the temp files of writes
+ * that never finished. Re-entrant inside one process. While held, the lock file's modification time is refreshed every
+ * 10 s (the heartbeat). Throws `ConfigError` at once when another live process holds it. Taken over: a lock whose
+ * heartbeat is over 120 s old (from any machine: a stopped or hung process, a moved folder), one left by a dead process
+ * on this machine, and an unreadable one. Local disks only.
  */
 export function lockFolder(folder: string): void {
   const dir = path.resolve(folder);
@@ -227,7 +226,6 @@ export function lockFolder(folder: string): void {
     pid: process.pid,
     host: os.hostname(),
     startedAt: new Date().toISOString(),
-    heartbeatMs: LOCK_HEARTBEAT_MS, // says the holder keeps the heartbeat, so a silent lock can be taken over
   });
   let unreadable = 0;
   for (;;) {
@@ -252,7 +250,7 @@ export function lockFolder(folder: string): void {
     } catch {
       continue; // released between the open and the read: try again
     }
-    let owner: { pid?: unknown; host?: unknown; startedAt?: unknown; heartbeatMs?: unknown } | undefined;
+    let owner: { pid?: unknown; host?: unknown; startedAt?: unknown } | undefined;
     try {
       owner = JSON.parse(text);
     } catch {
@@ -266,13 +264,10 @@ export function lockFolder(folder: string): void {
         pause(40);
         continue;
       }
-    } else if (!(typeof owner.heartbeatMs === "number" && age > lockTiming.staleMs)) {
-      // A live heartbeat (or a lock from before heartbeats): the owner decides.
+    } else if (age <= lockTiming.staleMs) {
+      // A live heartbeat: the owner decides.
       const sameHost = owner.host === os.hostname();
-      const wait =
-        typeof owner.heartbeatMs === "number"
-          ? ` It is taken over by itself once its heartbeat stops for ${Math.round(lockTiming.staleMs / 1000)} s (about ${Math.max(1, Math.ceil((lockTiming.staleMs - age) / 1000))} s from now), or delete "${lockFile}".`
-          : ` If that process is gone, delete "${lockFile}".`;
+      const wait = ` It is taken over by itself once its heartbeat stops for ${Math.round(lockTiming.staleMs / 1000)} s (about ${Math.max(1, Math.ceil((lockTiming.staleMs - age) / 1000))} s from now), or delete "${lockFile}".`;
       if (!sameHost) {
         throw new ConfigError(
           `[Agent Accelerator] Folder "${dir}" is locked by host "${String(owner.host)}" (process ${owner.pid}). Only local disks are supported: use a folder on this machine.${wait}`

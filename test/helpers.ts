@@ -1,5 +1,7 @@
 // Shared fixtures for the mocked-fetch tests: SSE frames, JSON and chat replies, a `fetch` stub that records request
-// bodies, a `fetch` stub that records whole calls and answers from a queue, a one-shot JSON `fetch` stub, and a `console.warn` capture. Tests import what they need from here.
+// bodies, a `fetch` stub that records whole calls and answers from a queue, a one-shot JSON `fetch` stub, and a capture of
+// the `provider_warning` bus events. Tests import what they need from here.
+import { telemetryBus } from "../src/telemetry.ts";
 
 /** One server-sent-events frame carrying `o` as JSON. */
 export const sseFrame = (o: unknown): string => `data: ${JSON.stringify(o)}\n\n`;
@@ -41,19 +43,13 @@ export function mockFetchOnce(body: unknown, init?: { status?: number; headers?:
     });
 }
 
-/** Collects what is written with `console.warn` until `restore()` is called. */
+/** Collects the message of every `provider_warning` event on the telemetry bus until `restore()` is called. */
 export function captureWarnings(): { messages: string[]; restore: () => void } {
   const messages: string[] = [];
-  const orig = console.warn;
-  console.warn = (...args: unknown[]) => {
-    messages.push(args.map(String).join(" "));
-  };
-  return {
-    messages,
-    restore: () => {
-      console.warn = orig;
-    },
-  };
+  const restore = telemetryBus.onEvent((e) => {
+    if (e.code === "provider_warning") messages.push(e.message);
+  });
+  return { messages, restore };
 }
 
 /** One request recorded by `recordingFetch`: its URL, method, lower-case headers and JSON body (undefined when there is none). */

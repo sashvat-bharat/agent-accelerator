@@ -276,7 +276,6 @@ export type {
   SubAgentSpec,
   MidSessionConfig,
   MidSessionMode,
-  WhenBusyMode,
   ModelRef,
   ThinkingOption,
   StructuredOutputOption,
@@ -289,4 +288,4 @@ export type {
 } from "./types/agent.ts";
 
 // Minimalist core: harness modules (RLM/RSI, OTel, CLI doctor,
-// context-ops, run-tree/record, session-store, legacy wire types) live in userland.
+// context-ops, run-tree/record, session-store) live in userland.

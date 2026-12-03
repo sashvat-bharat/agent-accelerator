@@ -27,6 +27,7 @@ import {
   timeoutFor,
   googleHeaders,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwGoogleHttpError } from "./google-image.ts";
 
 /** What `gemini-embedding-2` reads, by kind (docs: embeddings, "Supported modalities and limits"). */
@@ -145,6 +146,8 @@ export async function googleEmbed(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("google", modelId, url, problem, text);
     return {
       vectors: (reply.embeddings ?? []).map((e) => e.values ?? []),
       usage: mapUsage(reply.usageMetadata),

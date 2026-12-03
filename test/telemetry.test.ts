@@ -7,10 +7,10 @@ import { GoogleInteractionsProvider, clearInteractionChains } from "../src/provi
 import { emitProviderWarning, clearEmittedWarnings, clearSessionRouting } from "../src/providers.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
-const ORIGINAL_WARN = console.warn;
+const ORIGINAL_CONSOLE = { ...console };
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
-  console.warn = ORIGINAL_WARN;
+  Object.assign(console, ORIGINAL_CONSOLE);
   clearInteractionChains();
   clearSessionRouting();
 });
@@ -22,17 +22,17 @@ function collect(): { events: Array<{ code: string; data?: any; level?: string }
 }
 
 describe("telemetry bus is the single sink", () => {
-  it("provider capability warnings reach the bus (and still the console for legacy tooling)", () => {
+  it("provider capability warnings reach the bus and are never printed", () => {
     const { events, off } = collect();
-    const warned: string[] = [];
-    console.warn = (m: unknown) => void warned.push(String(m));
+    const printed: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) console[method] = (m: unknown) => void printed.push(String(m));
     try {
       clearEmittedWarnings();
       emitProviderWarning({ provider: "google", capability: "cache retention", requested: "long", reason: "r", fallback: "f" });
       const ev = events.find((e) => e.code === "provider_warning");
       expect(ev?.level).toBe("warn");
       expect(ev?.data).toMatchObject({ provider: "google", capability: "cache retention", requested: "long" });
-      expect(warned.length).toBe(1);
+      expect(printed).toEqual([]); // the SDK prints nothing: a program shows bus events itself
       // Deduped: a repeat does not re-emit.
       emitProviderWarning({ provider: "google", capability: "cache retention", requested: "long", reason: "r", fallback: "f" });
       expect(events.filter((e) => e.code === "provider_warning")).toHaveLength(1);

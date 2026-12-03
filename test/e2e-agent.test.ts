@@ -205,7 +205,7 @@ describe("End-to-End Agent Execution", () => {
   });
 
   it("should emit full thinking traces with signatures on the telemetry bus", async () => {
-    const { telemetryBus } = await import("../src/session/store.ts");
+    const { telemetryBus } = await import("../src/telemetry.ts");
     const googleProvider = getProvider("google") as any;
     const originalGenerate = googleProvider.generate.bind(googleProvider);
     const thinkingText = "Considering the cluster telemetry carefully before summarizing. ".repeat(100);

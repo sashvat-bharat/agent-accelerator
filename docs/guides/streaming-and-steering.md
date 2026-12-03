@@ -7,7 +7,7 @@
 ```ts
 import { Agent } from "agent-accelerator";
 
-const agent = new Agent({ model: "google/gemini-3.5-flash-lite" });
+const agent = new Agent({ model: "google/gemini-4-hydrogen" });
 const abort = new AbortController();
 
 const res = await agent.run("Explain event loops.", {
@@ -48,7 +48,7 @@ While an agent is busy, a new message can join the run, wait for its turn, or re
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   midSession: { whenBusy: "auto", maxQueued: 10 },
 });
 
@@ -84,7 +84,7 @@ Webhooks and timers sometimes fire twice. Give each prompt an id, and the second
 ```ts
 import { Agent } from "agent-accelerator";
 
-const agent = new Agent({ model: "google/gemini-3.5-flash-lite" });
+const agent = new Agent({ model: "google/gemini-4-hydrogen" });
 
 await agent.run("Summarize today's tickets", { requestId: "daily-2026-11-22" });
 await agent.run("Summarize today's tickets", { requestId: "daily-2026-11-22" });

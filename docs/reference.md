@@ -13,12 +13,11 @@ The exported type declarations in `src/types/` are the source of truth.
 | `name`, `description` | Identity. A parent sees `description` when this agent is a worker. | [Sub-agents](guides/workers.md) |
 | `instructions` | The system prompt. Keep it stable. | [Agents](guides/agents.md) |
 | `model` | A model string, a `ModelSpec` or a `ModelProvider.*` value. Without it, the saved choice or the list default. | [Models and providers](guides/models-and-providers.md) |
-| `subagentModel` | Older name of `dynamicSubagents.model`. | [Migration](migration.md) |
 | `apiKey`, `baseUrl`, `headers` | Connection overrides for this agent. | [Models and providers](guides/models-and-providers.md) |
 | `tools` | A record `{ name: tool }`, or an array of tools (`ToolDefinition`). | [Tools](guides/tools.md) |
 | `subagents` | Fixed sub-agents: an `Agent`, `{ name, description, agent }`, or data (`SubAgentSpec`: `{ name, description, instructions, model?, tools? }`, which runs on the worker model when it names none). | [Sub-agents](guides/workers.md) |
 | `dynamicSubagents` | Workers the model starts, persistent workers, scheduled actions (`DynamicSubagentsConfig`). Keys below. | [Sub-agents](guides/workers.md) |
-| `thinking` | The reasoning level, or `{ level, budgetTokens }` (`ThinkingOption`). `thinkingLevel` is the older name. | [Reasoning and caching](guides/reasoning-and-caching.md) |
+| `thinking` | The reasoning level, or `{ level, budgetTokens }` (`ThinkingOption`). | [Reasoning and caching](guides/reasoning-and-caching.md) |
 | `cache` | `"implicit"`, `"5m"`, `"30m"`, `"1h"` or `"12h"` (`CacheOption`), where the provider supports it. | [Reasoning and caching](guides/reasoning-and-caching.md) |
 | `serviceTier` | `"flex"` or `"priority"`. | [Reasoning and caching](guides/reasoning-and-caching.md) |
 | `googleTier` | How long Google keeps a conversation: `"free"` (23 h, default) or `"paid"` (54 days). | [Models and providers](guides/models-and-providers.md) |
@@ -56,7 +55,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 | `maxDepth` | Levels of workers below the agent. No limit by default. A whole number of 1 or more is a cap. |
 | `workerBudget` | `{ maxCostUsd?, maxTotalTokens? }`. The cap of each chat worker's run. None by default. |
 | `scheduledActionBudget` | The same shape. The cap of each scheduled run. None by default. |
-| `thinkingLevel` | The workers' reasoning level. |
+| `thinking` | The workers' reasoning level. Without it, the agent's own level. |
 | `tools` | The pool of tools workers may be granted. |
 | `workerTimeoutMs` | Scheduled actions only: the longest a run may take. No limit by default. `0` and `Infinity` mean none. |
 
@@ -66,7 +65,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 
 | Key | Meaning |
 |---|---|
-| `whenBusy` | `"steer"`, `"queue"` or `"auto"` (default). `mode` is the older name. |
+| `whenBusy` | `"steer"`, `"queue"` or `"auto"` (default). |
 | `maxQueued` | Waiting follow-ups. Default 20. |
 | `maxSteers` | Waiting steers. Default 20. |
 
@@ -144,13 +143,11 @@ Every event (a `StreamEvent`) has a `type`. The other fields depend on it.
 | `done` | The end. | `finishReason`, `rawFinishReason`, `responseId`, `usage` |
 | `error` | The run failed. | `error` |
 
-The `StreamEventType` type also lists `text_start`, `text_end`, `thinking_start`, `thinking_end`, `tool_call_start` and `tool_call_delta`, and `StreamEvent` has a `schemaVersion` field. They are reserved: the SDK does not send them today.
-
 ## Tool definition
 
-`tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxTries`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `maxResultChars`, `redactError`, `redact` and `execute`. `__brand` is internal. Never set it.
+`tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `maxResultChars`, `redactError` and `execute`. `__brand` is internal. Never set it.
 
-Every option does something. The executor enforces `input` or `parameters` (`parameters` wins if both are set), `timeoutMs`, `maxTries` or `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay` (read by crash recovery), `maxResultChars` and `redactError` or `redact`. `strict` goes to the provider.
+Every option does something. The executor enforces `input` or `parameters` (`parameters` wins if both are set), `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay` (read by crash recovery), `maxResultChars` and `redactError`. `strict` goes to the provider.
 
 `execute(args, ctx)` gets a `ToolExecutionContext` with:
 
@@ -190,9 +187,9 @@ A tool call the model made is a `ToolCallRecord`: `{ id, name, arguments, rawArg
 
 ## Model shapes
 
-A `ModelSpec` describes one model: `id`, `provider`, `name`, `contextWindow` and `maxOutputTokens` (the same as `limit.context` and `limit.output`), `capabilities`, and optionally `description`, `family`, `api`, `limit`, `cost`, `modalities`, `reasoning`, `reasoning_options`, `tool_call`, `attachment`, `knowledge`, `release_date`, `last_updated`, `pricing`, `compat` and `raw`.
+A `ModelSpec` describes one model: `id`, `provider`, `name`, `contextWindow` (input and output tokens together) and `maxOutputTokens` (the most tokens in one reply), `capabilities`, and optionally `description`, `family`, `api`, `cost`, `modalities`, `reasoning`, `reasoning_options`, `tool_call`, `attachment`, `knowledge`, `release_date`, `last_updated`, `pricing`, `compat` and `raw`.
 
-`ModelCapabilities` has these optional flags: `supportsThinking`, `supportsThinkingBudget`, `supportsThinkingLevel`, `supportsImplicitCaching`, `supportsExplicitCaching`, `supportsLongCacheRetention`, `supportsParallelToolCalls`, `supportsStreaming`, `supportsStructuredOutput`, `supportsReasoningToggle`, `supportsReasoningEffort` and `modalities` (a list of `"text"`, `"image"`, `"audio"`, `"video"` and `"pdf"`).
+`ModelCapabilities` has these optional flags: `supportsThinking`, `supportsThinkingBudget`, `supportsThinkingLevel`, `supportsImplicitCaching`, `supportsExplicitCaching`, `supportsLongCacheRetention`, `supportsParallelToolCalls`, `supportsStreaming`, `supportsStructuredOutput`, `supportsReasoningToggle` and `supportsReasoningEffort`. What a model reads and writes is `ModelSpec.modalities`: `{ input, output }`, each a list of `"text"`, `"image"`, `"audio"`, `"video"` and `"pdf"`.
 
 Look a model up with `getModelFromCatalog`, and add your own with `registerModel`. `getModelFromCatalog` returns `undefined` for a model the catalog does not know. `resolveModel(model).modelSpec` never does: for an unknown model it is a permissive placeholder (`createGenericModelSpec`: a 128,000-token context, 8,192 output tokens, every thinking level allowed), not the model's real limits. See [Models and providers](guides/models-and-providers.md#the-model-catalog).
 
@@ -220,7 +217,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `config.thinking_budget_ignored` | `thinking.budgetTokens` is not forwarded. |
 | `config.not_editable` | `Agent.fromConfig` got keys other than `model`, `instructions` and `tools`. They were ignored (`data.fields`). |
 | `config.file_invalid`, `config.file_restored`, `config.file_ignored_key`, `config.saved_model_ignored` | Problems with `<home>/configs.json`: invalid or another version (`data.reason`), restored from its backup, an entry that is unknown, invalid or hidden (`data.key`, `data.reason`), or a saved model that left your list. |
-| `provider_warning` | A provider option was dropped, for example `thinking: "none"` on Google. |
+| `provider_warning` | A provider option was dropped, for example `cache: "1h"` on Google, which caches implicitly only. |
 | `cache_clamp` | A provider's cached-token count was larger than its input count and was reduced to it. |
 | `interaction_chain_evicted`, `interaction_chain_ttl_expired`, `interaction_history_shrink` | Google chaining: the server chain was dropped or expired, or the input tokens fell. |
 | `stream_buffer_overflow`, `stream_event_oversize` | A stream buffer limit was hit. |
@@ -261,12 +258,12 @@ Each has `toolCallId`, `toolName`, `agentName` and `sessionId`. Failures add the
 
 ## Errors
 
-All extend `AgentAccelError`, which has `code`, `retryable` and `context`.
+All extend `AgentAccelError`, which has `code`, `retryable` and `context`, and `jobId` on an error of a video call once the provider has a job (pass it to `resumeVideo`).
 
 | Class | Raised when |
 |---|---|
-| `ConfigError` | A missing key or address, no model or a bad model string, a removed provider, Gemini 1.x or 2.x, invalid config, or a `steer`, `queue` or `enqueue` call that `midSession` forbids (before any network call). |
-| `ProviderError` | The API failed, or it answered HTTP 200 with something that is not a reply (an empty object, a list, no `choices`). That is treated like a 502 and is retryable. An `error` object sent with HTTP 200 is reported as the provider's own error, with its message and code. A reply over the size cap (64 MB for chat) is not retryable. `code` is `"provider"` (`"incomplete_stream"` for a cut stream). `retryable` says whether a retry can help. Its message is always one line: line breaks in a provider's text become ` | `. When you throw one yourself (in a custom provider, say), `new ProviderError(message, { status })` is retryable when the status is 408, 425, 429, 500, 502, 503 or 504, unless you pass `retryable`; `provider`, `model`, `status` and `requestId` set only inside `context` are kept. Also `statusCode`, `provider`, `model`, `providerCode` (the provider's own code) and `retryAfterMs`, which are not enumerable. |
+| `ConfigError` | A missing key or address, no model or a bad model string, Gemini 1.x or 2.x, invalid config, or a `steer`, `queue` or `enqueue` call that `midSession` forbids (before any network call). |
+| `ProviderError` | The API failed, or it answered HTTP 200 with something that is not a reply (an empty object, a list, no `choices`; for an embedding, picture, decision or video call, a body that is not a JSON object). That is treated like a 502 and is retryable. An `error` object sent with HTTP 200 is reported as the provider's own error, with its message and code. A reply over the size cap (64 MB for chat) is not retryable. `code` is `"provider"` (`"incomplete_stream"` for a cut stream). `retryable` says whether a retry can help. Its message is always one line: line breaks in a provider's text become ` | `. When you throw one yourself (in a custom provider, say), `new ProviderError(message, { status })` is retryable when the status is 408, 425, 429, 500, 502, 503 or 504, unless you pass `retryable`; `provider`, `model`, `status` and `requestId` set only inside `context` are kept. Also `statusCode`, `provider`, `model`, `providerCode` (the provider's own code) and `retryAfterMs`, which are not enumerable. |
 | `TimeoutError` | A request, first-byte or idle timeout, also inside a provider call or a generator (images, videos, embeddings, decisions). Retryable. Your own abort is an `AbortError`. |
 | `BudgetExceededError` | `budget`, or `limits.maxTotalTokens`, `deadlineMs` or `maxToolCallsPerRun`, was exceeded. Partial usage is attached. |
 | `ToolError` | A tool failed in a way that reaches the caller. |

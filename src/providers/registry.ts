@@ -41,27 +41,6 @@ const FIRST_CLASS = new Set(["google", "gemini", "openrouter", "openai", "anthro
 // The providers with their own adapter, by the name `canonicalProvider` gives them (`gemini` reads as `google`).
 const NATIVE = new Set(["google", "openrouter", "openai", "anthropic"]);
 
-// Removed providers: fail loudly instead of misrouting. OpenCode free models
-// are harness-only since 2026, so the opencode/opencode-go prefixes no longer
-// resolve anywhere.
-const REMOVED_PROVIDERS = new Set(["opencode", "opencode-go"]);
-
-// The error text for a removed provider prefix; in: assertProviderNotRemoved, out: a message.
-function removedProviderMessage(id: string): string {
-  return (
-    `[Agent Accelerator] Provider "${id}" has been removed: OpenCode free models are ` +
-    `harness-only and are no longer served over the API. Use google, openai, anthropic, openrouter, or any ` +
-    `OpenAI-compatible endpoint ({PREFIX}_API_KEY + the base_urls.<prefix> setting) instead.`
-  );
-}
-
-/** Throws for removed provider prefixes. */
-function assertProviderNotRemoved(id: string): void {
-  if (REMOVED_PROVIDERS.has(id.trim().toLowerCase())) {
-    throw new ConfigError(removedProviderMessage(id.trim()));
-  }
-}
-
 /**
  * Normalizes a provider prefix for registry lookup and environment resolution.
  * @example `const prefix = normalizeProviderPrefix("  Groq/llama  ");`
@@ -80,7 +59,6 @@ export function ensureCustomProvider(
   prefix: string,
   opts?: { baseUrl?: string; apiKey?: string; name?: string }
 ): Provider {
-  assertProviderNotRemoved(prefix);
   const id = normalizeProviderPrefix(prefix) as ProviderId;
   if (FIRST_CLASS.has(id.toLowerCase())) {
     if (opts?.baseUrl !== undefined || opts?.apiKey !== undefined) {
@@ -118,7 +96,6 @@ export function ensureCustomProvider(
  */
 export function getProvider(id: ProviderId | string): Provider {
   const key = String(id).trim() as ProviderId;
-  assertProviderNotRemoved(key);
   const provider = providerRegistry.get(key);
   if (provider) return provider;
   if (!key) {
@@ -187,7 +164,6 @@ export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel 
     const parts = modelStr.split("/");
     const providerPrefix = canonicalProvider(parts[0] ?? ""); // `Gemini/x` and `OpenAI/x` route like `google/x` and `openai/x`
     const remainingModel = parts.slice(1).join("/");
-    assertProviderNotRemoved(providerPrefix);
 
     // 1. A first-class prefix always routes to its own adapter.
     if (NATIVE.has(providerPrefix)) {
@@ -247,10 +223,11 @@ export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel 
   return { provider: p, modelId: modelStr, modelSpec: p.getModel(modelStr) };
 }
 
-/** Configuration accepted by the ModelProvider helper family. */
+/** Options of the `ModelProvider` helpers (the third argument). */
 export interface ModelProviderConfig {
-  apiKey?: string;
-  thinkingLevel?: ThinkingLevel;
+  /** Reasoning level this model runs with unless the Agent sets `thinking`. */
+  thinking?: ThinkingLevel;
+  /** The provider endpoint; omitted: the provider's default (a custom prefix has none). */
   baseUrl?: string;
 }
 
@@ -259,7 +236,7 @@ export interface ModelProviderInstance {
   model: string;
   apiKey?: string;
   baseUrl?: string;
-  thinkingLevel?: ThinkingLevel;
+  thinking?: ThinkingLevel;
 }
 
 // Puts `provider/` in front of a model id unless the id already starts with that provider in any spelling (`Google/`, `gemini/`); in: the ModelProvider helpers, out: `provider/id`.
@@ -270,101 +247,49 @@ function withProvider(provider: string, model: string): string {
   return `${provider}/${named ? id.slice(slash + 1) : id}`;
 }
 
+// Builds one helper result from a full `provider/id` and the helper's arguments; in: the ModelProvider helpers, out: a ModelProviderInstance.
+function instance(
+  model: string,
+  apiKey: string | undefined,
+  options: ModelProviderConfig | undefined
+): ModelProviderInstance {
+  return { model, apiKey, baseUrl: options?.baseUrl, thinking: options?.thinking };
+}
+
 /**
- * ModelProvider builder helper for python-like and expressive syntax
- */
-/**
- * Provider/model builder helpers for expressive configuration.
+ * Provider/model builder helpers: each returns a `ModelProviderInstance` to pass as `model`.
  *
  * @example `new Agent({ model: ModelProvider.GoogleGenAI("gemini-3.5-flash-lite") })`
  */
-export const ModelProvider = {
+export const ModelProvider: {
+  GoogleGenAI(model: string, apiKey?: string, options?: ModelProviderConfig): ModelProviderInstance;
+  OpenRouter(model: string, apiKey?: string, options?: ModelProviderConfig): ModelProviderInstance;
+  OpenAI(model: string, apiKey?: string, options?: ModelProviderConfig): ModelProviderInstance;
+  Anthropic(model: string, apiKey?: string, options?: ModelProviderConfig): ModelProviderInstance;
+  OpenAICompatible(model: string, apiKey?: string, options?: ModelProviderConfig): ModelProviderInstance;
+} = {
   /** Builds a Google AI Studio model selection. @example `ModelProvider.GoogleGenAI("gemini-3.5-flash-lite")` */
-  GoogleGenAI(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    return {
-      model: withProvider("google", model),
-      apiKey,
-      baseUrl: options?.baseUrl,
-      thinkingLevel: options?.thinkingLevel,
-    };
+  GoogleGenAI(model, apiKey, options) {
+    return instance(withProvider("google", model), apiKey, options);
   },
 
   /** Builds an OpenRouter model selection. @example `ModelProvider.OpenRouter("openai/gpt-5.5")` */
-  OpenRouter(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    return {
-      model: withProvider("openrouter", model),
-      apiKey,
-      baseUrl: options?.baseUrl,
-      thinkingLevel: options?.thinkingLevel,
-    };
+  OpenRouter(model, apiKey, options) {
+    return instance(withProvider("openrouter", model), apiKey, options);
   },
 
   /** Builds an OpenAI model selection. @example `ModelProvider.OpenAI("gpt-5.5")` */
-  OpenAI(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    return {
-      model: withProvider("openai", model),
-      apiKey,
-      baseUrl: options?.baseUrl,
-      thinkingLevel: options?.thinkingLevel,
-    };
+  OpenAI(model, apiKey, options) {
+    return instance(withProvider("openai", model), apiKey, options);
   },
 
   /** Builds an Anthropic model selection. @example `ModelProvider.Anthropic("claude-sonnet-5-5")` */
-  Anthropic(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    return {
-      model: withProvider("anthropic", model),
-      apiKey,
-      baseUrl: options?.baseUrl,
-      thinkingLevel: options?.thinkingLevel,
-    };
+  Anthropic(model, apiKey, options) {
+    return instance(withProvider("anthropic", model), apiKey, options);
   },
 
-  /** Builds an arbitrary OpenAI-compatible model selection. @example `ModelProvider.Custom("groq/llama-3.3-70b-versatile")` */
-  Custom(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    const normalized = model.includes("/") ? model : `custom/${model}`;
-    return {
-      model: normalized,
-      apiKey,
-      baseUrl: options?.baseUrl,
-      thinkingLevel: options?.thinkingLevel,
-    };
-  },
-
-  /** Alias for Custom for explicit OpenAI-compatible endpoints. @example `ModelProvider.OpenAICompatible("ollama/qwen2.5-coder")` */
-  OpenAICompatible(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    return ModelProvider.Custom(model, apiKey, options);
-  },
-
-  /** Alias for Custom for generic local/hosted endpoints. @example `ModelProvider.Generic("my-provider/model-id")` */
-  Generic(
-    model: string,
-    apiKey?: string,
-    options?: { thinkingLevel?: ThinkingLevel; baseUrl?: string }
-  ): ModelProviderInstance {
-    return ModelProvider.Custom(model, apiKey, options);
+  /** Builds an OpenAI-compatible model selection (`prefix/model`; a bare id gets `custom/`). @example `ModelProvider.OpenAICompatible("ollama/qwen2.5-coder")` */
+  OpenAICompatible(model, apiKey, options) {
+    return instance(model.includes("/") ? model : `custom/${model}`, apiKey, options);
   },
 };

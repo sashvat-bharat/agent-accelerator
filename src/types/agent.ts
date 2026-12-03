@@ -8,27 +8,21 @@ import type { z } from "zod";
 import type { PromptOverrides } from "../prompts/prompts.ts";
 
 // ---------------------------------------------------------------------------
-// Canonical option types (all additive; nothing renamed).
-//
-// Canonical homes (one place per setting):
-// - Worker model: `dynamicSubagents.model` only. Top-level `subagentModel`
-//   is a deprecated alias (still honored: dynamicSubagents.model ??
-//   subagentModel ?? saved or default worker model).
-// - Session identity: agent-level `sessionId` only (per-run `sessionId`
-//   selects a named session entry).
-// - Model identity: `ModelRef` = string (`provider/model`) | catalog
-//   `ModelSpec` | `ModelProviderInstance` ({ provider, model, apiKey?,
-//   baseUrl? }). Explicit `Agent` config always wins over env; constructing
-//   an `Agent` with an explicit `model` reads no env for routing.
+// Option types. Every option has exactly one name:
+// - Worker model: `dynamicSubagents.model` (else the saved or default worker model).
+// - Reasoning: `thinking` (Agent, run, `dynamicSubagents`, `ModelProvider.*`).
+// - Busy policy: `midSession.whenBusy`.
+// - Session identity: agent-level `sessionId` (per-run `sessionId` selects a named session entry).
+// - Model identity: `ModelRef` = string (`provider/model`) | catalog `ModelSpec` | `ModelProviderInstance`.
 // ---------------------------------------------------------------------------
 
-/** Canonical model reference: `provider/model` string, catalog spec, or provider helper result. */
+/** Model reference: `provider/model` string, catalog spec, or provider helper result. */
 export type ModelRef = string | ModelSpec | ModelProviderInstance;
 
-/** Canonical reasoning option: bare level, or level + explicit token budget. */
+/** Reasoning option: a bare level, or level + explicit token budget. */
 export type ThinkingOption = ThinkingLevel | { level?: ThinkingLevel; budgetTokens?: number };
 
-/** Canonical retry policy. Read by the loop from `AgentConfig.retry`. */
+/** Retry policy. Read by the loop from `AgentConfig.retry`. */
 export interface RetryPolicyConfig {
   maxRetries?: number;
   baseDelayMs?: number;
@@ -36,7 +30,7 @@ export interface RetryPolicyConfig {
   budgetMs?: number;
 }
 
-/** Canonical tool-selection control. String form is the portable subset. */
+/** Tool-selection control. String form is the portable subset. */
 export type ToolChoiceOption =
   | "auto"
   | "none"
@@ -44,7 +38,7 @@ export type ToolChoiceOption =
   | "validated"
   | { mode?: "auto" | "none" | "required" | "validated"; tool?: string };
 
-/** Canonical structured-output input. Zod, JSON Schema, or explicit form. */
+/** Structured-output input. Zod, JSON Schema, or explicit form. */
 export type StructuredOutputOption =
   | z.ZodType
   | Record<string, unknown>
@@ -122,8 +116,6 @@ export interface AgentConfig {
   instructions?: string;
   /** Model string (`provider/model`), catalog spec, or ModelProvider helper result. */
   model?: string | ModelSpec | ModelProviderInstance;
-  /** Developer-only model for dynamically spawned sub-agents. Never exposed to the Main Agent LLM. */
-  subagentModel?: string | ModelSpec | ModelProviderInstance;
   /** Dynamic sub-agent spawning policy. `subagents` lists pre-defined workers; this enables LLM-spawned stateless workers. */
   dynamicSubagents?: DynamicSubagentsConfig;
   /** Per-agent API key override. */
@@ -132,14 +124,7 @@ export interface AgentConfig {
   baseUrl?: string;
   /** Tools exposed to the model, keyed by name or supplied as an array. */
   tools?: Record<string, ToolDefinition> | ToolDefinition[];
-  /** Requested reasoning level, validated against the model catalog. */
-  thinkingLevel?: ThinkingLevel;
-  /**
-   * Canonical reasoning option (preferred over `thinkingLevel`).
-   * Accepts a bare level or `{ level, budgetTokens }`. When both are set,
-   * `thinking` wins; resolution honors `thinking ?? thinkingLevel`.
-   * See `normalizeThinkingV2` (re-exported from the root entry).
-   */
+  /** Reasoning level (a bare level or `{ level, budgetTokens }`), validated against the model catalog. */
   thinking?: ThinkingOption;
   /**
    * Prompt-cache lifetime: `"implicit" | "5m" | "30m" | "1h" | "12h"`. Omit for the provider default.
@@ -152,10 +137,7 @@ export interface AgentConfig {
   sessionId?: string;
   /** Headers merged into every provider request. */
   headers?: Record<string, string>;
-  /**
-   * Maximum model/tool turns per run. `0` or omitted means infinite
-   * (legacy `0` alias, normalized to `Infinity`; prefer omitting).
-   */
+  /** Maximum model/tool turns per run. Omitted, `0` or `Infinity` means no limit. */
   maxTurns?: number;
   /** Fixed sub-agents exposed as delegation tools: an `Agent`, `{ name, description, agent }`, or a `SubAgentSpec` written as data (the SDK builds the `Agent`). */
   subagents?: (Agent | { name: string; description: string; agent: Agent } | SubAgentSpec)[];
@@ -214,7 +196,7 @@ export interface AgentConfig {
   home?: string;
   // Additional options (all optional and additive).
   /**
-   * Canonical tool-selection control (`"auto"` default). `"none"` applies to
+   * Tool-selection control (`"auto"` default). `"none"` applies to
    * every turn of a run; `"required"` and a pinned tool (`{ tool: "name" }`)
    * apply to the FIRST model turn only, since forcing a tool call on every
    * turn would make a run unable to finish. `"validated"` (Google only) lets the
@@ -348,22 +330,13 @@ export interface AgentRunLimits {
 /** Developer policy for mid-session new-query insertion while a run is active. */
 export type MidSessionMode = "steer" | "queue" | "auto";
 
-/** Canonical busy-policy alias: prefer `whenBusy`, `mode` kept for compat. */
-export type WhenBusyMode = MidSessionMode;
-
-/** Developer-configured policy for LLM-spawned dynamic sub-agents. */
+/** Developer policy for prompts that arrive while a run is active. */
 export interface MidSessionConfig {
   /**
    * Which mid-session method is allowed while a run is active:
    * - `"steer"`: only steer (inject into current turn) is allowed.
    * - `"queue"`: only queue (next-turn follow-up) is allowed.
    * - `"auto"` (default): caller/user picks per message via `enqueue` or `steer()`/`queue()`.
-   */
-  mode?: MidSessionMode;
-  /**
-   * Canonical alias for `mode` (preferred). When both are set,
-   * `whenBusy` wins. Accepted anywhere `mode` is read; resolution honors
-   * `whenBusy ?? mode ?? "auto"`.
    */
   whenBusy?: MidSessionMode;
   /** Max queued (follow-up) requests buffered while busy. Extra `queue()` calls throw. Defaults to 20. */
@@ -396,12 +369,12 @@ export interface DynamicSubagentsConfig {
    * default: without it no tool, clock or timer exists. Needs a worker model.
    */
   allowScheduledActions?: boolean;
-  /** Developer-only worker model override. Never choosable by the Main Agent LLM. Falls back to top-level `subagentModel`, then the saved choice or default worker model (`setSubAgentModel` / `setModels`). */
+  /** Developer-only worker model. Never choosable by the Main Agent LLM. Omitted: the saved choice, else the default worker model (`setSubAgentModel` / `setModels`). */
   model?: string | ModelSpec | ModelProviderInstance;
   /** Max workers that may be open at once on this agent (the model must close one before spawning another). Default: no limit; set a whole number >= 1 to cap it. */
   maxSpawn?: number;
   /** Fixed reasoning level for all dynamic workers. The Main Agent cannot override it. Falls back to the parent level when omitted. */
-  thinkingLevel?: ThinkingLevel;
+  thinking?: ThinkingLevel;
   /**
    * Spending cap of EACH chat worker (the `subagents` tool and `agent.workers`), set as that worker's own per-run
    * `budget`: a spawn or a message is one run, and the usage of the worker's own workers counts toward it. Exceeding it
@@ -435,12 +408,7 @@ export interface DynamicSubagentsConfig {
 
 /** Per-run overrides for {@link Agent.run}, {@link Agent.ask}, and {@link Agent.stream}. */
 export interface AgentRunOptions {
-  /** Per-run reasoning-level override, validated against the selected model. */
-  thinkingLevel?: ThinkingLevel;
-  /**
-   * Canonical per-run reasoning option (preferred over `thinkingLevel`).
-   * Resolution honors `thinking ?? thinkingLevel`.
-   */
+  /** Per-run reasoning level (a bare level or `{ level }`), validated against the selected model. */
   thinking?: ThinkingOption;
   /** Return a streaming object instead of waiting for a final response. */
   stream?: boolean;
@@ -452,7 +420,7 @@ export interface AgentRunOptions {
   additionalContext?: string;
   /**
    * Mid-session method to use when this call arrives while another run is active.
-   * Only honored when `midSession.mode` is `"auto"` (default). When the developer
+   * Only honored when `midSession.whenBusy` is `"auto"` (default). When the developer
    * enforces `"steer"` or `"queue"`, that policy wins and this field is ignored.
    * When idle, this field is ignored and the call runs immediately.
    * Defaults to `"queue"` (finish current turn, run as next turn).

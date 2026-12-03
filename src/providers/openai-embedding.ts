@@ -22,6 +22,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenAIHttpError } from "./openai-image.ts";
 
 interface EmbeddingsReply {
@@ -103,6 +104,8 @@ export async function openaiEmbed(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openai", modelId, url, problem, text);
     // The reply lists vectors with their position in the request; put them back in order (a `base64` string is not a vector and is left for the core to refuse).
     const ordered = [...(reply.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     return {

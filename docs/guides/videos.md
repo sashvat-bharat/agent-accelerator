@@ -115,13 +115,14 @@ try {
   await generateVideo({ model, prompt: "A marble", duration: 8, timeoutMs: 120_000 });
 } catch (err) {
   // The error carries the provider's job id.
-  const jobId = (err as TimeoutError & { jobId?: string }).jobId;
-  if (err instanceof TimeoutError && jobId) {
-    const result = await resumeVideo({ model, jobId });
+  if (err instanceof TimeoutError && err.jobId) {
+    const result = await resumeVideo({ model, jobId: err.jobId });
     await result.video.save("marble.mp4");
   }
 }
 ```
+
+Every SDK error class (they all extend `AgentAccelError`) has `jobId` in its type. An `AbortError` carries it too, but it is a plain `Error`: read it with `(err as { jobId?: string }).jobId`.
 
 `resumeVideo` takes `model`, `jobId`, the connection options, `signal`, `timeoutMs`, `pollIntervalMs`, `onProgress`, `budget` and `captureRaw`. Its result reports the cost of the job, which was billed once, when it was made.
 
@@ -142,6 +143,7 @@ try {
 ## Failures, timeouts and jobs left running
 
 - A reply with no video (a refusal) is a non-retryable `ProviderError` that carries the model's words.
+- A reply that is not a JSON object (`null`, a list) is a retryable `ProviderError`, tried again like a 502, also for a status or file check while the job runs.
 - On a timeout or an abort a job already running at the provider is **not cancelled and may keep billing**. The error carries `error.jobId` so you can find it; a timeout is a `TimeoutError`, an abort an `AbortError`.
 - On Google, every error after the interaction exists (a failed interaction, a file that failed, a file check or download that failed or timed out) carries `error.jobId`, the interaction id.
 - Under the `concurrency` setting, a video call holds a slot only while one of its requests is running: the job's create request, each status or file check, and the download. The waits between checks hold none, so a job that takes minutes does not block chat calls to the same provider. Google's create request lasts as long as Google takes to make the clip.

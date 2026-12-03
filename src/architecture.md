@@ -29,7 +29,7 @@ The whole SDK. `index.ts` is the only public entry (`main`/`module`/`types`); ev
 ## Rules for every file here
 
 - Imports use `.ts` extensions; type-only imports use `import type`.
-- No `console.*`: warnings and traces go to `telemetryBus` (exceptions: the `update-models.ts` CLI and one compat `console.warn` in `providers.ts`).
+- No `console.*`: warnings and traces go to `telemetryBus` (the one exception is the `update-models.ts` CLI; the SDK itself prints nothing).
 - All state is written under the one home folder (`utils/home.ts`). Files are replaced through `utils/durable.ts`; the append-only ones are the session journal and tool logs (fsynced per line) and the opt-in telemetry file (not fsynced).
 - Provider differences never leave `providers/` and `providers.ts`.
 - Every export has an explicit type: `tsconfig.src.json` checks `src/` with `isolatedDeclarations`, and `bun run typecheck` runs it. Every `as unknown as` cast and every empty `catch` has a reason line.

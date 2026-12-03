@@ -206,7 +206,7 @@ describe("a busy agent keeps each session's prompts in that session", () => {
   const settle = () => new Promise((r) => setTimeout(r, 20));
 
   it("run() for another session waits for its own run instead of being steered in (midSession steer)", async () => {
-    const { agent, prompts, open } = setup({ mode: "steer" });
+    const { agent, prompts, open } = setup({ whenBusy: "steer" });
     const a = agent.run("start A", { sessionId: "A" });
     await settle(); // A's tool is running
     const b = agent.run("B's question", { sessionId: "B" });
@@ -217,7 +217,7 @@ describe("a busy agent keeps each session's prompts in that session", () => {
     expect(rb).not.toBe(ra);
     expect(prompts).toEqual([["start A"], ["start A"], ["B's question"]]); // A never saw B's text, B never saw A's
     // A prompt for A itself is still steered into A's run.
-    const again = setup({ mode: "steer" });
+    const again = setup({ whenBusy: "steer" });
     const a2 = again.agent.run("start A", { sessionId: "A" });
     await settle();
     const same = again.agent.run("more for A", { sessionId: "A" });
@@ -227,7 +227,7 @@ describe("a busy agent keeps each session's prompts in that session", () => {
   });
 
   it("stream() for another session gets its own run and its own answer", async () => {
-    const { agent, prompts, open } = setup({ mode: "steer" });
+    const { agent, prompts, open } = setup({ whenBusy: "steer" });
     const a = agent.stream("start A", { sessionId: "A" }).result();
     await settle();
     const b = agent.stream("B's question", { sessionId: "B", enqueue: "steer" }).result();
@@ -237,7 +237,7 @@ describe("a busy agent keeps each session's prompts in that session", () => {
     expect(rb.text).toBe("answer to B's question");
     expect(prompts).toEqual([["start A"], ["start A"], ["B's question"]]);
     // A streamed steer for A itself still joins the streamed run of A.
-    const again = setup({ mode: "steer" });
+    const again = setup({ whenBusy: "steer" });
     const a2 = again.agent.stream("start A", { sessionId: "A" });
     await settle();
     const same = again.agent.stream("more for A", { sessionId: "A", enqueue: "steer" });

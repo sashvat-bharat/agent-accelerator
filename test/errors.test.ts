@@ -36,10 +36,10 @@ const agentWith = (limits: Record<string, number>, toolMs = 0) =>
   });
 
 describe("every SDK error is typed", () => {
-  it("setup problems are ConfigErrors: no model, a removed provider, a missing key, Gemini 2.x", async () => {
+  it("setup problems are ConfigErrors: no model, no base URL, a missing key, Gemini 2.x", async () => {
     const errors = [
       await caught(() => resolveModel("")),
-      await caught(() => resolveModel("opencode/some-model")),
+      await caught(() => new OpenAICompatibleChatProvider("nobaseurl", { apiKey: "k" }).generate("m", { messages: [{ role: "user", content: "hi" }] })),
       await caught(() => new OpenAICompatibleChatProvider("nokeyprefix", { baseUrl: "https://example.test/v1" }).generate("m", { messages: [{ role: "user", content: "hi" }] })),
       await caught(() => new GoogleInteractionsProvider().generate("gemini-2.5-flash", { messages: [{ role: "user", content: "hi" }] }, { apiKey: "k" })),
     ];
@@ -76,7 +76,7 @@ describe("every SDK error is typed", () => {
   });
 
   it("caller mistakes that used to throw a bare Error are typed", async () => {
-    const agent = new Agent({ model: "groq/test-model", apiKey: "k", midSession: { mode: "queue" } });
+    const agent = new Agent({ model: "groq/test-model", apiKey: "k", midSession: { whenBusy: "queue" } });
     // wrong mode for the verb: a configuration policy
     const steerDisabled = await caught(() => agent.steer("x"));
     expect(steerDisabled).toBeInstanceOf(ConfigError);
@@ -98,5 +98,19 @@ describe("every SDK error is typed", () => {
     expect(validateSessionData(three).messages).toHaveLength(3);
     expect(await caught(() => validateSessionData(three, { maxMessages: 2 }))).toBeInstanceOf(SessionLoadError);
     expect(await caught(() => validateSessionData(three, { maxBytes: 10 }))).toBeInstanceOf(SessionLoadError);
+  });
+});
+
+describe("jobId on SDK errors", () => {
+  it("is typed on every SDK error, absent until a video call sets it, and never enumerable", async () => {
+    const { TimeoutError } = await import("../src/index.ts");
+    const { withJobId } = await import("../src/video/poll.ts");
+    const plain = new TimeoutError("slow");
+    expect(plain.jobId).toBeUndefined(); // typed without a cast
+    expect(Object.getOwnPropertyNames(plain)).not.toContain("jobId"); // nothing added to errors without a job
+    const tagged = withJobId(new TimeoutError("slow"), "job-1");
+    expect(tagged.jobId).toBe("job-1");
+    expect(Object.keys(tagged)).not.toContain("jobId");
+    expect(withJobId(tagged, "job-2").jobId).toBe("job-1"); // the first job id stays
   });
 });

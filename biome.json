@@ -40,7 +40,6 @@
     {
       "includes": [
         "src/update-models.ts",
-        "src/providers.ts",
         "examples/**"
       ],
       "linter": {

@@ -1,7 +1,7 @@
 import type { AgentConfig, EditableAgentConfig } from "../types/agent.ts";
 import type { ToolDefinition } from "../types/tool.ts";
 import { ConfigError } from "../types/errors.ts";
-import { telemetryBus } from "../session/store.ts";
+import { telemetryBus } from "../telemetry.ts";
 import { namedProviderOf, normalizeToolMap, resolveMainModel } from "./worker.ts";
 
 // The building blocks for self-improving agents (RSI): an agent may edit ONLY `model`, `instructions` and `tools`;

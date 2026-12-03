@@ -124,7 +124,7 @@ A list longer than the model takes in one request (OpenAI: 2048; Google and Open
 | `ModelNotAllowedError` | The model is outside the `setModels` list |
 | `ValidationError` | The request does not fit the model (every problem listed), or an unusable `budget` |
 | `BudgetExceededError` | The cost passed `budget.maxCostUsd` |
-| `ProviderError` | The provider failed, or sent back an unusable reply (wrong count, empty or non-numeric vectors) |
+| `ProviderError` | The provider failed, or sent back an unusable reply (wrong count, empty or non-numeric vectors). A body that is not a JSON object (`null`, a list) is retried like a 502 |
 | `TimeoutError`, `AbortError` | A request took longer than `timeoutMs`; `signal` aborted |
 
 ## Not included

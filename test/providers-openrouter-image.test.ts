@@ -90,14 +90,8 @@ describe("OpenRouter image adapter", () => {
 
   it("drops a size tier and an exact size with a warning and still sends the ratio", async () => {
     const s = stub(() => ok());
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
-      // a ratio and a size together is fine here: the size is dropped (the model has no exact sizes) before it can conflict
-      await generateImage({ model: SUN, prompt: "x", aspectRatio: "1:1", resolution: "2K", size: "1024x1024", apiKey: "k", fetch: s.fn });
-    } finally {
-      console.warn = warn;
-    }
+    // a ratio and a size together is fine here: the size is dropped (the model has no exact sizes) before it can conflict
+    await generateImage({ model: SUN, prompt: "x", aspectRatio: "1:1", resolution: "2K", size: "1024x1024", apiKey: "k", fetch: s.fn });
     expect(s.calls[0]!.body.aspect_ratio).toBe("1:1");
     expect(s.calls[0]!.body.size).toBeUndefined();
     expect(s.calls[0]!.body.resolution).toBeUndefined();
@@ -142,5 +136,28 @@ describe("OpenRouter image adapter", () => {
       if (saved !== undefined) process.env.OPENROUTER_API_KEY = saved;
     }
     expect(s.calls).toHaveLength(0);
+  });
+});
+
+describe("OpenRouter image adapter: a reply that is not an object", () => {
+  const retry = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
+  const call = (fn: typeof fetch) => generateImage({ model: SUN, prompt: "x", apiKey: "k", fetch: fn, retry });
+
+  for (const body of ["null", "[]", '"oops"']) {
+    it(`${body} is a retryable ProviderError, tried again like a 502`, async () => {
+      const s = stub(() => new Response(body, { status: 200 }));
+      const err = await call(s.fn).catch((e) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err.retryable).toBe(true);
+      expect(err.message).toContain("cannot be used");
+      expect(s.calls).toHaveLength(2);
+    });
+  }
+
+  it("a good second reply recovers the call", async () => {
+    const s = stub((n) => (n === 1 ? new Response("null", { status: 200 }) : ok()));
+    const r = await call(s.fn);
+    expect(s.calls).toHaveLength(2);
+    expect(r.images).toHaveLength(1);
   });
 });

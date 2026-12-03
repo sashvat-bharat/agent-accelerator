@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { resolveModel, getProvider, ModelProvider, getModelFromCatalog, getModelThinkingInfo } from "../src/index.ts";
+import { resolveModel, ModelProvider, getModelFromCatalog, getModelThinkingInfo } from "../src/index.ts";
 import { GOOGLE_MODELS, ANTHROPIC_MODELS, OPENAI_MODELS, OPENROUTER_MODELS } from "../src/models/catalog.ts";
 import { computeSessionTurnCost } from "../src/session/store.ts";
 
@@ -14,12 +14,6 @@ describe("Model Resolution & Providers", () => {
     expect(res2.modelId).toBe("gemini-3.7-flash");
   });
 
-  it("should reject removed OpenCode prefixes", () => {
-    expect(() => resolveModel("opencode/hy3-free")).toThrow(/has been removed/);
-    expect(() => resolveModel("opencode-go/mimo-v2.5-free")).toThrow(/has been removed/);
-    expect(() => getProvider("opencode")).toThrow(/has been removed/);
-  });
-
   it("should resolve OpenRouter models", () => {
     const res = resolveModel("openrouter/z-ai/glm-5.2:free");
     expect(res.provider.id).toBe("openrouter");
@@ -28,11 +22,11 @@ describe("Model Resolution & Providers", () => {
 
   it("should create model instances with ModelProvider helper", () => {
     const genAI = ModelProvider.GoogleGenAI("gemini-3.5-flash-lite", "TEST_KEY", {
-      thinkingLevel: "low",
+      thinking: "low",
     });
     expect(genAI.model).toBe("google/gemini-3.5-flash-lite");
     expect(genAI.apiKey).toBe("TEST_KEY");
-    expect(genAI.thinkingLevel).toBe("low");
+    expect(genAI.thinking).toBe("low");
 
     expect((ModelProvider as any).OpenCode).toBeUndefined();
   });
@@ -117,5 +111,27 @@ describe("lazy model lists", () => {
     expect(ANTHROPIC_MODELS.every((m) => /^claude-[a-z]+-[5-9]/.test(m.id))).toBe(true);
     expect(OPENROUTER_MODELS.every((m) => m.modalities?.output.join() === "text")).toBe(true);
     expect(GOOGLE_MODELS.find((m) => m.id === "gemini-3.5-flash-lite")?.provider).toBe("google");
+  });
+});
+
+describe("a ModelSpec names each limit once", () => {
+  it("contextWindow and maxOutputTokens come from the catalog's limit, and there is no second copy", async () => {
+    const spec = getModelFromCatalog("google", "gemini-3.5-flash-lite");
+    const raw = spec?.raw?.limit;
+    expect(raw?.context).toBeGreaterThan(0);
+    expect(spec?.contextWindow).toBe(raw?.context);
+    expect(spec?.maxOutputTokens).toBe(raw?.output);
+    expect(Object.keys(spec ?? {})).not.toContain("limit");
+    const { createGenericModelSpec } = await import("../src/index.ts");
+    const generic = createGenericModelSpec("groq", "groq/llama");
+    expect([generic.contextWindow, generic.maxOutputTokens]).toEqual([128000, 8192]);
+    expect(Object.keys(generic)).not.toContain("limit");
+  });
+
+  it("what a model reads and writes is only in `modalities`, kept apart as input and output", () => {
+    const spec = getModelFromCatalog("google", "gemini-3.5-flash-lite");
+    expect(spec?.modalities?.input).toContain("image");
+    expect(spec?.modalities?.output).toEqual(["text"]);
+    expect(Object.keys(spec?.capabilities ?? {})).not.toContain("modalities");
   });
 });

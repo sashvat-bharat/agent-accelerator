@@ -40,6 +40,8 @@ export class AgentAccelError extends Error {
   readonly code: AgentAccelErrorCode;
   readonly retryable: boolean;
   readonly context: AgentAccelErrorContext;
+  /** The provider's job id, on an error of `generateVideo`, `resumeVideo` or `video.edit` once the provider has a job (not enumerable): pass it to `resumeVideo`. Never set on other errors. */
+  declare readonly jobId?: string;
   constructor(
     code: AgentAccelErrorCode,
     message: string,

@@ -25,6 +25,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 
 const FORMAT_MIME: Record<string, string> = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" };
 
@@ -159,6 +160,8 @@ export async function openaiGenerateImage(
         modelId
       );
     }
+    const problem = objectReplyProblem(parsed);
+    if (problem) throw badReplyError("openai", modelId, url, problem, text);
     const images = (parsed.data ?? []).flatMap((d) => {
       if (typeof d.b64_json !== "string" || !d.b64_json) return [];
       const bytes = base64ToBytes(d.b64_json);

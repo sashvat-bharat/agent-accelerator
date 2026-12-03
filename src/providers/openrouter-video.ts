@@ -26,7 +26,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, TimeoutError, isAbortError } from "../types/errors.ts";
-import { pollJob } from "../video/poll.ts";
+import { pollJob, withJobId } from "../video/poll.ts";
 import {
   OPENROUTER_ROUTING_KEYS,
   combinedSignal,
@@ -38,6 +38,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenRouterHttpError } from "./openrouter-image.ts";
 
 /** The wait for a job when the call sets no deadline. */
@@ -123,7 +124,7 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
       cleanup();
     }
   };
-  // A JSON reply, or a thrown concise error for a non-2xx status or a body that is not JSON; in: submit and poll, out: the parsed reply.
+  // A JSON object reply, or a thrown concise error for a non-2xx status, a body that is not JSON (a retryable one when it is JSON but not an object); in: submit and poll, out: the parsed reply.
   const jsonCall = async (
     target: string,
     init: RequestInit,
@@ -132,8 +133,9 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
     const res = await call(target, init, what);
     const text = await readTextCapped(res, BULK_REPLY_LIMIT);
     throwOpenRouterHttpError(res.status, target, text, modelId, headersToRecord(res.headers), "video");
+    let reply: JobReply;
     try {
-      return { reply: JSON.parse(text) as JobReply, res };
+      reply = JSON.parse(text) as JobReply;
     } catch {
       throw toConciseProviderError(
         Object.assign(new Error("Invalid JSON response from OpenRouter Videos API"), {
@@ -145,6 +147,9 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openrouter", modelId, target, problem, text);
+    return { reply, res };
   };
   // One request under the retry rules; each attempt holds a `concurrency` slot only while it runs, never across the waits; in: submit, poll and download, out: its value.
   const attempt = <T>(fn: () => Promise<T>): Promise<T> => withRetries(slot ? () => slot(fn) : fn, retry);
@@ -201,7 +206,7 @@ async function finishJob(
       ? { url: done.urls[0], signed: true }
       : undefined;
   if (!fileTarget)
-    throw withJob(
+    throw withJobId(
       toConciseProviderError(new Error("OpenRouter finished the video job but listed no file"), "openrouter", modelId),
       jobId
     );
@@ -226,7 +231,7 @@ async function finishJob(
       return { bytes: await readBytesCapped(res, DOWNLOAD_LIMIT), type: res.headers.get("content-type") };
     })
     .catch((err: unknown) => {
-      throw withJob(err, jobId);
+      throw withJobId(err, jobId);
     });
   const mimeType =
     file.type && file.type.startsWith("video/")
@@ -312,11 +317,4 @@ function redactedNone(h: Record<string, string>): Record<string, string> {
   const out = { ...h };
   for (const k of Object.keys(out)) if (k.toLowerCase() === "authorization") delete out[k];
   return out;
-}
-
-// Puts the job id on an error (not enumerable) so a failed download can be found at the provider; in: the download step, out: the same error.
-function withJob<E>(err: E, jobId: string): E {
-  if (err && typeof err === "object" && (err as { jobId?: unknown }).jobId === undefined)
-    Object.defineProperty(err, "jobId", { value: jobId, enumerable: false, configurable: true, writable: true });
-  return err;
 }

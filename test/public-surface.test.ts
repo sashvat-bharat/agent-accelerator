@@ -136,9 +136,10 @@ const INTERNAL: Record<string, string[]> = {
     "DecisionPrices",
     "DecisionInputKind",
   ],
+  "second names for the same thing (1.0 keeps one name each)": ["WhenBusyMode"],
 };
-// The most names the barrel may export (values and types). Lower it whenever names are removed. 234 since 0.9.2: `SubAgentSpec`, the documented data form of `subagents: [...]`.
-const MAX_NAMES = 234;
+// The most names the barrel may export (values and types). Lower it whenever names are removed. 233 since 1.0.0: `WhenBusyMode` (the same type as `MidSessionMode`) left.
+const MAX_NAMES = 233;
 
 describe("the public surface", () => {
   it("reads the barrel (the check itself works)", () => {

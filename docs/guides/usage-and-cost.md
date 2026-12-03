@@ -7,7 +7,7 @@
 ```ts
 import { Agent, SessionTelemetry } from "agent-accelerator";
 
-const agent = new Agent({ model: "google/gemini-3.5-flash-lite" });
+const agent = new Agent({ model: "google/gemini-4-hydrogen" });
 const telemetry = new SessionTelemetry();
 
 const res = await agent.run("Summarize the plot of Hamlet.");
@@ -48,8 +48,8 @@ Cached tokens are always a part of input. Anthropic reports them outside its own
 import { Agent } from "agent-accelerator";
 
 const lead = new Agent({
-  model: "google/gemini-3.5-flash-lite",
-  dynamicSubagents: { model: "google/gemini-3.5-flash-lite" },
+  model: "google/gemini-4-hydrogen",
+  dynamicSubagents: { model: "google/gemini-4-hydrogen" },
 });
 await lead.run("Compare three database engines.");
 
@@ -91,10 +91,10 @@ function agentFor(userId: string): Agent {
   let agent = conversations.get(userId);
   if (!agent) {
     agent = new Agent({
-      model: "google/gemini-3.5-flash-lite",
+      model: "google/gemini-4-hydrogen",
       sessionId: `chat-${userId}`,
       persist: { dir: "sessions" },
-      dynamicSubagents: { model: "google/gemini-3.5-flash-lite" },
+      dynamicSubagents: { model: "google/gemini-4-hydrogen" },
     });
     conversations.set(userId, agent);
   }

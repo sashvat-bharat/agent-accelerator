@@ -6,7 +6,7 @@ Agent Accelerator (`agent-accelerator`) gives you one `Agent` class for Google G
 
 It adds tools, streaming, helper agents, scheduled actions, saved sessions, spending limits and safe file handling. There are no provider SDKs to install. The only dependency is `zod`.
 
-> **Status:** the SDK is before version 1.0. Pin an exact version. The known limits are listed honestly in [Security](guides/security.md#known-limitations).
+> **Status:** stable since 1.0.0. [Versioning](versioning.md) says what a minor or patch release may change. The known limits are listed honestly in [Security](guides/security.md#known-limitations).
 
 ## Start here
 
@@ -23,7 +23,7 @@ It adds tools, streaming, helper agents, scheduled actions, saved sessions, spen
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "You are a concise assistant.",
 });
 

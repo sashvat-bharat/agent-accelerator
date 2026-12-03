@@ -53,7 +53,7 @@ export default defineConfig({
     siteTitle: "Agent Accelerator",
     nav: [
       { text: "Docs", link: "/getting-started", activeMatch: "^/(getting-started|how-it-works|guides)" },
-      { text: "Reference", link: "/reference", activeMatch: "^/(reference|scheduled-action-files|migration)" },
+      { text: "Reference", link: "/reference", activeMatch: "^/(reference|scheduled-action-files|migration|versioning)" },
       { text: "npm", link: "https://www.npmjs.com/package/agent-accelerator" },
     ],
     sidebar: [
@@ -112,6 +112,7 @@ export default defineConfig({
           { text: "Reference", link: "/reference" },
           { text: "Scheduled action files", link: "/scheduled-action-files" },
           { text: "Migration", link: "/migration" },
+          { text: "Versioning", link: "/versioning" },
         ],
       },
       { text: "For AI agents", items: [{ text: "For AI agents", link: "/for-ai-agents" }] },

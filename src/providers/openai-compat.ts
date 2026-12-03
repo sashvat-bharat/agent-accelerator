@@ -18,8 +18,8 @@
  *   (groq, ollama, …) fail unknown body properties, so anything unsupported
  *   is warn+drop, never sent.
  * - `text`, `image_url`, and `input_audio` parts are sent; `video`/`file`
- *   parts fail fast with a one-line error naming the remedy. The old transport
- *   let these through to confusing provider 400s.
+ *   parts fail fast with a one-line error naming the remedy, instead of a
+ *   confusing provider 400.
  * - Prior-turn reasoning is NOT resent (chat history is messages + tool calls
  *   only), except echoed Gemini thought signatures (see below).
  * - Gemini models served through OpenAI-compatible endpoints keep working:

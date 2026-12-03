@@ -144,10 +144,9 @@ describe("catalog shards on disk", () => {
     groq: { models: { llama: { id: "llama" } } },
   });
 
-  it("a refresh writes one shard per provider plus meta.json, never the full payload, and removes the old single file", async () => {
+  it("a refresh writes one shard per provider plus meta.json, never the full payload", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
     try {
-      fs.writeFileSync(path.join(dir, "models.dev.json"), "{}"); // left by a release before 0.6.8
       const res = await inSubprocess(
         dir,
         `
@@ -164,7 +163,6 @@ console.log(JSON.stringify({ loaded: s.loaded, providers: s.providerCount, model
       expect(Object.keys(read("anthropic/models.json").models)).toEqual(["claude-opus-5"]);
       expect(Object.keys(read("openrouter/models.json").models)).toEqual(["x/y"]);
       expect(read("meta.json").counts).toEqual({ google: 1, openai: 1, anthropic: 1, openrouter: 1 });
-      expect(fs.existsSync(path.join(dir, "models.dev.json"))).toBe(false);
       expect(fs.existsSync(path.join(dir, "groq"))).toBe(false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -190,10 +188,9 @@ console.log(JSON.stringify({ loaded: status.loaded, models: status.modelCount, g
     }
   });
 
-  it("an old models.dev.json alone is not a catalog (cold start), and a failed download keeps what is on disk", async () => {
+  it("with no catalog on disk a failed download loads nothing (cold start), and a failed download keeps what is on disk", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
     try {
-      fs.writeFileSync(path.join(dir, "models.dev.json"), JSON.stringify({ fetchedAt: Date.now(), ttlMs: 1e9, data: full() }));
       const res = await inSubprocess(
         dir,
         `

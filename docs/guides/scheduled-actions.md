@@ -16,10 +16,10 @@ const recent_news = tool({
 
 const agent = new Agent({
   name: "Planner", // the creating agent runs the action: keep it referenced
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   dynamicSubagents: {
     enabled: false, // scheduling only, no workers on the spot
-    model: "google/gemini-3.5-flash-lite",
+    model: "google/gemini-4-hydrogen",
     tools: { recent_news },
     allowScheduledActions: true, // adds the scheduled_actions and get_datetime tools
   },

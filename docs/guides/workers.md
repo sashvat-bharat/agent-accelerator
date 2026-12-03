@@ -12,8 +12,8 @@ Define specialists once. Each one becomes a tool on the parent that takes `{ tas
 import { Agent, setModels } from "agent-accelerator";
 
 setModels({
-  default: { model: "google/gemini-3.5-flash", sub_agent_model: "google/gemini-3.5-flash-lite" },
-  providers: { google: { models: ["gemini-3.5-flash", "gemini-3.5-flash-lite"] } },
+  default: { model: "google/gemini-4-hydrogen", sub_agent_model: "google/gemini-4-hydrogen" },
+  providers: { google: { models: ["gemini-4-hydrogen"] } },
 });
 
 const lead = new Agent({
@@ -24,7 +24,7 @@ const lead = new Agent({
       name: "critic",
       description: "Finds weaknesses in a draft.",
       instructions: "List the top 3 problems.",
-      model: "google/gemini-3.5-flash", // optional: a stronger model for this one
+      model: "google/gemini-4-hydrogen", // optional: its own model (else the worker model)
     },
   ],
 });
@@ -46,7 +46,7 @@ When a sub-agent needs `thinking`, a `cache`, structured `output` or its own ses
 ```ts
 import { Agent } from "agent-accelerator";
 
-const model = "google/gemini-3.5-flash-lite";
+const model = "google/gemini-4-hydrogen";
 
 const researcher = new Agent({
   name: "researcher",
@@ -76,12 +76,12 @@ import { Agent, agentToTool } from "agent-accelerator";
 
 const researcher = new Agent({
   name: "researcher",
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "Return findings with sources.",
 });
 
 const lead = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   tools: {
     research: agentToTool({ name: "research", description: "Finds sourced facts.", agent: researcher }),
   },
@@ -103,12 +103,12 @@ const recent_news = tool({
 });
 
 const lead = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   budget: { maxTotalSubagents: 8, maxCostUsd: 0.5 }, // per run, workers included
   dynamicSubagents: {
-    model: "google/gemini-3.5-flash-lite",
+    model: "google/gemini-4-hydrogen",
     maxSpawn: 3, // workers open at once. No limit by default.
-    thinkingLevel: "low",
+    thinking: "low",
     tools: { recent_news }, // the pool. The model grants a subset per worker.
   },
 });
@@ -157,10 +157,10 @@ const recent_news = tool({
 });
 
 const lead = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   persist: { dir: "sessions" }, // workers are saved and survive a restart
   dynamicSubagents: {
-    model: "google/gemini-3.5-flash-lite",
+    model: "google/gemini-4-hydrogen",
     tools: { recent_news },
   },
 });
@@ -205,6 +205,6 @@ The stream events `subagent_delta` and `subagent_complete` carry the same inform
 ## Tips
 
 - Give each worker a distinct `name`, and keep tool pools small. Workers get only what you grant.
-- Use a cheaper `dynamicSubagents.model` and `thinkingLevel: "low"`. Cap them with `maxSpawn` and `budget`.
+- Use a cheaper `dynamicSubagents.model` and `thinking: "low"`. Cap them with `maxSpawn` and `budget`.
 - Do not delegate a trivial one-step task. Every worker is a full model run.
 - Track workers with `track`, not by reading files.

@@ -10,7 +10,7 @@ Nothing that costs money or stops your work is limited until you say so. This ag
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   maxTurns: 12, // model calls per run. 0 or omitted means unlimited.
   limits: {
     deadlineMs: 120_000, // the whole run

@@ -1,13 +1,14 @@
 /**
- * Checks that a parsed provider reply really looks like a reply, BEFORE an adapter casts it to its wire type. Without this, a
- * gateway that answers HTTP 200 with `{}`, `[]` or `null` is read as a normal empty answer (or a raw `TypeError`). Each check
- * is small on purpose: it only asks for the one field the adapter's parser cannot do without. A bad reply becomes a retryable
+ * Checks that a parsed provider reply really looks like a reply, BEFORE an adapter casts it to its wire type. Without
+ * this, a gateway that answers HTTP 200 with `{}`, `[]` or `null` is read as a normal empty answer (or a raw
+ * `TypeError`). Each check is small on purpose: it only asks for the one field the adapter's parser cannot do without
+ * (the embedding, image, decision and video adapters ask only for an object). A bad reply becomes a retryable
  * `ProviderError`, like a 502, so `retry` and `runRetries` get another go.
  */
 import { toConciseProviderError } from "../utils/errors.ts";
 
-// Why a value is not an object, or undefined when it is one; in: every wire check below, out: a short problem text.
-function notAnObject(raw: unknown): string | undefined {
+/** Why a parsed reply is not a JSON object, or undefined when it is one; in: the wire checks below and the embedding, image, decision and video adapters, which read a field of the reply right away; out: a short problem text. */
+export function objectReplyProblem(raw: unknown): string | undefined {
   if (raw === null) return "the reply is null";
   if (Array.isArray(raw)) return "the reply is a list, not an object";
   if (typeof raw !== "object") return `the reply is a ${typeof raw}, not an object`;
@@ -16,7 +17,7 @@ function notAnObject(raw: unknown): string | undefined {
 
 /** Why a Chat Completions reply is unusable, or undefined: an object that carries an `error` (the parser reports it) or a first choice. */
 export function chatReplyProblem(raw: unknown): string | undefined {
-  const bad = notAnObject(raw);
+  const bad = objectReplyProblem(raw);
   if (bad) return bad;
   const reply = raw as Record<string, unknown>;
   if (reply["error"]) return undefined;
@@ -36,7 +37,7 @@ export function carriesError(error: unknown): boolean {
 
 /** Why a Responses API reply is unusable, or undefined: an object with an `output` list, or one that failed or carries an error (the parser reports it). */
 export function responsesReplyProblem(raw: unknown): string | undefined {
-  const bad = notAnObject(raw);
+  const bad = objectReplyProblem(raw);
   if (bad) return bad;
   const reply = raw as Record<string, unknown>;
   if (reply["status"] === "failed" || carriesError(reply["error"])) return undefined;
@@ -45,7 +46,7 @@ export function responsesReplyProblem(raw: unknown): string | undefined {
 
 /** Why a Messages API reply is unusable, or undefined: an object with a `content` list. An `error` object sent with HTTP 200 is a problem too. */
 export function messageReplyProblem(raw: unknown): string | undefined {
-  const bad = notAnObject(raw);
+  const bad = objectReplyProblem(raw);
   if (bad) return bad;
   const reply = raw as Record<string, unknown>;
   if (reply["type"] === "error") return "the reply is an error object";
@@ -54,7 +55,7 @@ export function messageReplyProblem(raw: unknown): string | undefined {
 
 /** Why an Interactions API reply is unusable, or undefined: an object with an `id` or a `steps` list. */
 export function interactionReplyProblem(raw: unknown): string | undefined {
-  const bad = notAnObject(raw);
+  const bad = objectReplyProblem(raw);
   if (bad) return bad;
   const reply = raw as Record<string, unknown>;
   if (typeof reply["id"] === "string" || Array.isArray(reply["steps"])) return undefined;

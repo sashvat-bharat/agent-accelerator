@@ -1,8 +1,5 @@
 /**
- * Conversation history + telemetry persistence for Agent Accelerator.
- *
- * Replaces the ~170 lines of manual JSONL / totals / cost code previously
- * copied into `examples/05-chat.ts`. Devs now do:
+ * Conversation history + telemetry persistence for Agent Accelerator:
  *
  * ```ts
  * import { Agent, loadSessionFile, saveSessionFile, SessionTelemetry } from "agent-accelerator";
@@ -37,6 +34,8 @@ import { createSessionId } from "../utils/session.ts";
 import { writeFileDurable, readWithBackup } from "../utils/durable.ts";
 import { readFixedUsage, type UsageNode, type UsageTotals } from "./usage.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
+import { isRecord } from "../utils/guards.ts";
+import { telemetryBus } from "../telemetry.ts";
 
 /** Cumulative per-session token + cost totals (JSON-safe). */
 export interface SessionTotals {
@@ -111,11 +110,9 @@ export interface PersistedAgentSession {
   sessionId: string;
   model: string;
   subagentModel?: string;
-  thinkingLevel?: string;
+  /** The agent's reasoning level when it was saved. */
+  thinking?: string;
   cache?: CacheOption;
-  /** Legacy read-only: pre-compact files duplicated base instructions here;
-   * no longer written (`systemPrompt` already embeds them). */
-  instructions?: string;
   systemPrompt?: string;
   messages: Message[];
   totals?: SessionTotals;
@@ -180,7 +177,6 @@ function specFor(modelStr: string): ReturnType<typeof getModelFromCatalog> {
 export function getSessionContextWindow(modelStr: string): number | undefined {
   try {
     const spec = specFor(modelStr);
-    if (spec?.limit?.context) return spec.limit.context;
     if (spec?.contextWindow) return spec.contextWindow;
   } catch {
     // why: a catalog problem makes the model "unknown", and this call goes ahead.
@@ -242,16 +238,9 @@ export class SessionTelemetry {
     };
   }
 
-  /** Restores totals from a loaded session (tolerates legacy `metrics` shape). */
-  static fromSaved(
-    saved?: PersistedAgentSession | { totals?: SessionTotals; metrics?: Record<string, number> } | null
-  ): SessionTelemetry {
-    const legacy = saved as { totals?: SessionTotals; metrics?: Record<string, number> } | null | undefined;
-    const raw = legacy?.totals ?? legacy?.metrics ?? null;
-    if (!raw) return new SessionTelemetry();
-    // Legacy metrics files used {input,output,cacheRead,cacheWrite,reasoning,cost}
-    // with identical keys — accept as-is.
-    return new SessionTelemetry(raw as SessionTotals);
+  /** Restores totals from a loaded session (`saved.totals`); none = a fresh telemetry. */
+  static fromSaved(saved?: Pick<PersistedAgentSession, "totals"> | null): SessionTelemetry {
+    return new SessionTelemetry(saved?.totals);
   }
 
   /** Adds one turn's usage; returns the turn cost in USD, or undefined when it is unknown (then `totals.unpricedTurns` counts the turn and `totals.cost` leaves it out). */
@@ -294,9 +283,9 @@ export class SessionTelemetry {
   /**
    * One-line status bar with BOTH turn and session hit rates (a chat status line).
    * Shows per-turn tokens + `turn-CH%`, session totals + `total-CH%`, cost, context %.
-   * `thinkingLevel` defaults to the agent's level when omitted.
+   * `thinking` is the level label (default `none`).
    */
-  formatBar(res: AgentResponse, opts?: { model?: string; thinkingLevel?: string }): string {
+  formatBar(res: AgentResponse, opts?: { model?: string; thinking?: string }): string {
     const inTok = res.usage.inputTokens ?? 0;
     const outTok = res.usage.outputTokens ?? 0;
     const crTok = res.usage.cachedTokens ?? res.usage.cacheReadTokens ?? 0;
@@ -316,7 +305,7 @@ export class SessionTelemetry {
         : "context unknown";
     const turnCost = computeSessionTurnCost(res.usage, modelStr);
     const costDelta = turnCost === undefined ? " (+unknown)" : turnCost > 0 ? ` (+${formatSessionCost(turnCost)})` : "";
-    const level = opts?.thinkingLevel ?? "none";
+    const level = opts?.thinking ?? "none";
     return `\x1b[35m↑${formatSessionTokens(inTok)} ↓${formatSessionTokens(outTok)} CR${formatSessionTokens(crTok)}${cwTurnLabel} turn-CH${turnRate}% | ↑${formatSessionTokens(this.totals.input)} ↓${formatSessionTokens(this.totals.output)} CR${formatSessionTokens(this.totals.cacheRead)}${totCWLabel} total-CH${totalRate}% ${formatTotalCost(this.totals)}${costDelta} ${context} • ${res.provider}/${res.model} • ${level} ${res.durationMs}ms ${res.finishReason ?? "STOP"}\x1b[0m`;
   }
 }
@@ -337,7 +326,7 @@ export function formatSessionBanner(
     const msgCount = saved.messages.length;
     const msgLabel = `${msgCount} message${msgCount === 1 ? "" : "s"}`;
     const modelLabel = saved.model || "unknown model";
-    const levelLabel = saved.thinkingLevel ? ` • ${saved.thinkingLevel}` : "";
+    const levelLabel = saved.thinking ? ` • ${saved.thinking}` : "";
     const totalRate = telemetry.totalHitRate().toFixed(1);
     const costLabel = formatTotalCost(telemetry.totals);
     const shortId = (saved.sessionId ?? "").slice(0, 8);
@@ -499,13 +488,12 @@ export function buildSessionData(
   // systemPrompt → totals → messages → lineage/traces. `instructions` is
   // intentionally never written: `systemPrompt` already embeds it (plus the
   // appended directives), so writing both duplicates the same data.
-  // Readers still accept legacy files carrying `instructions`.
   return {
     version: 1,
     sessionId: agent.sessionId,
     model,
     ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
-    ...(agent.thinkingConfig?.level ? { thinkingLevel: agent.thinkingConfig.level as string } : {}),
+    ...(agent.thinkingConfig?.level ? { thinking: agent.thinkingConfig.level as string } : {}),
     ...(agent.cache ? { cache: agent.cache } : {}),
     ...(agent.context.systemPrompt ? { systemPrompt: agent.context.systemPrompt } : {}),
     ...(totals ? { totals } : {}),
@@ -585,16 +573,14 @@ export interface SessionLimits {
 /** Marker for a structurally valid payload that exceeds the configured limits. */
 const OVER_LIMIT = Symbol("session-over-limit");
 
-// Reads a stored `cache` field: a current string value, or a pre-0.5.1 `{ retention }` object (short=5m, medium=1h, long=12h); in: a parsed session file, out: `PersistedAgentSession.cache`.
+// Reads a stored `cache` field: one of the cache values, anything else is unset; in: a parsed session file, out: `PersistedAgentSession.cache`.
 function toCacheOption(raw: unknown): CacheOption | undefined {
-  if (typeof raw === "string")
-    return (CACHE_OPTIONS as readonly string[]).includes(raw) ? (raw as CacheOption) : undefined;
-  const legacy: Record<string, CacheOption> = { implicit: "implicit", short: "5m", medium: "1h", long: "12h" };
-  const retention = (raw as { retention?: unknown } | null)?.retention;
-  return typeof retention === "string" ? legacy[retention] : undefined;
+  return typeof raw === "string" && (CACHE_OPTIONS as readonly string[]).includes(raw)
+    ? (raw as CacheOption)
+    : undefined;
 }
 
-// Parses any supported snapshot shape (current, legacy pretty JSON, JSONL, ancient) or flags it over-limit; in: raw file text, out: a session, null or OVER_LIMIT.
+// Parses a `version: 1` snapshot (the one format the SDK writes) or flags it over-limit; anything else is null; in: raw file text, out: a session, null or OVER_LIMIT.
 function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSession | null | typeof OVER_LIMIT {
   const maxMessages = limits?.maxMessages ?? Number.POSITIVE_INFINITY;
   const maxBytes = limits?.maxBytes ?? Number.POSITIVE_INFINITY;
@@ -602,125 +588,38 @@ function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSessio
   if (!text) return null;
   // Oversized payloads are rejected, but flagged as over-limit (NOT corrupt).
   if (text.length > maxBytes) return OVER_LIMIT;
+  let obj: unknown;
   try {
-    // Legacy JSONL: lines shaped {type: session|mainModel|subagentModel|metrics|message|...}
-    if (text.startsWith('{"type"')) {
-      let sessionId = "";
-      let model = "";
-      let subagentModel: string | undefined;
-      let thinkingLevel: string | undefined;
-      let cache: CacheOption | undefined;
-      let systemPrompt: string | undefined;
-      let instructions: string | undefined;
-      let parentSessionId: string | undefined;
-      let subagents: Record<string, PersistedSubAgentTrace> | undefined;
-      const messages: Message[] = [];
-      let totals: SessionTotals | undefined;
-      for (const line of text.split("\n")) {
-        const t = line.trim();
-        if (!t) continue;
-        try {
-          // biome-ignore lint/suspicious/noExplicitAny: legacy session lines come in several old shapes; read field by field
-          const obj: any = JSON.parse(t);
-          if (obj.type === "session") {
-            sessionId = obj.id ?? obj.sessionId ?? sessionId;
-            cache = toCacheOption(obj.cache) ?? cache;
-            model = obj.model ?? model;
-            thinkingLevel = obj.thinkingLevel ?? thinkingLevel;
-            parentSessionId = obj.parentSessionId ?? parentSessionId;
-            subagents = obj.subagents ?? subagents;
-          } else if (obj.type === "mainModel") {
-            model = obj.id ?? obj.model ?? model;
-            thinkingLevel = obj.thinkingLevel ?? thinkingLevel;
-          } else if (obj.type === "subagentModel") {
-            subagentModel = obj.id ?? obj.model ?? subagentModel;
-          } else if (obj.type === "metrics" || obj.type === "totals") {
-            totals = (obj.metrics ?? obj.totals ?? totals) as SessionTotals | undefined;
-            cache = toCacheOption(obj.cache) ?? cache;
-          } else if (obj.type === "modelChange") {
-            model = obj.modelId ?? obj.model ?? model;
-          } else if (obj.type === "thinkingLevelChange") {
-            thinkingLevel = obj.thinkingLevel;
-          } else if (obj.type === "message" && obj.message) {
-            messages.push(obj.message as Message);
-          } else if (obj.type === "context") {
-            if (obj.systemPrompt) systemPrompt = obj.systemPrompt;
-            if (Array.isArray(obj.messages)) messages.push(...(obj.messages as Message[]));
-          }
-        } catch {
-          // skip corrupt lines — one bad turn must not drop the session
-        }
-      }
-      if (!sessionId && messages.length === 0) return null;
-      // Oversize guard — flagged as over-limit, not corrupt.
-      if (messages.length > maxMessages) return OVER_LIMIT;
-      return {
-        version: 1,
-        sessionId: sessionId || createSessionId(),
-        model,
-        ...(subagentModel ? { subagentModel } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-        ...(cache ? { cache } : {}),
-        ...(instructions ? { instructions } : {}),
-        ...(systemPrompt ? { systemPrompt } : {}),
-        messages,
-        ...(totals ? { totals } : {}),
-        ...(parentSessionId ? { parentSessionId } : {}),
-        ...(subagents ? { subagents } : {}),
-      };
-    }
-    // biome-ignore lint/suspicious/noExplicitAny: legacy session files come in several old shapes; read field by field
-    const obj: any = JSON.parse(text);
-    if (!obj || typeof obj !== "object") return null;
-    // Version check — reject unknown versions, accept legacy shapes
-    // that predate versioning (no version field).
-    if ("version" in obj && (obj as { version?: unknown }).version !== 1) return null;
-    // Very old single-JSON shape without version: {sessionId, model, context:{messages}}
-    if (obj.context && Array.isArray(obj.context.messages) && !Array.isArray(obj.messages)) {
-      if ((obj.context.messages as unknown[]).length > maxMessages) return OVER_LIMIT;
-      return {
-        version: 1,
-        sessionId: obj.sessionId ?? obj.id ?? createSessionId(),
-        model: obj.model ?? "",
-        subagentModel: obj.subagentModel,
-        thinkingLevel: obj.thinkingLevel ?? obj.thinkingLevelChange,
-        cache: toCacheOption(obj.cache),
-        instructions: obj.instructions,
-        systemPrompt: obj.context.systemPrompt,
-        messages: obj.context.messages as Message[],
-        totals: obj.totals ?? obj.metrics,
-        parentSessionId: obj.parentSessionId,
-        subagents: obj.subagents,
-      };
-    }
-    if (!obj.sessionId && !Array.isArray(obj.messages)) return null;
-    if (Array.isArray(obj.messages) && (obj.messages as unknown[]).length > maxMessages) return OVER_LIMIT;
-    if ("sessionId" in obj && obj.sessionId !== undefined && typeof obj.sessionId !== "string") return null;
-    if ("messages" in obj && obj.messages !== undefined && !Array.isArray(obj.messages)) return null;
-    return {
-      version: 1,
-      sessionId: obj.sessionId ?? createSessionId(),
-      model: obj.model ?? "",
-      subagentModel: obj.subagentModel,
-      thinkingLevel: obj.thinkingLevel,
-      cache: toCacheOption(obj.cache),
-      instructions: obj.instructions,
-      systemPrompt: obj.systemPrompt,
-      messages: Array.isArray(obj.messages) ? (obj.messages as Message[]) : [],
-      totals: obj.totals,
-      parentSessionId: obj.parentSessionId,
-      subagents: obj.subagents,
-      ...(typeof obj.epoch === "string" ? { epoch: obj.epoch } : {}),
-      ...(Array.isArray(obj.runs) ? { runs: obj.runs as SessionRunMark[] } : {}),
-      ...(obj.usage && typeof obj.usage === "object" ? { usage: obj.usage as UsageTotals } : {}),
-      ...(Array.isArray(obj.fixedUsage) ? { fixedUsage: readFixedUsage(obj.fixedUsage) } : {}),
-    };
+    obj = JSON.parse(text);
   } catch {
-    return null;
+    return null; // why: text that is not JSON is a corrupt file, not an error of the caller
   }
+  if (!isRecord(obj) || obj.version !== 1) return null;
+  if (!obj.sessionId && !Array.isArray(obj.messages)) return null;
+  if (obj.sessionId !== undefined && typeof obj.sessionId !== "string") return null;
+  if (obj.messages !== undefined && !Array.isArray(obj.messages)) return null;
+  const messages = Array.isArray(obj.messages) ? (obj.messages as Message[]) : [];
+  if (messages.length > maxMessages) return OVER_LIMIT;
+  return {
+    version: 1,
+    sessionId: (obj.sessionId as string | undefined) ?? createSessionId(),
+    model: typeof obj.model === "string" ? obj.model : "",
+    subagentModel: obj.subagentModel as string | undefined,
+    thinking: obj.thinking as string | undefined,
+    cache: toCacheOption(obj.cache),
+    systemPrompt: obj.systemPrompt as string | undefined,
+    messages,
+    totals: obj.totals as SessionTotals | undefined,
+    parentSessionId: obj.parentSessionId as string | undefined,
+    subagents: obj.subagents as Record<string, PersistedSubAgentTrace> | undefined,
+    ...(typeof obj.epoch === "string" ? { epoch: obj.epoch } : {}),
+    ...(Array.isArray(obj.runs) ? { runs: obj.runs as SessionRunMark[] } : {}),
+    ...(isRecord(obj.usage) ? { usage: obj.usage as unknown as UsageTotals } : {}),
+    ...(Array.isArray(obj.fixedUsage) ? { fixedUsage: readFixedUsage(obj.fixedUsage) } : {}),
+  };
 }
 
-/** Parses new pretty `.session.json` snapshots AND legacy `.session.jsonl` documents. Returns null for empty, corrupt or over-limit input. */
+/** Parses a session snapshot (`version: 1`). Returns null for empty, corrupt, unknown or over-limit input. */
 export function deserializeSession(raw: string, limits?: SessionLimits): PersistedAgentSession | null {
   const parsed = parseSession(raw, limits);
   if (parsed === OVER_LIMIT || parsed === null) return null;
@@ -746,7 +645,7 @@ export function inspectSessionPayload(
   return { status: "ok", session: parsed };
 }
 
-/** Loads a session file (pretty `.json` or legacy `.jsonl`). Returns null when missing/corrupt. */
+/** Loads a session file. Returns null when missing or corrupt. */
 export function loadSessionFile(filePath: string, limits?: SessionLimits): PersistedAgentSession | null {
   const resolved = path.resolve(filePath);
   const read = readWithBackup(resolved, isLoadableSession);
@@ -1058,7 +957,7 @@ export const JOURNAL_FILE = "journal.ndjson";
 const JOURNAL_META_KEYS = [
   "model",
   "subagentModel",
-  "thinkingLevel",
+  "thinking",
   "cache",
   "systemPrompt",
   "parentSessionId",
@@ -1174,8 +1073,7 @@ export interface LoadedSessionDir {
 }
 
 /**
- * Loads a session folder (`<dir>/` or `<dir>/session.json`, plus legacy
- * single files). Relative `media/…` refs resolve against the folder (in messages, and in waiting prompts from the journal).
+ * Loads a session folder (`<dir>/` or `<dir>/session.json`), or a single session file (`persist.file`). Relative `media/…` refs resolve against the folder (in messages, and in waiting prompts from the journal).
  * Returns null when nothing loadable exists.
  */
 export function loadSessionDir(sessionPath: string, limits?: SessionLimits): LoadedSessionDir | null {
@@ -1292,19 +1190,6 @@ export function validateSessionData(data: unknown, limits?: SessionLimits): Pers
   return data as PersistedAgentSession;
 }
 
-// ---------------------------------------------------------------------------
-// Context-window lookup without the legacy 1M fallback.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Telemetry bus lives in `../telemetry.ts` (dependency-free, so low-level
-// modules such as the catalog cache and event stream can emit without import
-// cycles). Re-exported here for backward compatibility.
-// ---------------------------------------------------------------------------
-import { telemetryBus } from "../telemetry.ts";
-export { telemetryBus };
-export type { TelemetryEvent, TelemetryListener } from "../telemetry.ts";
-
 /** Reports a usage or cost anomaly on the telemetry bus. The bus never throws and never logs. */
 export function reportUsageAnomaly(detail: { type: string; [k: string]: unknown }): void {
   telemetryBus.emitWarning(detail.type, `usage anomaly: ${detail.type}`, detail);
@@ -1386,7 +1271,7 @@ interface CostBreakdown {
   serviceTier?: string;
 }
 
-/** Cost result of `priceUsage`: compat cost fields + source + breakdown. */
+/** Cost result of `priceUsage`: the `TokenUsage.cost` fields + source + breakdown. */
 export type PricedCost = NonNullable<TokenUsage["cost"]> & {
   source: CostSource;
   breakdown: CostBreakdown;
@@ -1428,7 +1313,7 @@ function toDollars(microUSD: number): number {
  * Resolves effective per-1M pricing for a usage snapshot. When
  * `usage.inputTokens > 200_000` and the catalog carries `cost.tiers` or
  * `cost.context_over_200k`, the over-200k tier prices apply; otherwise base
- * `pricing.*` (falling back to legacy `cost.*`) applies.
+ * `pricing.*` applies, else the catalog's own `cost.*` (a registered spec may carry only one of them).
  */
 // Cache prices stay undefined when the catalog has none: priceUsage then bills those tokens at the input rate (never free).
 function resolveEffectivePricing(

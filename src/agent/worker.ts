@@ -75,7 +75,7 @@ function unwrapModelInput(configModel: unknown): unknown {
 /**
  * Resolves the main model exactly like `Agent` ctor; no model = the choice saved in `home` (the Agent's own `home`, else
  * the process home), else the program's default. Returns both the stored `modelStringOrSpec` and the `rawModel` used for
- * `apiKey` / `baseUrl` / `thinkingLevel` inheritance.
+ * `apiKey` / `baseUrl` / `thinking` inheritance.
  */
 export function resolveMainModel(
   configModel: AgentConfig["model"],
@@ -100,38 +100,21 @@ export function resolveMainModel(
 }
 
 /**
- * Resolves the dynamic worker model exactly like `Agent` ctor:
- * `dynamicSubagents.model ?? subagentModel ?? the worker model saved in `home`, or the default`.
- * Unwraps `ModelProviderInstance` / `ModelSpec` the same way.
- */
-function resolveDynamicWorkerModel(
-  dynModelRawInput: unknown,
-  home: string | undefined
-): string | ModelSpec | undefined {
-  const dynModelRaw = dynModelRawInput as { model?: unknown; id?: unknown; provider?: unknown } | string | undefined;
-  let dynModel: string | ModelSpec | undefined;
-  if (dynModelRaw && typeof dynModelRaw === "object" && "model" in (dynModelRaw as Record<string, unknown>)) {
-    dynModel = (dynModelRaw as { model: string }).model;
-  } else if (isModelSpec(dynModelRaw)) {
-    dynModel = dynModelRaw;
-  } else {
-    dynModel = (dynModelRaw as string | undefined) || chosenSubAgentModel(home);
-  }
-  return dynModel;
-}
-
-/**
- * Resolves the combined dynamic worker model input
- * (`dynamicSubagents.model ?? subagentModel`) exactly like `Agent` ctor,
- * including the worker model saved in `home` (the Agent's own) and the default.
+ * Resolves the dynamic worker model like the `Agent` constructor: `dynamicSubagents.model` (a `ModelProviderInstance`
+ * or `ModelSpec` is unwrapped like the main model), else the worker model saved in `home` (the Agent's own), else the
+ * default.
  */
 export function resolveDynamicModelInput(
   dynamicSubagents: unknown,
-  subagentModel: unknown,
   home: string | undefined
 ): string | ModelSpec | undefined {
-  const dynModelRaw = (dynamicSubagents as { model?: unknown } | undefined)?.model ?? subagentModel;
-  return resolveDynamicWorkerModel(dynModelRaw, home);
+  const raw = (dynamicSubagents as { model?: unknown } | undefined)?.model as
+    | { model?: unknown; id?: unknown; provider?: unknown }
+    | string
+    | undefined;
+  if (raw && typeof raw === "object" && "model" in raw) return (raw as { model: string }).model;
+  if (isModelSpec(raw)) return raw;
+  return (raw as string | undefined) || chosenSubAgentModel(home);
 }
 
 /**
@@ -265,7 +248,7 @@ export function buildDynamicWorkerConfig(
     model,
     apiKey: credentials.apiKey,
     baseUrl: credentials.baseUrl,
-    thinkingLevel: parent.dynamicSubagents?.thinkingLevel ?? parent.thinkingConfig?.level,
+    thinking: parent.dynamicSubagents?.thinking ?? parent.thinkingConfig?.level,
     sessionId: worker.sessionId,
     tools: worker.tools,
     // A chat worker (persistent) is capped by `workerBudget`; a one-shot scheduled run only by `scheduledActionBudget`.
@@ -289,7 +272,7 @@ export function buildDynamicWorkerConfig(
             enabled: true,
             model,
             ...(dyn?.maxSpawn !== undefined ? { maxSpawn: dyn.maxSpawn } : {}),
-            ...(dyn?.thinkingLevel ? { thinkingLevel: dyn.thinkingLevel } : {}),
+            ...(dyn?.thinking ? { thinking: dyn.thinking } : {}),
             tools: worker.tools,
             ...(dyn?.workerBudget ? { workerBudget: dyn.workerBudget } : {}),
             maxDepth: levelsBelow,

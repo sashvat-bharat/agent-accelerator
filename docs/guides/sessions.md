@@ -10,7 +10,7 @@ Turn on `persist` and the SDK saves the conversation after every step.
 import { Agent, findLatestSessionDir, loadSessionDir } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   persist: { dir: "sessions" }, // saves sessions/<sessionId>/
 });
 
@@ -60,7 +60,7 @@ With `persist: { dir }` and the same `sessionId` after a restart, an agent notic
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   persist: { dir: "sessions" },
   sessionId: "support-chat", // the same id after the restart
   // resume: "automatic" is the default
@@ -84,7 +84,7 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 - A second process that opens the same session fails at once with a `ConfigError` that names the owner.
 - Different sessions in the same home do not interfere.
 - The lock is shared by all agents in one process. It is held until the process exits, or until the last agent of the process that uses the folder closes (`close()`) or moves to another session with `importSession`. A lock left by a process that was killed is taken over, and leftover temp files in the folder are removed.
-- A lock whose heartbeat stopped more than 120 seconds ago is taken over from any machine. That covers a process that hung or was frozen, and a folder moved or copied to another machine after a crash. The error for a lock still in use says how long until it would be taken over. A lock written by an SDK version before 0.9.9 has no heartbeat: it is taken over only when its process is gone on this machine, so delete it by hand if it came from another machine.
+- A lock whose heartbeat stopped more than 120 seconds ago is taken over from any machine. That covers a process that hung or was frozen, and a folder moved or copied to another machine after a crash. The error for a lock still in use says how long until it would be taken over.
 - Everything else in a home is safe to share: scheduled actions use one folder and a short lock per action, telemetry is appended one line at a time, and the model catalog is written atomically.
 - Local disks only. Other processes may read the files, but must not write session files.
 
@@ -99,7 +99,7 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 
 Saves are durable: a temp file, `fsync` of the file and the folder, the last good version kept as `session.json.bak`, and an atomic rename. A crash or power cut never leaves a half-written file. A damaged `session.json` loads from its `.bak`.
 
-Loading checks the shape of the messages. A corrupt file is renamed `*.corrupt-<time>`. There is no size limit by default: a conversation can grow as long as you let it. To refuse bigger ones, set `persist: { dir, loadLimits: { maxMessages, maxBytes } }`: `maxMessages` counts every loaded message, the journal's included, and `maxBytes` is the size of `session.json`. Workers use their parent's limits. A valid session over them throws `SessionLoadError` and is never touched. `loadSessionDir` and `loadSessionFile` take the same limits as a second argument. Older pretty-printed and JSONL files still load. Importing a session that points at local files warns with `session.local_media_paths` unless you set `fileAccess.roots`.
+Loading checks the shape of the messages. A corrupt file is renamed `*.corrupt-<time>`. There is no size limit by default: a conversation can grow as long as you let it. To refuse bigger ones, set `persist: { dir, loadLimits: { maxMessages, maxBytes } }`: `maxMessages` counts every loaded message, the journal's included, and `maxBytes` is the size of `session.json`. Workers use their parent's limits. A valid session over them throws `SessionLoadError` and is never touched. `loadSessionDir` and `loadSessionFile` take the same limits as a second argument. A session saved by any `1.x` release loads in every later one ([Versioning](../versioning.md)). Importing a session that points at local files warns with `session.local_media_paths` unless you set `fileAccess.roots`.
 
 ## Functions
 

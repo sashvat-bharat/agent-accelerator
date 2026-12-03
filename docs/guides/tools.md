@@ -24,7 +24,7 @@ const lookup_order = tool({
 });
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   tools: { lookup_order }, // the key is the tool's name
 });
 
@@ -143,8 +143,8 @@ To guard a built-in tool, replace it on the agent after you create it:
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
-  dynamicSubagents: { model: "google/gemini-3.5-flash-lite" },
+  model: "google/gemini-4-hydrogen",
+  dynamicSubagents: { model: "google/gemini-4-hydrogen" },
 });
 
 const inner = agent.tools["subagents"]!;
@@ -170,7 +170,7 @@ const pay_invoice = tool({
 });
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   tools: { pay_invoice },
   hooks: {
     // Approve, refuse or change a tool call BEFORE it runs.
@@ -206,7 +206,7 @@ import { Agent, type Message } from "agent-accelerator";
 const summarize = async (messages: Message[]): Promise<Message> => ({ role: "user", content: `Summary of ${messages.length} earlier messages.` });
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   persist: { dir: "sessions" },
   hooks: {
     // Compact at 80%: a summary of the older messages, then the 10 newest (the same objects).

@@ -10,7 +10,7 @@ Set `thinking` on the agent, or for one run:
 import { Agent, ThinkingLevelError } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   thinking: "medium",
 });
 
@@ -91,4 +91,4 @@ Tips:
 - Keep `instructions`, the tool order and the `sessionId` the same between calls.
 - Put anything that changes in `additionalContext` or the message, never in `instructions`.
 - Measure with `cachedTokens` or with `SessionTelemetry` ([Usage and cost](usage-and-cost.md)).
-- An older session file with `cache: { retention }` still loads. Passing that object to `new Agent()` throws a `ConfigError`.
+- `cache` takes one of the values above; anything else passed to `new Agent()` throws a `ConfigError`.

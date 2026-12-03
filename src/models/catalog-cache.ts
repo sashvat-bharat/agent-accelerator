@@ -237,17 +237,6 @@ export function isValidCatalogPayload(data: unknown): data is Record<string, unk
   return providersWithModels >= 3;
 }
 
-// Removes the single models.dev.json of releases before 0.6.8 (the full payload is no longer kept); in: a successful refresh, out: nothing.
-function removeLegacyCache(): void {
-  for (const name of ["models.dev.json", "models.dev.json.bak"]) {
-    try {
-      fs.rmSync(path.join(getCacheDir(), name), { force: true });
-    } catch {
-      // why: an undeletable leftover is harmless; it is never read.
-    }
-  }
-}
-
 /**
  * Refreshes the model catalog: downloads models.dev, keeps only the supported providers' newest series as one small
  * shard per provider (`<home>/catalog/<provider>/models.json`) plus `meta.json` (written last), and drops the rest. The
@@ -357,7 +346,6 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
   try {
     for (const p of CATALOG_PROVIDERS) writeJsonFileSync(getCacheFilePath(p), shards[p]);
     writeJsonFileSync(metaPath(), meta);
-    removeLegacyCache();
   } catch (err) {
     written = false;
     telemetryBus.emitWarning(

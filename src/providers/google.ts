@@ -16,9 +16,8 @@
  * - Stateful chaining via `previous_interaction_id` keyed by session; falls
  *   back to stateless full-history (`store: false`) when the session mixed
  *   providers, keeping the canonical conversation provider-agnostic.
- * - Unlike the legacy transport path, Gemini 2.x is rejected here —
- *   the minimum supported generation is Gemini 3 (deprecated 1.x/2.x fail
- *   fast before any network call); the catalog still governs thinking
+ * - The minimum supported generation is Gemini 3: Gemini 1.x and 2.x fail
+ *   fast before any network call; the catalog still governs thinking
  *   validation upstream.
  */
 import type {
@@ -753,7 +752,7 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
       for (const part of m.content) {
         if (part.type === "thinking" && part.thinking) {
           // Preserve namespaced signatures only — foreign-provider
-          // signatures never echo here; untagged legacy echoes (compat).
+          // signatures never echo here; one with no provider recorded (a hand-built history) does.
           // Absent signatures are omitted (never sent as empty strings).
           const partProvider = (part as { thoughtSignatureProvider?: unknown }).thoughtSignatureProvider;
           const msgProvider = (m as { thoughtSignatureProvider?: unknown }).thoughtSignatureProvider;
@@ -998,7 +997,7 @@ export class GoogleInteractionsProvider implements Provider {
   ): Promise<InteractionRequestBody> {
     return (async () => {
       const download: MediaDownload = { signal: options?.signal, fetch: options?.fetch };
-      const { thinkingLevel } = mapThinkingLevelToGoogle(options?.thinking?.level);
+      const { level } = mapThinkingLevelToGoogle(options?.thinking?.level);
       const serviceTier = mapServiceTierToGoogle(options?.serviceTier);
       // The Interactions API caches implicitly only (docs: caching.md).
       resolveCache("google", options?.cache, ["implicit"], `google/${modelId}`);
@@ -1007,7 +1006,7 @@ export class GoogleInteractionsProvider implements Provider {
       const toolChoice = toGoogleToolChoice(options?.toolChoice, toolNames);
 
       const generationConfig: Record<string, unknown> = {};
-      if (thinkingLevel) generationConfig["thinking_level"] = thinkingLevel;
+      if (level) generationConfig["thinking_level"] = level;
       // Summaries surface reasoning as `thought.summary` / deltas; without it
       // only signatures return and canonical `thinking` would always be empty.
       // Enabled whenever thinking is active — including the default/dynamic
@@ -1352,7 +1351,7 @@ export class GoogleInteractionsProvider implements Provider {
       // Set once a background interaction id is known: an abort then cancels it server-side.
       let cancelBackground = noop;
       try {
-        // Hard generation floor (mirrors generate): no network on legacy ids.
+        // Hard generation floor (mirrors generate): no network for Gemini 1.x or 2.x.
         assertSupportedGeneration(clean);
         const apiKey = resolveApiKey(options);
         if (!apiKey) {
