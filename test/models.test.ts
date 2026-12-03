@@ -119,3 +119,18 @@ describe("lazy model lists", () => {
     expect(GOOGLE_MODELS.find((m) => m.id === "gemini-3.5-flash-lite")?.provider).toBe("google");
   });
 });
+
+describe("a ModelSpec names each limit once", () => {
+  it("contextWindow and maxOutputTokens come from the catalog's limit, and there is no second copy", async () => {
+    const spec = getModelFromCatalog("google", "gemini-3.5-flash-lite");
+    const raw = spec?.raw?.limit;
+    expect(raw?.context).toBeGreaterThan(0);
+    expect(spec?.contextWindow).toBe(raw?.context);
+    expect(spec?.maxOutputTokens).toBe(raw?.output);
+    expect(Object.keys(spec ?? {})).not.toContain("limit");
+    const { createGenericModelSpec } = await import("../src/index.ts");
+    const generic = createGenericModelSpec("groq", "groq/llama");
+    expect([generic.contextWindow, generic.maxOutputTokens]).toEqual([128000, 8192]);
+    expect(Object.keys(generic)).not.toContain("limit");
+  });
+});

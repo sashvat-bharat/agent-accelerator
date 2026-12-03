@@ -195,11 +195,6 @@ function mapModelSpec(provider: string, modelId: string, raw: RawEntry): ModelSp
   const reasoning = !!raw.reasoning;
   const toolCall = !!raw.tool_call;
 
-  // Ensure limit.context / limit.output exist
-  const contextWindow = limit.context ?? limit.input ?? 128000;
-  const maxOutputTokens = limit.output ?? 8192;
-
-  const mergedLimit: ModelLimit = Object.assign({ context: contextWindow, output: maxOutputTokens }, limit);
   return {
     id: raw.id || modelId,
     provider: provider as ProviderId,
@@ -207,10 +202,8 @@ function mapModelSpec(provider: string, modelId: string, raw: RawEntry): ModelSp
     description: raw.description,
     family: raw.family,
     api: raw.provider?.api || raw.api,
-    contextWindow,
-    maxOutputTokens,
-    // Battle-tested full fields
-    limit: mergedLimit,
+    contextWindow: limit.context ?? limit.input ?? 128000,
+    maxOutputTokens: limit.output ?? 8192,
     cost,
     modalities,
     reasoning: raw.reasoning,
@@ -691,7 +684,6 @@ export function createGenericModelSpec(provider: string, modelId: string): Model
     name: clean,
     contextWindow: 128000,
     maxOutputTokens: 8192,
-    limit: { context: 128000, output: 8192 },
     cost: {},
     modalities: { input: ["text"], output: ["text"] },
     reasoning: true,

@@ -113,7 +113,7 @@ import {
   registerModel,
 } from "agent-accelerator";
 
-console.log(getModelFromCatalog("google", "gemini-3.5-flash-lite")?.limit?.context);
+console.log(getModelFromCatalog("google", "gemini-3.5-flash-lite")?.contextWindow);
 
 registerModel({
   ...createGenericModelSpec("openai", "ft:gpt-4o:acme"),

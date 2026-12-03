@@ -187,7 +187,7 @@ A tool call the model made is a `ToolCallRecord`: `{ id, name, arguments, rawArg
 
 ## Model shapes
 
-A `ModelSpec` describes one model: `id`, `provider`, `name`, `contextWindow` and `maxOutputTokens` (the same as `limit.context` and `limit.output`), `capabilities`, and optionally `description`, `family`, `api`, `limit`, `cost`, `modalities`, `reasoning`, `reasoning_options`, `tool_call`, `attachment`, `knowledge`, `release_date`, `last_updated`, `pricing`, `compat` and `raw`.
+A `ModelSpec` describes one model: `id`, `provider`, `name`, `contextWindow` (input and output tokens together) and `maxOutputTokens` (the most tokens in one reply), `capabilities`, and optionally `description`, `family`, `api`, `cost`, `modalities`, `reasoning`, `reasoning_options`, `tool_call`, `attachment`, `knowledge`, `release_date`, `last_updated`, `pricing`, `compat` and `raw`.
 
 `ModelCapabilities` has these optional flags: `supportsThinking`, `supportsThinkingBudget`, `supportsThinkingLevel`, `supportsImplicitCaching`, `supportsExplicitCaching`, `supportsLongCacheRetention`, `supportsParallelToolCalls`, `supportsStreaming`, `supportsStructuredOutput`, `supportsReasoningToggle`, `supportsReasoningEffort` and `modalities` (a list of `"text"`, `"image"`, `"audio"`, `"video"` and `"pdf"`).
 

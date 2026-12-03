@@ -179,7 +179,6 @@ function specFor(modelStr: string): ReturnType<typeof getModelFromCatalog> {
 export function getSessionContextWindow(modelStr: string): number | undefined {
   try {
     const spec = specFor(modelStr);
-    if (spec?.limit?.context) return spec.limit.context;
     if (spec?.contextWindow) return spec.contextWindow;
   } catch {
     // why: a catalog problem makes the model "unknown", and this call goes ahead.
