@@ -1,8 +1,5 @@
 /**
- * Conversation history + telemetry persistence for Agent Accelerator.
- *
- * Replaces the ~170 lines of manual JSONL / totals / cost code previously
- * copied into `examples/05-chat.ts`. Devs now do:
+ * Conversation history + telemetry persistence for Agent Accelerator:
  *
  * ```ts
  * import { Agent, loadSessionFile, saveSessionFile, SessionTelemetry } from "agent-accelerator";
@@ -1274,7 +1271,7 @@ interface CostBreakdown {
   serviceTier?: string;
 }
 
-/** Cost result of `priceUsage`: compat cost fields + source + breakdown. */
+/** Cost result of `priceUsage`: the `TokenUsage.cost` fields + source + breakdown. */
 export type PricedCost = NonNullable<TokenUsage["cost"]> & {
   source: CostSource;
   breakdown: CostBreakdown;
@@ -1316,7 +1313,7 @@ function toDollars(microUSD: number): number {
  * Resolves effective per-1M pricing for a usage snapshot. When
  * `usage.inputTokens > 200_000` and the catalog carries `cost.tiers` or
  * `cost.context_over_200k`, the over-200k tier prices apply; otherwise base
- * `pricing.*` (falling back to legacy `cost.*`) applies.
+ * `pricing.*` applies, else the catalog's own `cost.*` (a registered spec may carry only one of them).
  */
 // Cache prices stay undefined when the catalog has none: priceUsage then bills those tokens at the input rate (never free).
 function resolveEffectivePricing(

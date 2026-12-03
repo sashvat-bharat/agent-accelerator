@@ -471,7 +471,7 @@ describe("OpenAIResponsesProvider (REST, mocked)", () => {
           type: "reasoning",
           id: "rs_trim",
           content: [{ type: "reasoning_text", text: "Need this\n\n\n" }],
-          summary: ["Tail\n"],
+          summary: [{ type: "summary_text", text: "Tail\n" }],
         },
         {
           type: "message",

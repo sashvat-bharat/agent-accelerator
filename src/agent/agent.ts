@@ -350,7 +350,6 @@ export class Agent {
   constructor(config: AgentConfig) {
     this.name = config.name || "Agent";
     this.description = config.description || "AI Agent powered by Agent Accelerator";
-    // DX1: only instructions (no systemPrompt alias)
     this.instructions = config.instructions || "";
     this.prompts = resolvePrompts(config.prompts);
     // Workers and scheduled runs the SDK builds never take developer defaults (the spending-cap settings).
@@ -1613,7 +1612,7 @@ export class Agent {
     if (effectiveLevel) {
       validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
     }
-    // Named session routing (default session for compat).
+    // Named session routing (default: the agent's own session).
     const targetContext = this.getSessionContext(options?.sessionId || this.sessionId);
     const mark = this.prepareTurn(prompt, options, targetContext);
     this.persistNow();

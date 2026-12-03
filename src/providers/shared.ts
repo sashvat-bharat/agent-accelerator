@@ -2,8 +2,8 @@
  * Shared provider helpers.
  *
  * Single home for the `redactedHeaders` / `readErrorPayload` /
- * `parseArguments` / `normalizeThinkingParts` helpers previously duplicated
- * across the four REST transports, plus timeout/signal and id helpers.
+ * `parseArguments` / `normalizeThinkingParts` helpers of every REST transport,
+ * plus timeout/signal and id helpers.
  */
 import { toConciseProviderError } from "../utils/errors.ts";
 import { noop } from "../utils/noop.ts";

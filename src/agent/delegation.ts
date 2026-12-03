@@ -33,7 +33,7 @@ export function createChildSessionId(parentId: string, tag: string): string {
   // the tag + rand suffix intact for uniqueness/debuggability.
   // Lineage binding: when truncation is needed, embed an 8-char hash of the
   // full parent id so two distinct parents sharing a prefix still map to
-  // distinct child ids (previously they collided and shared provider routing).
+  // distinct child ids (they never collide or share provider routing).
   const cleanTag = tag.toLowerCase().slice(0, 16);
   const suffix = `-sub-${cleanTag}-${rand}`;
   const maxParent = Math.max(0, 64 - suffix.length);

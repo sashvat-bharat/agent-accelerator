@@ -25,7 +25,7 @@ import { ConfigError, ValidationError } from "../types/errors.ts";
 
 // ---------------------------------------------------------------------------
 // Provider aliases — maps our internal ids to models.dev keys
-// battle-tested: google covers vertex variants
+// google covers vertex variants
 // ---------------------------------------------------------------------------
 const PROVIDER_ALIASES: Record<string, string[]> = {
   google: ["google"],
@@ -76,7 +76,7 @@ function normalizeModelIdForLookup(modelId: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Internal cache — battle-tested: avoid repeated global scans (7487 models)
+// Internal cache: avoids repeated global scans of the catalog
 // Bound lookupCache to 1000 entries LRU: evict oldest on overflow.
 // ---------------------------------------------------------------------------
 const lookupCache = new Map<string, ModelSpec | undefined>();
@@ -254,7 +254,7 @@ function getGlobalIndex(): Map<string, IndexEntry> {
 }
 
 // ---------------------------------------------------------------------------
-// Public: getModelFromCatalog — battle-tested, cached, alias-aware
+// Public: getModelFromCatalog — cached, alias-aware
 // ---------------------------------------------------------------------------
 /**
  * Looks up one model using provider aliases, normalized IDs, and the global catalog index.
@@ -551,8 +551,7 @@ export function validateModelThinking(
 }
 
 // ---------------------------------------------------------------------------
-// getModelsForProvider — battle-tested view for BaseProvider.models
-// Total context length now comes from catalog, not stale hardcoded file.
+// getModelsForProvider — the view behind each provider's `models`
 // ---------------------------------------------------------------------------
 /**
  * Returns normalized catalog specs for a provider and its configured aliases.

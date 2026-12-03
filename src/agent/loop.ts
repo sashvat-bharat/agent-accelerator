@@ -1176,7 +1176,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         break;
       }
 
-      // Execute tool calls — always parallel (model-driven, bloatfree DX7)
+      // Execute tool calls — always parallel (model-driven)
       // Check abort before tools (throws AbortError with partial).
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
       emitProgress(config); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them

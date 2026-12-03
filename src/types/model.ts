@@ -9,14 +9,14 @@ import type { ProviderDecisionRequest, ProviderDecisionResult } from "./decision
 import type { ProviderVideoRequest, ProviderVideoResult, ProviderVideoResumeRequest } from "./video.ts";
 
 // ---------------------------------------------------------------------------
-// Provider identity — battle-tested: matches models.dev provider keys
+// Provider identity: matches models.dev provider keys
 // Known first-class: google | openrouter | openai, plus aliases. Allow string for future.
 // ---------------------------------------------------------------------------
 /** Supported provider IDs plus arbitrary custom prefixes. */
 export type ProviderId = "google" | "openrouter" | "openai" | "anthropic" | (string & {});
 
 // ---------------------------------------------------------------------------
-// Raw models.dev shapes — battle-tested, 1:1 with https://models.dev/api.json
+// Raw models.dev shapes, 1:1 with https://models.dev/api.json
 // ---------------------------------------------------------------------------
 export interface ModelLimit {
   /** Total context window (input + output); `ModelSpec.contextWindow`. */
@@ -81,7 +81,7 @@ export interface RawModelData {
 }
 
 // ---------------------------------------------------------------------------
-// Capabilities — normalized, battle-tested from raw flags
+// Capabilities — normalized from raw flags
 // ---------------------------------------------------------------------------
 export interface ModelCapabilities {
   supportsThinking?: boolean;

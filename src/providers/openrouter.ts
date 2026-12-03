@@ -9,9 +9,8 @@
  * captures, 2026-09-24). Capability matrix:
  * `references/testings/openrouter/CAPABILITY-MATRIX.md`.
  *
- * This is the STABLE transport. The beta Responses skin
- * was removed from core: no video shape,
- * lossy error codes, beta event-vocabulary drift.
+ * Chat Completions only, never OpenRouter's beta Responses API (no video shape,
+ * lossy error codes, event names that change).
  *
  * Notes:
  * - EVERY request streams, `generate()` included (it collects its own `stream()`): OpenRouter only cancels a request that
@@ -795,8 +794,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
     sessionId: string | undefined,
     signal?: AbortSignal
   ): RequestInit {
-    // Attribution + session headers mirror the previous transport exactly
-    // (HTTP-Referer / X-Title / x-session-id / x-client-request-id).
+    // Opt-in attribution + session headers (HTTP-Referer / X-Title / x-session-id / x-client-request-id).
     const headers: Record<string, string> = buildSessionHeaders("openrouter", options?.headers, sessionId);
     setHeaderCaseInsensitive(headers, "Content-Type", "application/json");
     if (apiKey !== "unused") setHeaderCaseInsensitive(headers, "Authorization", `Bearer ${apiKey}`);

@@ -263,8 +263,8 @@ export interface StreamEvent {
   queueLength?: number;
   usage?: TokenUsage;
   responseId?: string;
-  /** Canonical finish reason when known; vendor strings pass through as-is
-   * for provider compat (normalize with `normalizeFinishReason`). */
+  /** Canonical finish reason when known; a vendor string passes through as it is,
+   * so nothing the provider said is lost (normalize with `normalizeFinishReason`). */
   finishReason?: string;
   /** Original vendor finish string when it differs from canonical. */
   rawFinishReason?: string;

@@ -12,7 +12,7 @@ import { refreshModelCatalog } from "./index.ts";
 import { ConfigError } from "./types/errors.ts";
 
 const args = process.argv.slice(2);
-// Force is true only with explicit --force (previously also true when no --ttl).
+// Force is true only with an explicit --force.
 const force = args.includes("--force");
 
 let customTtlMs: number | undefined;

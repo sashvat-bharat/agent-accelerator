@@ -305,9 +305,8 @@ function normalizeResponsesItemId(itemId: string): string {
   return norm;
 }
 
-// The text of one reasoning summary entry: the API sends `{ type: "summary_text", text }`, older mocks a plain string; in: parseResponse and the stream, out: the text or "".
+// The text of one reasoning summary entry, `{ type: "summary_text", text }`; in: parseResponse and the stream, out: the text or "".
 function summaryText(entry: unknown): string {
-  if (typeof entry === "string") return entry;
   const text = (entry as { text?: unknown } | null)?.text;
   return typeof text === "string" ? text : "";
 }

@@ -272,7 +272,7 @@ export function isReplaySafe(toolDef: ToolDefinition | undefined): boolean {
  * `fingerprints` (the previous turn's set) increments and blocks once the
  * count reaches {@link REPEAT_BLOCK_THRESHOLD} (3). Callers must skip this
  * check for repeatable tools (see {@link isRepeatableTool}); this helper
- * itself stays tool-agnostic for backward compatibility.
+ * itself stays tool-agnostic.
  */
 export function shouldBlockRepeat(
   fingerprints: Set<string>,
@@ -870,8 +870,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
 
       if (stopReason !== undefined) return stoppedResult(); // the tool caught the stop signal but the run still stops
 
-      // Undefined means "no value", serialized null-safe as "null" (changed
-      // from the legacy "Success" marker so model context stays valid JSON).
+      // Undefined means "no value", serialized null-safe as "null" so model context stays valid JSON.
       // The log keeps the full result (the model gets a capped copy below).
       log?.write({ phase: "result", result: isSubagentResult(rawResult) ? rawResult.xml : toJsonSafe(rawResult) });
       const finishOk = (resultChars: number): void =>

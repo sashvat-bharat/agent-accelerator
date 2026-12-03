@@ -248,7 +248,7 @@ export function warnIgnoredToolMedia(provider: string, messages: Message[], mode
   });
 }
 
-// Warns once that the `validated` tool choice (Google only) is dropped and the provider default (auto) is used; in: the OpenRouter and OpenAI tool-choice mappers (compat goes through the OpenAI one), out: a provider_warning on the bus.
+// Warns once that the `validated` tool choice (Google only) is dropped and the provider default (auto) is used; in: the OpenRouter and OpenAI tool-choice mappers (the OpenAI-compatible adapter goes through the OpenAI one), out: a provider_warning on the bus.
 function warnValidatedToolChoice(provider: string): void {
   emitProviderWarning({
     provider,
@@ -426,7 +426,7 @@ export function outputTokenCap(params: { maxOutputTokens?: number } | undefined)
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
 
-/** Chat Completions (OpenRouter + generic compat endpoints): `max_tokens`, only when the caller set it, so strict endpoints never see anything unasked. */
+/** Chat Completions (OpenRouter + OpenAI-compatible endpoints): `max_tokens`, only when the caller set it, so strict endpoints never see anything unasked. */
 export function mapGenerationParamsToChat(params: GenerationParams | undefined): { max_tokens?: number } {
   const cap = outputTokenCap(params);
   return cap === undefined ? {} : { max_tokens: cap };
@@ -631,7 +631,7 @@ export function mapOutputToGoogle(
   };
 }
 
-/** Chat Completions `response_format` wire shape (OpenRouter + compat). */
+/** Chat Completions `response_format` wire shape (OpenRouter + OpenAI-compatible). */
 type ChatCompletionsResponseFormat = {
   type: "json_schema";
   json_schema: { name: string; schema: Record<string, unknown>; strict: boolean; description?: string };
@@ -660,7 +660,7 @@ export function mapOutputToOpenRouterChat(
 }
 
 /**
- * Maps a normalized spec onto generic compat Chat Completions
+ * Maps a normalized spec onto OpenAI-compatible Chat Completions
  * `response_format` (same standard shape as OpenRouter Chat).
  */
 export function mapOutputToCompatChat(
