@@ -127,4 +127,11 @@ describe("a ModelSpec names each limit once", () => {
     expect([generic.contextWindow, generic.maxOutputTokens]).toEqual([128000, 8192]);
     expect(Object.keys(generic)).not.toContain("limit");
   });
+
+  it("what a model reads and writes is only in `modalities`, kept apart as input and output", () => {
+    const spec = getModelFromCatalog("google", "gemini-3.5-flash-lite");
+    expect(spec?.modalities?.input).toContain("image");
+    expect(spec?.modalities?.output).toEqual(["text"]);
+    expect(Object.keys(spec?.capabilities ?? {})).not.toContain("modalities");
+  });
 });

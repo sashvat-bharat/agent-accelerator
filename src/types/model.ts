@@ -93,7 +93,6 @@ export interface ModelCapabilities {
   supportsParallelToolCalls?: boolean;
   supportsStreaming?: boolean;
   supportsStructuredOutput?: boolean;
-  modalities?: ("text" | "image" | "audio" | "video" | "pdf")[];
   // derived
   supportsReasoningToggle?: boolean;
   supportsReasoningEffort?: boolean;

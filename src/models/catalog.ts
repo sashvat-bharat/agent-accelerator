@@ -156,14 +156,8 @@ export function getModelSource(provider: string, modelId: string): "catalog" | "
     : "catalog";
 }
 
-// Derives capability flags (thinking, caching, tools, structured output, modalities) from a raw catalog entry; in: mapModelSpec, out: ModelCapabilities.
-function mapCapabilities(
-  raw: RawEntry,
-  cost: ModelCost,
-  reasoning: boolean,
-  toolCall: boolean,
-  modalities: ModelModalities
-) {
+// Derives capability flags (thinking, caching, tools, structured output) from a raw catalog entry; in: mapModelSpec, out: ModelCapabilities.
+function mapCapabilities(raw: RawEntry, cost: ModelCost, reasoning: boolean, toolCall: boolean) {
   return {
     supportsThinking: reasoning,
     supportsThinkingLevel: !!raw.reasoning_options,
@@ -179,7 +173,6 @@ function mapCapabilities(
       Array.isArray(raw.reasoning_options) && raw.reasoning_options.some((o) => o.type === "toggle"),
     supportsReasoningEffort:
       Array.isArray(raw.reasoning_options) && raw.reasoning_options.some((o) => o.type === "effort"),
-    modalities: [...(modalities.input || []), ...(modalities.output || [])].filter((v, i, a) => a.indexOf(v) === i),
   };
 }
 
@@ -213,7 +206,7 @@ function mapModelSpec(provider: string, modelId: string, raw: RawEntry): ModelSp
     knowledge: raw.knowledge,
     release_date: raw.release_date,
     last_updated: raw.last_updated,
-    capabilities: mapCapabilities(raw, cost, reasoning, toolCall, modalities),
+    capabilities: mapCapabilities(raw, cost, reasoning, toolCall),
     pricing: {
       inputPerMillion: cost.input,
       outputPerMillion: cost.output,
@@ -704,7 +697,6 @@ export function createGenericModelSpec(provider: string, modelId: string): Model
       supportsParallelToolCalls: true,
       supportsStreaming: true,
       supportsStructuredOutput: true,
-      modalities: ["text"],
     },
     pricing: {},
   };
