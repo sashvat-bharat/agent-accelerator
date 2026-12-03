@@ -51,7 +51,7 @@ const search_docs = tool({
 });
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   instructions: "You answer questions using the search_docs tool. Be concise.",
   tools: { search_docs },
   maxTurns: 8,

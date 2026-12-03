@@ -22,7 +22,7 @@ Most providers need the whole history on every turn, so the SDK sends it again e
 
 ## Providers
 
-You write a model as `provider/model`, such as `google/gemini-3.5-flash-lite`. The SDK talks to each provider over its own native API, with plain `fetch` and no provider libraries. Differences between providers stay inside the SDK. If an option does not exist on a provider, the SDK drops it and tells you on the telemetry bus. See [Models and providers](guides/models-and-providers.md).
+You write a model as `provider/model`, such as `google/gemini-4-hydrogen`. The SDK talks to each provider over its own native API, with plain `fetch` and no provider libraries. Differences between providers stay inside the SDK. If an option does not exist on a provider, the SDK drops it and tells you on the telemetry bus. See [Models and providers](guides/models-and-providers.md).
 
 ## Workers
 

@@ -18,7 +18,7 @@ import { Agent, DEFAULT_PROMPTS } from "agent-accelerator";
 console.log(DEFAULT_PROMPTS.toolSchemaError); // read the original
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   prompts: {
     toolNotFound:
       "Unknown tool '{{tool}}'.{{suggestion}} Use only the tools you were given.",

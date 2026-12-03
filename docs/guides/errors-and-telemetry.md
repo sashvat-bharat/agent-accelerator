@@ -15,7 +15,7 @@ import {
 } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   budget: { maxCostUsd: 0.01 },
 });
 

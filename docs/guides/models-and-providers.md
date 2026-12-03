@@ -42,7 +42,7 @@ import { Agent, ModelProvider } from "agent-accelerator";
 
 const gemini = new Agent({
   model: ModelProvider.GoogleGenAI(
-    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
     process.env.GEMINI_API_KEY,
     { thinking: "low" },
   ),
@@ -60,14 +60,14 @@ console.log((await gemini.run("hi")).provider);
 console.log((await groq.run("hi")).provider);
 ```
 
-The helpers are `ModelProvider.GoogleGenAI`, `OpenAI`, `Anthropic`, `OpenRouter` and `OpenAICompatible`. Each takes the model, an optional key and optional `ModelProviderConfig` (`{ thinking?, baseUrl? }`), and returns a `ModelProviderInstance` (`{ model, apiKey?, baseUrl?, thinking? }`) that you can pass as `model`. Its `thinking` applies unless the `Agent` sets its own. An id that already starts with the provider, in any spelling, is not prefixed twice: `ModelProvider.GoogleGenAI("gemini/gemini-4-argon")` is `google/gemini-4-argon`. You can also pass `apiKey` and `baseUrl` straight to the `Agent`.
+The helpers are `ModelProvider.GoogleGenAI`, `OpenAI`, `Anthropic`, `OpenRouter` and `OpenAICompatible`. Each takes the model, an optional key and optional `ModelProviderConfig` (`{ thinking?, baseUrl? }`), and returns a `ModelProviderInstance` (`{ model, apiKey?, baseUrl?, thinking? }`) that you can pass as `model`. Its `thinking` applies unless the `Agent` sets its own. An id that already starts with the provider, in any spelling, is not prefixed twice: `ModelProvider.GoogleGenAI("gemini/gemini-4-hydrogen")` is `google/gemini-4-hydrogen`. You can also pass `apiKey` and `baseUrl` straight to the `Agent`.
 
 To see where a string goes before you ship, call `resolveModel`. It throws if the model is not allowed.
 
 ```ts
 import { resolveModel } from "agent-accelerator";
 
-const { provider, modelId } = resolveModel("google/gemini-3.5-flash-lite");
+const { provider, modelId } = resolveModel("google/gemini-4-hydrogen");
 console.log(provider.id, modelId);
 ```
 
@@ -113,7 +113,7 @@ import {
   registerModel,
 } from "agent-accelerator";
 
-console.log(getModelFromCatalog("google", "gemini-3.5-flash-lite")?.contextWindow);
+console.log(getModelFromCatalog("google", "gemini-4-hydrogen")?.contextWindow);
 
 registerModel({
   ...createGenericModelSpec("openai", "ft:gpt-4o:acme"),

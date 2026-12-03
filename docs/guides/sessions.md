@@ -10,7 +10,7 @@ Turn on `persist` and the SDK saves the conversation after every step.
 import { Agent, findLatestSessionDir, loadSessionDir } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   persist: { dir: "sessions" }, // saves sessions/<sessionId>/
 });
 
@@ -60,7 +60,7 @@ With `persist: { dir }` and the same `sessionId` after a restart, an agent notic
 import { Agent } from "agent-accelerator";
 
 const agent = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   persist: { dir: "sessions" },
   sessionId: "support-chat", // the same id after the restart
   // resume: "automatic" is the default

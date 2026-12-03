@@ -120,7 +120,7 @@ finishedAt: 2026-10-27T06:59:48
 deliverAt: 2026-10-27T07:00:00
 late: false
 definition: 9f3a1c2b4d5e
-model: google/gemini-3.5-flash-lite
+model: google/gemini-4-hydrogen
 turns: 2
 tokens: 5120
 inputTokens: 4800

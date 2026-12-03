@@ -99,7 +99,7 @@ Only `model` and `prompt` are required (the prompt may be up to 32,000 character
 import { Agent, imageTool } from "agent-accelerator";
 
 const designer = new Agent({
-  model: "google/gemini-3.5-flash-lite",
+  model: "google/gemini-4-hydrogen",
   tools: {
     make_image: imageTool({
       model: "openai/gpt-image-2.6-flare", // the developer's choice, never the LLM's
