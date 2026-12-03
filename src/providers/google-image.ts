@@ -29,6 +29,7 @@ import {
   timeoutFor,
   googleHeaders,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 
 /** Image types Google reads as input (and the common spelling it is not given as). */
 export const GOOGLE_IMAGE_INPUT_MIME: readonly string[] = [
@@ -185,6 +186,8 @@ export async function googleGenerateImage(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("google", modelId, url, problem, text);
     if (reply.status === "failed" || reply.status === "cancelled") {
       const failure: Record<string, unknown> & Error = new Error(
         reply.error?.message || `Google interaction ${reply.status}`

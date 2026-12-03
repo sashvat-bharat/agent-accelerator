@@ -309,3 +309,36 @@ describe("Google video: resumeVideo", () => {
     expect([e3 instanceof TimeoutError, e3.jobId]).toEqual([true, "v1_abc"]);
   });
 });
+
+describe("Google video: a reply that is not an object", () => {
+  const retry = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
+
+  for (const body of ["null", "[]", '"oops"']) {
+    it(`${body} from the create call is a retryable ProviderError, tried again like a 502`, async () => {
+      const m = recordingFetch(() => new Response(body, { status: 200 }));
+      const err = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry }).catch((e) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err.retryable).toBe(true);
+      expect(err.message).toContain("cannot be used");
+      expect(m.calls).toHaveLength(2);
+    });
+  }
+
+  it("a file check that answers null is tried again, and the next answer carries on", async () => {
+    const link = reply([{ type: "video", mime_type: "video/mp4", uri: "https://g.test/v1beta/files/abc-123:download?alt=media" }]);
+    const m = recordingFetch(
+      jsonAnswer(link),
+      () => new Response("null", { status: 200 }),
+      jsonAnswer({ name: "files/abc-123", state: "ACTIVE" }),
+      () => new Response(CLIP, { status: 200, headers: { "content-type": "video/mp4" } })
+    );
+    const r = await generateVideo({ ...base, prompt: "x", resolution: "4K", duration: 3, fetch: m.fn, pollIntervalMs: 1, retry });
+    expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST https://g.test/v1beta/interactions",
+      "GET https://g.test/v1beta/files/abc-123",
+      "GET https://g.test/v1beta/files/abc-123",
+      "GET https://g.test/v1beta/files/abc-123:download?alt=media",
+    ]);
+    expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+  });
+});

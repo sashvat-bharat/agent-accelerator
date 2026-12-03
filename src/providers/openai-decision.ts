@@ -33,6 +33,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenAIHttpError } from "./openai-image.ts";
 
 /** `ImagePart.resolution` as OpenAI's `input_image.detail`. */
@@ -224,6 +225,8 @@ export async function openaiDecide(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openai", modelId, url, problem, text);
     return {
       answers: mapAnswers(names, reply.answers),
       usage: mapUsage(reply.usage),

@@ -3,6 +3,7 @@ import type { ToolDefinition } from "../src/index.ts";
 import { tool } from "../src/index.ts";
 import { toStandardToolDeclarations } from "../src/tools/tool.ts";
 import { executeToolCalls } from "../src/tools/executor.ts";
+import { AgentContext, deepCloneValue } from "../src/agent/context.ts";
 import { toJsonSafe } from "../src/utils/serialization.ts";
 import { z } from "zod";
 
@@ -340,6 +341,25 @@ describe("a `__proto__` key in model output", () => {
     const data = (r!.result as { data: Record<string, unknown> }).data;
     expect(JSON.stringify(r!.result)).toBe('{"data":{"__proto__":{"polluted":true},"a":2}}');
     expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
+  });
+
+  it("stays a plain key when a conversation is deep-copied, and the copy inherits nothing", () => {
+    const out = deepCloneValue(parsed()) as Record<string, unknown>;
+    expect(Object.keys(out)).toEqual(["__proto__", "a"]);
+    expect(JSON.stringify(out)).toBe('{"__proto__":{"polluted":true},"a":2}');
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect((out as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
+  it("survives a checkpoint and a rollback of the tool arguments the model chose", () => {
+    const ctx = new AgentContext("s");
+    ctx.addUserMessage("go");
+    ctx.addAssistantMessage("", [{ id: "c1", name: "t", arguments: parsed() }]);
+    const cp = ctx.checkpoint();
+    expect(JSON.stringify(cp.messages)).toContain('"__proto__":{"polluted":true}');
+    ctx.rollback(cp);
+    expect(JSON.stringify(ctx.messages)).toContain('"__proto__":{"polluted":true}');
   });
 });
 

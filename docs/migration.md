@@ -31,6 +31,7 @@
 - `jobId` is now in the type of every SDK error (`AgentAccelError`), so `err instanceof TimeoutError && err.jobId` needs no cast. Nothing changes at run time: it is still set only on errors of a video call, and not enumerable.
 - **Stop every 0.9.x program before a 1.0 program uses the same session folders.** A session lock is judged by its heartbeat only: a lock not refreshed for 120 seconds is taken over, from this machine or another one. A lock written by 0.9.8 or older is never refreshed, so it counts as silent after 120 seconds even while that old program still runs, and two programs would then write the same conversation. Locks written by 0.9.9 have a heartbeat and are fine. The `heartbeatMs` field is no longer written into the lock file.
 - `ModelCapabilities.modalities` is removed. It was one list that mixed what a model reads with what it writes. Read `spec.modalities.input` or `spec.modalities.output` instead.
+- A `__proto__` key in model output is kept as data when a conversation is copied. The deep copy used for a checkpoint, a rollback, the history a worker inherits and a saved worker trace made it the copy's prototype and dropped the key, so the copy of a tool call's arguments could inherit properties the model had put under `__proto__`. Nothing global was ever changed, and the copies the SDK made for logs and tool results already kept the key (0.9.7). Nothing to change in your code.
 
 ## Upgrading to 0.9.9
 

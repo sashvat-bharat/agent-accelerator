@@ -175,3 +175,26 @@ describe("Google image adapter", () => {
     expect(r.raw.response?.body).toMatchObject({ id: "v1_abc" });
   });
 });
+
+describe("Google image adapter: a reply that is not an object", () => {
+  const retry = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
+  const call = (fn: typeof fetch) => generateImage({ model: NB, prompt: "x", apiKey: "k", fetch: fn, retry });
+
+  for (const body of ["null", "[]", '"oops"']) {
+    it(`${body} is a retryable ProviderError, tried again like a 502`, async () => {
+      const s = stub(() => new Response(body, { status: 200 }));
+      const err = await call(s.fn).catch((e) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err.retryable).toBe(true);
+      expect(err.message).toContain("cannot be used");
+      expect(s.calls).toHaveLength(2);
+    });
+  }
+
+  it("a good second reply recovers the call", async () => {
+    const s = stub((n) => (n === 1 ? new Response("null", { status: 200 }) : ok()));
+    const r = await call(s.fn);
+    expect(s.calls).toHaveLength(2);
+    expect(r.images).toHaveLength(1);
+  });
+});

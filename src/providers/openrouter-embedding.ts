@@ -28,6 +28,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenRouterHttpError } from "./openrouter-image.ts";
 
 /** `MultimodalMedia.format` for the common MIME subtypes that differ from it. */
@@ -159,6 +160,8 @@ export async function openrouterEmbed(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openrouter", modelId, url, problem, text);
     // The reply lists vectors with their position in the request; put them back in order (a `base64` string is not a vector and is left for the core to refuse).
     const ordered = [...(reply.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     return {

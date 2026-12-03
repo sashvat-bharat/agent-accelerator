@@ -42,6 +42,7 @@ import {
   timeoutFor,
   googleHeaders,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { GOOGLE_IMAGE_INPUT_MIME, GOOGLE_IMAGE_MIME_ALIASES, throwGoogleHttpError } from "./google-image.ts";
 
 /** Video types Google reads inline (the Gemini video list), and the common spelling it is not given as. */
@@ -237,10 +238,11 @@ function connect(
   };
 }
 
-// Reads an interaction from a reply's text, an unreadable one a ProviderError; in: the create POST and the resume GET, out: the interaction.
+// Reads an interaction from a reply's text, an unreadable one a ProviderError and a reply that is not an object a retryable one; in: the create POST and the resume GET, out: the interaction.
 function parseInteraction(text: string, status: number, url: string, modelId: string): InteractionReply {
+  let reply: unknown;
   try {
-    return JSON.parse(text) as InteractionReply;
+    reply = JSON.parse(text);
   } catch {
     throw toConciseProviderError(
       Object.assign(new Error("Invalid JSON response from Google Interactions API"), {
@@ -252,6 +254,9 @@ function parseInteraction(text: string, status: number, url: string, modelId: st
       modelId
     );
   }
+  const problem = objectReplyProblem(reply);
+  if (problem) throw badReplyError("google", modelId, url, problem, text);
+  return reply as InteractionReply; // checked by objectReplyProblem above
 }
 
 /** A finished call's reply as the audit record keeps it. */
@@ -296,13 +301,15 @@ async function readOutput(
     signal: signal ?? new AbortController().signal,
     ...(wait.onProgress ? { onProgress: wait.onProgress } : {}),
     poll: async () => {
-      const r = await conn.retry(async () => {
+      const file = await conn.retry(async () => {
         const got = await conn.call(fileUrl, { method: "GET", headers: fileHeaders }, "The Google file check");
         const text = await readTextCapped(got.res, BULK_REPLY_LIMIT);
         throwGoogleHttpError(got.status, fileUrl, text, modelId, got.headers);
-        return text;
+        const parsed: unknown = JSON.parse(text);
+        const problem = objectReplyProblem(parsed);
+        if (problem) throw badReplyError("google", modelId, fileUrl, problem, text);
+        return parsed as { state?: string | { name?: string } }; // checked by objectReplyProblem above
       });
-      const file = JSON.parse(r) as { state?: string | { name?: string } };
       const state = typeof file.state === "string" ? file.state : (file.state?.name ?? "");
       if (state === "ACTIVE") return { done: true, value: true };
       if (state === "FAILED")

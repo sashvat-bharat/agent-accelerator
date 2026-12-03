@@ -38,6 +38,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenRouterHttpError } from "./openrouter-image.ts";
 
 /** The wait for a job when the call sets no deadline. */
@@ -123,7 +124,7 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
       cleanup();
     }
   };
-  // A JSON reply, or a thrown concise error for a non-2xx status or a body that is not JSON; in: submit and poll, out: the parsed reply.
+  // A JSON object reply, or a thrown concise error for a non-2xx status, a body that is not JSON (a retryable one when it is JSON but not an object); in: submit and poll, out: the parsed reply.
   const jsonCall = async (
     target: string,
     init: RequestInit,
@@ -132,8 +133,9 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
     const res = await call(target, init, what);
     const text = await readTextCapped(res, BULK_REPLY_LIMIT);
     throwOpenRouterHttpError(res.status, target, text, modelId, headersToRecord(res.headers), "video");
+    let reply: JobReply;
     try {
-      return { reply: JSON.parse(text) as JobReply, res };
+      reply = JSON.parse(text) as JobReply;
     } catch {
       throw toConciseProviderError(
         Object.assign(new Error("Invalid JSON response from OpenRouter Videos API"), {
@@ -145,6 +147,9 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openrouter", modelId, target, problem, text);
+    return { reply, res };
   };
   // One request under the retry rules; each attempt holds a `concurrency` slot only while it runs, never across the waits; in: submit, poll and download, out: its value.
   const attempt = <T>(fn: () => Promise<T>): Promise<T> => withRetries(slot ? () => slot(fn) : fn, retry);

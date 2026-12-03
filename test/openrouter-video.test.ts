@@ -201,3 +201,25 @@ describe("OpenRouter video: submit errors", () => {
     }
   });
 });
+
+describe("OpenRouter video: a reply that is not an object", () => {
+  const retry = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
+
+  for (const body of ["null", "[]", '"oops"']) {
+    it(`${body} from the submit call is a retryable ProviderError, tried again like a 502`, async () => {
+      const m = recordingFetch(() => new Response(body, { status: 200 }));
+      const err = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry }).catch((e) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err.retryable).toBe(true);
+      expect(err.message).toContain("cannot be used");
+      expect(m.calls).toHaveLength(2);
+    });
+  }
+
+  it("a good second reply recovers the call", async () => {
+    const m = recordingFetch(() => new Response("null", { status: 200 }), accepted, done(), file);
+    const r = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry });
+    expect(m.calls.slice(0, 2).map((c) => `${c.method} ${c.url}`)).toEqual([`POST ${BASE}/videos`, `POST ${BASE}/videos`]);
+    expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+  });
+});

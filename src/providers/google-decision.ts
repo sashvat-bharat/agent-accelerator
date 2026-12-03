@@ -26,6 +26,7 @@ import {
   timeoutFor,
   googleHeaders,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwGoogleHttpError } from "./google-image.ts";
 
 /** What Gemini Decision 1 reads inline, by kind (docs: decisions, "Input"). */
@@ -159,6 +160,8 @@ export async function googleDecide(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("google", modelId, url, problem, text);
     return {
       answers: reply.answers ?? {},
       usage: mapUsage(reply.usage),

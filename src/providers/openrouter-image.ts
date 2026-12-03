@@ -29,6 +29,7 @@ import {
   retryOptionsFrom,
   timeoutFor,
 } from "./shared.ts";
+import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 
 const FORMAT_MIME: Record<string, string> = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" };
 
@@ -151,6 +152,8 @@ export async function openrouterGenerateImage(
         modelId
       );
     }
+    const problem = objectReplyProblem(reply);
+    if (problem) throw badReplyError("openrouter", modelId, url, problem, text);
     const images = (reply.data ?? []).flatMap((d) => {
       if (typeof d.b64_json !== "string" || !d.b64_json) return [];
       const bytes = base64ToBytes(d.b64_json);
