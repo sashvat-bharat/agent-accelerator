@@ -157,7 +157,7 @@ async function main(): Promise<void> {
     fail(new Error("contract broken: a slow job did not time out"));
   } catch (err) {
     if (!(err instanceof TimeoutError)) throw err;
-    jobId = (err as TimeoutError & { jobId?: string }).jobId ?? "";
+    jobId = err.jobId ?? "";
     console.log(err.message);
     check(jobId === JOB, "the error carries the job id");
   }

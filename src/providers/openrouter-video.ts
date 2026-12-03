@@ -26,7 +26,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, TimeoutError, isAbortError } from "../types/errors.ts";
-import { pollJob } from "../video/poll.ts";
+import { pollJob, withJobId } from "../video/poll.ts";
 import {
   OPENROUTER_ROUTING_KEYS,
   combinedSignal,
@@ -201,7 +201,7 @@ async function finishJob(
       ? { url: done.urls[0], signed: true }
       : undefined;
   if (!fileTarget)
-    throw withJob(
+    throw withJobId(
       toConciseProviderError(new Error("OpenRouter finished the video job but listed no file"), "openrouter", modelId),
       jobId
     );
@@ -226,7 +226,7 @@ async function finishJob(
       return { bytes: await readBytesCapped(res, DOWNLOAD_LIMIT), type: res.headers.get("content-type") };
     })
     .catch((err: unknown) => {
-      throw withJob(err, jobId);
+      throw withJobId(err, jobId);
     });
   const mimeType =
     file.type && file.type.startsWith("video/")
@@ -312,11 +312,4 @@ function redactedNone(h: Record<string, string>): Record<string, string> {
   const out = { ...h };
   for (const k of Object.keys(out)) if (k.toLowerCase() === "authorization") delete out[k];
   return out;
-}
-
-// Puts the job id on an error (not enumerable) so a failed download can be found at the provider; in: the download step, out: the same error.
-function withJob<E>(err: E, jobId: string): E {
-  if (err && typeof err === "object" && (err as { jobId?: unknown }).jobId === undefined)
-    Object.defineProperty(err, "jobId", { value: jobId, enumerable: false, configurable: true, writable: true });
-  return err;
 }

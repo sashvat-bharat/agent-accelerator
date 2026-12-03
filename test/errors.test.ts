@@ -100,3 +100,17 @@ describe("every SDK error is typed", () => {
     expect(await caught(() => validateSessionData(three, { maxBytes: 10 }))).toBeInstanceOf(SessionLoadError);
   });
 });
+
+describe("jobId on SDK errors", () => {
+  it("is typed on every SDK error, absent until a video call sets it, and never enumerable", async () => {
+    const { TimeoutError } = await import("../src/index.ts");
+    const { withJobId } = await import("../src/video/poll.ts");
+    const plain = new TimeoutError("slow");
+    expect(plain.jobId).toBeUndefined(); // typed without a cast
+    expect(Object.getOwnPropertyNames(plain)).not.toContain("jobId"); // nothing added to errors without a job
+    const tagged = withJobId(new TimeoutError("slow"), "job-1");
+    expect(tagged.jobId).toBe("job-1");
+    expect(Object.keys(tagged)).not.toContain("jobId");
+    expect(withJobId(tagged, "job-2").jobId).toBe("job-1"); // the first job id stays
+  });
+});

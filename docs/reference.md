@@ -258,7 +258,7 @@ Each has `toolCallId`, `toolName`, `agentName` and `sessionId`. Failures add the
 
 ## Errors
 
-All extend `AgentAccelError`, which has `code`, `retryable` and `context`.
+All extend `AgentAccelError`, which has `code`, `retryable` and `context`, and `jobId` on an error of a video call once the provider has a job (pass it to `resumeVideo`).
 
 | Class | Raised when |
 |---|---|

@@ -115,13 +115,14 @@ try {
   await generateVideo({ model, prompt: "A marble", duration: 8, timeoutMs: 120_000 });
 } catch (err) {
   // The error carries the provider's job id.
-  const jobId = (err as TimeoutError & { jobId?: string }).jobId;
-  if (err instanceof TimeoutError && jobId) {
-    const result = await resumeVideo({ model, jobId });
+  if (err instanceof TimeoutError && err.jobId) {
+    const result = await resumeVideo({ model, jobId: err.jobId });
     await result.video.save("marble.mp4");
   }
 }
 ```
+
+Every SDK error class (they all extend `AgentAccelError`) has `jobId` in its type. An `AbortError` carries it too, but it is a plain `Error`: read it with `(err as { jobId?: string }).jobId`.
 
 `resumeVideo` takes `model`, `jobId`, the connection options, `signal`, `timeoutMs`, `pollIntervalMs`, `onProgress`, `budget` and `captureRaw`. Its result reports the cost of the job, which was billed once, when it was made.
 
