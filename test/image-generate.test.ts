@@ -63,11 +63,6 @@ afterEach(() => {
 
 const NB = "google/gemini-nano-banana-2.1";
 const SUN = "openai/gpt-image-2.5-sunburst";
-const silence = <T>(fn: () => Promise<T>): Promise<T> => {
-  const warn = console.warn;
-  console.warn = () => {};
-  return fn().finally(() => (console.warn = warn));
-};
 
 describe("generateImage: a call to a supported model", () => {
   it("sends the checked request to the provider and returns saved-able pictures, with no bytes in JSON", async () => {
@@ -167,8 +162,8 @@ describe("generateImage: it fails clearly before anything is billed", () => {
     const seen: string[] = [];
     const off = telemetryBus.onEvent((e) => e.code === "provider_warning" && seen.push(e.message));
     try {
-      await silence(() => generateImage({ model: NB, prompt: "x", quality: "high" }));
-      await silence(() => generateImage({ model: NB, prompt: "x", quality: "high" }));
+      await generateImage({ model: NB, prompt: "x", quality: "high" });
+      await generateImage({ model: NB, prompt: "x", quality: "high" });
     } finally {
       off();
     }

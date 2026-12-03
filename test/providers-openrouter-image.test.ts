@@ -90,14 +90,8 @@ describe("OpenRouter image adapter", () => {
 
   it("drops a size tier and an exact size with a warning and still sends the ratio", async () => {
     const s = stub(() => ok());
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
-      // a ratio and a size together is fine here: the size is dropped (the model has no exact sizes) before it can conflict
-      await generateImage({ model: SUN, prompt: "x", aspectRatio: "1:1", resolution: "2K", size: "1024x1024", apiKey: "k", fetch: s.fn });
-    } finally {
-      console.warn = warn;
-    }
+    // a ratio and a size together is fine here: the size is dropped (the model has no exact sizes) before it can conflict
+    await generateImage({ model: SUN, prompt: "x", aspectRatio: "1:1", resolution: "2K", size: "1024x1024", apiKey: "k", fetch: s.fn });
     expect(s.calls[0]!.body.aspect_ratio).toBe("1:1");
     expect(s.calls[0]!.body.size).toBeUndefined();
     expect(s.calls[0]!.body.resolution).toBeUndefined();

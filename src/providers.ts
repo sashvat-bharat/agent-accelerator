@@ -21,23 +21,18 @@ import { telemetryBus } from "./telemetry.ts";
 import { DEFAULT_PROMPTS, fillPrompt } from "./prompts/prompts.ts";
 
 /**
- * Single warning mechanism for provider capability differences.
+ * The one warning mechanism for provider capability differences: a requested capability that cannot be applied as asked
+ * (e.g. an unsupported `cache` TTL) becomes a `provider_warning` event on the telemetry bus, so it never disappears in
+ * silence. The SDK prints nothing itself; a program shows the events through `telemetryBus.onEvent`.
  *
- * There is no pre-existing logger in `src/` (only CLI logs in
- * `update-models.ts`), so this `console.warn` line IS the mechanism — do not
- * introduce a second one. Used when a requested capability cannot be applied
- * as-is (e.g. an unsupported `cache` TTL) so it never silently
- * disappears.
- *
- * Warnings are deduped per provider+capability+requested: agent loops call
- * mappers once per turn, and repeating the same warning every turn is noise.
- * A repeated identical request logs once per process.
+ * Warnings are deduped per provider+capability+requested: agent loops call mappers once per turn, and repeating the same
+ * warning every turn is noise. A repeated identical request warns once per process.
  *
  * @example `emitProviderWarning({ provider: "google", capability: "cache", requested: "12h", reason: "...", fallback: "..." })`
  */
 const emittedWarnings = new Set<string>();
 
-/** Warns once per provider, capability and request about something that cannot be applied as asked: a `provider_warning` bus event, the legacy global sink and console; in: the mappers and adapters, out: those channels. */
+/** Warns once per provider, capability and request about something that cannot be applied as asked; in: the mappers and adapters, out: one `provider_warning` bus event. */
 export function emitProviderWarning(options: {
   provider: string;
   capability: string;
@@ -49,9 +44,6 @@ export function emitProviderWarning(options: {
   if (emittedWarnings.has(key)) return;
   emittedWarnings.add(key);
   const requested = options.requested ? ` (requested: "${options.requested}")` : "";
-  // Primary channel: the telemetry bus (code `provider_warning`). The legacy
-  // global sink and `console.warn` remain for existing capture-based tests and
-  // CLIs that predate the bus.
   const msg = `[Agent Accelerator] WARNING [${options.provider}] ${options.capability}${requested}: ${options.reason} Using ${options.fallback} instead.`;
   telemetryBus.emitWarning("provider_warning", msg, {
     provider: options.provider,
@@ -60,11 +52,6 @@ export function emitProviderWarning(options: {
     reason: options.reason,
     fallback: options.fallback,
   });
-  try {
-    console.warn(msg);
-  } catch {
-    // why: a console that throws (some embedded runtimes) must not break the call.
-  }
 }
 
 /** Clears deduped-warning state (mainly for tests). */

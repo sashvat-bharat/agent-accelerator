@@ -4,9 +4,7 @@ import { clearInteractionChains } from "../src/providers/google.ts";
 import { clearSessionRouting } from "../src/providers.ts";
 import { z } from "zod";
 
-const ORIGINAL_WARN = console.warn;
 afterEach(() => {
-  console.warn = ORIGINAL_WARN;
   clearInteractionChains();
   clearSessionRouting();
 });

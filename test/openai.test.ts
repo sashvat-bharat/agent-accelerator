@@ -1,6 +1,7 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { resolveModel, ModelProvider, getProvider, setConfigs } from "../src/index.ts";
 import { OpenAIResponsesProvider } from "../src/providers/openai.ts";
+import { captureWarnings } from "./helpers.ts";
 import {
   mapThinkingLevelToOpenAI,
   mapServiceTierToOpenAI,
@@ -31,11 +32,7 @@ describe("Canonical OpenAI mappings", () => {
 
   test("resolveCache keeps supported values and warns+drops the rest", () => {
     clearEmittedWarnings();
-    const messages: string[] = [];
-    const orig = console.warn;
-    console.warn = (...args: unknown[]) => {
-      messages.push(args.map(String).join(" "));
-    };
+    const { messages, restore } = captureWarnings();
     try {
       const supported = ["implicit", "12h"] as const;
       expect(resolveCache("openai", "1h", supported, "openai/x")).toBeUndefined();
@@ -45,7 +42,7 @@ describe("Canonical OpenAI mappings", () => {
       expect(messages.length).toBe(1);
       expect(messages[0]).toMatch(/openai.*cache/i);
     } finally {
-      console.warn = orig;
+      restore();
       clearEmittedWarnings();
     }
   });

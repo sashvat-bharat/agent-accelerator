@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { ensureCustomProvider, resolveModel, getProvider } from "../src/index.ts";
 import { OpenAICompatibleChatProvider, CustomProvider, createOpenAICompatibleProvider, createCustomProvider } from "../src/providers/openai-compat.ts";
+import { captureWarnings } from "./helpers.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 
@@ -186,11 +187,7 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
   });
 
   it("warns and drops thinking levels instead of sending them", async () => {
-    const warnings: string[] = [];
-    const orig = console.warn;
-    console.warn = (...args: unknown[]) => {
-      warnings.push(args.map(String).join(" "));
-    };
+    const { messages: warnings, restore } = captureWarnings();
     let sentBody: any = null;
     (globalThis as any).fetch = async (_url: unknown, req: any) => {
       sentBody = JSON.parse(req.body);
@@ -207,7 +204,7 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
       expect(sentBody.reasoning_effort).toBeUndefined();
       expect(warnings.some((w) => w.includes("thinking level"))).toBe(true);
     } finally {
-      console.warn = orig;
+      restore();
     }
   });
 
