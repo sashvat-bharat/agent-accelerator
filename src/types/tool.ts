@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { ToolCallTimingTrace } from "./timing.ts";
 
 /** Live-event emitter handed to tools that stream progress (additive). */
 export type ToolEmitFn = (event: { type: string; [k: string]: unknown }) => void;
@@ -123,6 +124,8 @@ export interface ToolResultRecord {
   result: unknown;
   isError?: boolean;
   durationMs?: number;
+  /** Detailed timing trace of hooks, semaphore wait, and attempts for this call. */
+  timing?: ToolCallTimingTrace;
   /** This call's log file, relative to the session folder (only when the Agent persists to a folder). */
   logFile?: string;
   /** The tool ended the run with `ctx.stop(reason)`; `result` is the reason. */

@@ -6,6 +6,7 @@ import type { ModelProviderInstance } from "../providers/registry.ts";
 import type { Agent } from "../agent/agent.ts";
 import type { z } from "zod";
 import type { PromptOverrides } from "../prompts/prompts.ts";
+import type { TurnTimingTrace } from "./timing.ts";
 
 // ---------------------------------------------------------------------------
 // Option types. Every option has exactly one name:
@@ -473,6 +474,8 @@ export interface AgentTurnEvent {
   toolCalls?: Array<{ id: string; name: string }>;
   /** Tool results executed this turn, if any. */
   toolResults?: Array<{ id: string; name: string; isError?: boolean }>;
+  /** Timing breakdown for this turn (hooks, LLM phases, tools, sub-agents). */
+  timing?: TurnTimingTrace;
 }
 
 /** Optional run budgets enforced by delegation helpers. All fields default to unlimited. */
