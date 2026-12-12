@@ -32,6 +32,7 @@ export interface BackgroundTaskRecord {
   task: string;
   instructions?: string;
   tools?: string[];
+  wake?: boolean;
   status: BackgroundTaskStatus;
   steers: BackgroundTaskSteer[];
   startedAt: number;

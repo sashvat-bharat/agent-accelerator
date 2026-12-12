@@ -197,6 +197,22 @@ function savedAnswer(messages: Message[]): WorkerRunResult | undefined {
   return stopped ? { text, finishReason: "stopped" } : { text };
 }
 
+// Collects steers recorded in `<session>/background/<taskId>.json` that never flushed into the worker's history or held steers; in: recoverBackgroundTasks, out: unapplied steer prompts.
+function unappliedSteers(worker: Agent, record: BackgroundTaskRecord): string[] {
+  if (!record.steers || record.steers.length === 0) return [];
+  const known = new Set<string>(worker.pendingHeldPrompts());
+  for (const m of worker.context.messages) {
+    if (m.role !== "user") continue;
+    if (typeof m.content === "string") {
+      known.add(m.content);
+    } else {
+      const joined = m.content.map((p) => (p.type === "text" ? p.text : "")).join("");
+      if (joined) known.add(joined);
+    }
+  }
+  return record.steers.map((s) => s.text).filter((t) => !known.has(t));
+}
+
 // Reads a worker that is not in memory from its folder: its saved spending, model, and the workers saved inside it; in: a worker's session folder, out: usageNodes.
 function readSavedWorker(dir: string | undefined): {
   model: string;
@@ -257,6 +273,7 @@ export function savedSpend(dir: string): ReturnType<typeof readUsage> {
 export class WorkerRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly completionListeners = new Set<(event: WorkerCompletionEvent) => void>();
+  private recoveryPromise?: Promise<void>;
 
   constructor(private readonly parent: Agent) {
     this.load();
@@ -463,33 +480,157 @@ export class WorkerRegistry {
       signal: req.signal,
       wake: true,
       replayed: false,
-      onSettle: async () => {
-        if (ownsCopy) {
-          try {
-            await worker.waitForSubagents();
-          } catch {
-            // why: nested waits should not block absorbing spent usage before teardown.
-          }
-          try {
-            req.template.absorbUsage(worker.usageTotals);
-            req.template.absorbWorkers(worker.startedWorkerNodes());
-            req.template.absorbImageUsage(worker);
-            this.parent.flushPersist();
-          } catch {
-            // why: bookkeeping must never fail settlement.
-          }
-          try {
-            if (!fixedEntry.dir) worker.reset();
-            worker.close();
-          } catch {
-            // why: releasing worker folder locks on completion is best-effort.
-          }
+      onSettle: this.fixedSettleCleanup(fixedEntry, worker, req.template, ownsCopy),
+    });
+  }
+
+  // Returns the settlement cleanup callback shared by fresh fixed launches and recovered fixed background tasks; in: launchFixed/recoverBackgroundTasks, out: async callback.
+  private fixedSettleCleanup(
+    fixedEntry: Entry,
+    worker: Agent,
+    template: Agent,
+    ownsCopy: boolean
+  ): () => Promise<void> {
+    return async () => {
+      if (ownsCopy) {
+        try {
+          await worker.waitForSubagents();
+        } catch {
+          // why: nested waits should not block absorbing spent usage before teardown.
         }
-        fixedEntry.agent = undefined;
-        fixedEntry.meta.status = "closed";
-        fixedEntry.meta.closedAt = Date.now();
-        this.save(fixedEntry);
-      },
+        try {
+          template.absorbUsage(worker.usageTotals);
+          template.absorbWorkers(worker.startedWorkerNodes());
+          template.absorbImageUsage(worker);
+          this.parent.flushPersist();
+        } catch {
+          // why: bookkeeping must never fail settlement.
+        }
+        try {
+          if (!fixedEntry.dir) worker.reset();
+          worker.close();
+        } catch {
+          // why: releasing worker folder locks on completion is best-effort.
+        }
+      }
+      fixedEntry.agent = undefined;
+      fixedEntry.meta.status = "closed";
+      fixedEntry.meta.closedAt = Date.now();
+      this.save(fixedEntry);
+    };
+  }
+
+  /**
+   * Re-attaches and resumes `"running"` background worker tasks found in `<session>/background/` after a restart/SIGKILL.
+   * Registers an internal recovery promise awaited by `waitAll()` so `waitForIdle()` cannot return before recovery binds. @internal
+   */
+  recoverBackgroundTasks(records: readonly BackgroundTaskRecord[]): void {
+    if (records.length === 0 || this.parent.isClosed) return;
+    const workersDir = this.root();
+    if (!workersDir) return;
+    const pending = records.filter((r) => r.status === "running" && !this.entries.get(r.workerId)?.active);
+    if (pending.length === 0) return;
+
+    const persist = {
+      dir: workersDir,
+      ...(this.parent.persistConfig?.loadLimits ? { loadLimits: this.parent.persistConfig.loadLimits } : {}),
+    };
+
+    const recovery = (async () => {
+      for (const record of pending) {
+        if (this.parent.isClosed) return;
+        if (this.entries.get(record.workerId)?.active) continue;
+        try {
+          if (record.kind === "fixed") {
+            const template = this.parent.fixedWorker(record.workerName);
+            if (!template) {
+              const reason = `Cannot recover fixed sub-agent "${record.workerName}": no matching template on restarted agent.`;
+              this.backgroundStore()?.markFailed(record.id, reason);
+              continue;
+            }
+            const worker = template.fork(record.workerSessionId, this.parent.sessionId, persist);
+            if (this.parent.isClosed) {
+              if (!worker.isClosed) worker.close();
+              return;
+            }
+            const ownsCopy = worker !== template;
+            if (ownsCopy && this.parent.chat) worker.chat = this.parent.chat;
+            const fixedEntry: Entry = {
+              meta: {
+                id: record.workerId,
+                name: record.workerName,
+                kind: "fixed",
+                instructions: record.instructions ?? "",
+                tools: [...(record.tools ?? [])],
+                sessionId: record.workerSessionId,
+                status: "open",
+                createdAt: record.startedAt,
+              },
+              dir: path.join(workersDir, record.workerSessionId),
+              agent: worker,
+              busy: false,
+            };
+            this.entries.set(record.workerId, fixedEntry);
+            this.startExecution({
+              entry: fixedEntry,
+              agent: worker,
+              kind: "fixed",
+              text: record.task,
+              callId: record.callId,
+              wake: true,
+              replayed: true,
+              existingTaskId: record.id,
+              recoveredSteers: unappliedSteers(worker, record),
+              onSettle: this.fixedSettleCleanup(fixedEntry, worker, template, ownsCopy),
+            });
+            continue;
+          }
+
+          const entry =
+            this.entries.get(record.workerId) ??
+            (() => {
+              const created: Entry = {
+                meta: {
+                  id: record.workerId,
+                  name: record.workerName,
+                  kind: "dynamic",
+                  instructions: record.instructions ?? "",
+                  tools: [...(record.tools ?? [])],
+                  sessionId: record.workerSessionId,
+                  status: "open",
+                  createdAt: record.startedAt,
+                },
+                dir: path.join(workersDir, record.workerSessionId),
+                busy: false,
+              };
+              this.entries.set(record.workerId, created);
+              return created;
+            })();
+          const worker = (entry.agent ??= await this.build(entry));
+          if (this.parent.isClosed) return;
+          this.startExecution({
+            entry,
+            agent: worker,
+            kind: "dynamic",
+            text: record.task,
+            callId: record.callId,
+            wake: true,
+            replayed: true,
+            existingTaskId: record.id,
+            recoveredSteers: unappliedSteers(worker, record),
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.backgroundStore()?.markFailed(record.id, message);
+        }
+      }
+    })();
+
+    const prev = this.recoveryPromise;
+    const chained = prev ? prev.then(() => recovery) : recovery;
+    this.recoveryPromise = chained;
+    void chained.finally(() => {
+      if (this.recoveryPromise === chained) this.recoveryPromise = undefined;
     });
   }
 
@@ -525,8 +666,9 @@ export class WorkerRegistry {
     throw new ValidationError(`Worker "${id}" has no active or completed task to wait for.`);
   }
 
-  // True when any worker on this registry (or a nested child tree) is still running; in: waitAll, out: wait condition.
+  // True when recovery is binding or any worker on this registry (or a nested child tree) is still running; in: waitAll, out: wait condition.
   private hasActive(): boolean {
+    if (this.recoveryPromise) return true;
     for (const e of this.entries.values()) {
       if (e.active || e.agent?.workers.hasActive()) return true;
     }
@@ -536,6 +678,10 @@ export class WorkerRegistry {
   /** Waits until all dynamic workers (and nested workers they started) settle, and returns their settled replies. */
   async waitAll(): Promise<WorkerReply[]> {
     while (this.hasActive()) {
+      if (this.recoveryPromise) {
+        await this.recoveryPromise;
+        continue;
+      }
       const entries = [...this.entries.values()];
       const active = entries.flatMap((e) => (e.active ? [e.active.promise] : []));
       const nested = entries.flatMap((e) => (e.agent?.workers.hasActive() ? [e.agent.workers.waitAll()] : []));
@@ -894,7 +1040,7 @@ export class WorkerRegistry {
     });
   }
 
-  // Shared non-blocking background execution core for both dynamic workers and fixed sub-agents; in: launch/launchFixed, out: WorkerLaunch.
+  // Shared non-blocking background execution core for both dynamic workers and fixed sub-agents; in: launch/launchFixed/recoverBackgroundTasks, out: WorkerLaunch.
   private startExecution(params: {
     entry: Entry;
     agent: Agent;
@@ -905,6 +1051,8 @@ export class WorkerRegistry {
     signal?: AbortSignal;
     wake?: boolean;
     replayed: boolean;
+    existingTaskId?: string;
+    recoveredSteers?: string[];
     onSettle?: () => Promise<void>;
   }): WorkerLaunch {
     const { entry, agent, kind, text, onSettle } = params;
@@ -921,23 +1069,26 @@ export class WorkerRegistry {
       ...runIds,
     };
 
-    const taskId = newBackgroundTaskId(meta.id);
+    const taskId = params.existingTaskId ?? newBackgroundTaskId(meta.id);
     const startTime = nowMs();
     const store = this.backgroundStore();
-    const startedAt = Date.now();
-    store?.create({
-      id: taskId,
-      kind,
-      workerId: meta.id,
-      workerName: meta.name,
-      workerSessionId: meta.sessionId,
-      callId: params.callId,
-      parentRunId: lineageBase.parentRunId,
-      task: text,
-      instructions: meta.instructions,
-      tools: meta.tools,
-      startedAt,
-    });
+    if (!params.existingTaskId) {
+      const startedAt = Date.now();
+      store?.create({
+        id: taskId,
+        kind,
+        workerId: meta.id,
+        workerName: meta.name,
+        workerSessionId: meta.sessionId,
+        callId: params.callId,
+        parentRunId: lineageBase.parentRunId,
+        task: text,
+        instructions: meta.instructions,
+        tools: meta.tools,
+        ...(params.wake !== undefined ? { wake: params.wake } : {}),
+        startedAt,
+      });
+    }
 
     const live = openWorkerTrace({
       name: meta.name,
@@ -952,7 +1103,7 @@ export class WorkerRegistry {
     agent.workerLineage = { runId: lineage.runId, rootRunId: runIds.rootRunId }; // for the workers it starts
 
     const abortController = new AbortController();
-    const pendingSteers: string[] = [];
+    const pendingSteers: string[] = [...(params.recoveredSteers ?? [])];
     const onAbort = (reason?: unknown): void => {
       if (!agent.isClosed) {
         agent.interrupt(reason instanceof Error ? reason : undefined);
@@ -979,13 +1130,21 @@ export class WorkerRegistry {
     };
     entry.active = active;
 
-    // Start non-replay streams synchronously so `agent.isBusy` is live before returning, allowing instant `steer()`.
+    // For fresh runs (or crashed runs killed before turn 0 persisted), start a stream synchronously so `steer()` works immediately.
+    const shouldResumeWorker = params.existingTaskId
+      ? agent.interrupted().length > 0 || savedAnswer(agent.context.messages) !== undefined
+      : params.replayed;
+
     let streamDetach: (() => void) | undefined;
     let streamResultPromise: Promise<WorkerRunResult> | undefined;
-    if (!params.replayed && !abortController.signal.aborted && !params.signal?.aborted) {
+    if (!shouldResumeWorker && !abortController.signal.aborted && !params.signal?.aborted) {
       const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
       streamDetach = live.attachToStream(stream);
       streamResultPromise = stream.result();
+      while (pendingSteers.length > 0 && agent.isBusy) {
+        const steerText = pendingSteers.shift();
+        if (steerText) void agent.steer(steerText);
+      }
     }
 
     const promise = (async (): Promise<WorkerReply> => {
@@ -1000,6 +1159,14 @@ export class WorkerRegistry {
         if (streamResultPromise) {
           try {
             resolved = await streamResultPromise;
+            if (agent.isBusy || agent.pendingCount > 0) {
+              await agent.waitForIdle();
+              resolved = savedAnswer(agent.context.messages) ?? resolved;
+            }
+            while (pendingSteers.length > 0) {
+              const steerText = pendingSteers.shift();
+              if (steerText) resolved = await agent.run(steerText);
+            }
           } finally {
             streamDetach?.();
           }
@@ -1009,8 +1176,21 @@ export class WorkerRegistry {
             const steerText = pendingSteers.shift();
             if (steerText) void agent.steer(steerText);
           }
-          resolved = (await resumed) ?? savedAnswer(agent.context.messages);
+          resolved = await resumed;
+          if (agent.isBusy || agent.pendingCount > 0) {
+            await agent.waitForIdle();
+            resolved = savedAnswer(agent.context.messages) ?? resolved;
+          }
+          while (pendingSteers.length > 0) {
+            const steerText = pendingSteers.shift();
+            if (steerText) resolved = await agent.run(steerText);
+          }
+          resolved ??= savedAnswer(agent.context.messages);
           if (!resolved) throw new Error("the worker had nothing to resume");
+        }
+        if (resolved && !resolved.timing) {
+          const lastTiming = agent.timings().at(-1);
+          if (lastTiming) resolved = { ...resolved, timing: lastTiming };
         }
         if (onSettle) await onSettle();
         const finalResult = resolved;

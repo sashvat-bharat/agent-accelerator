@@ -35,6 +35,7 @@ export interface BackgroundTaskCreate {
   parentRunId?: string;
   instructions?: string;
   tools?: readonly string[];
+  wake?: boolean;
   startedAt?: number;
   timing?: RunTimingTrace;
 }
@@ -136,6 +137,7 @@ export function parseBackgroundTask(raw: string): BackgroundTaskRecord | null {
   if (parsed.callId !== undefined && typeof parsed.callId !== "string") return null;
   if (parsed.parentRunId !== undefined && typeof parsed.parentRunId !== "string") return null;
   if (parsed.instructions !== undefined && typeof parsed.instructions !== "string") return null;
+  if (parsed.wake !== undefined && typeof parsed.wake !== "boolean") return null;
   if (parsed.error !== undefined && typeof parsed.error !== "string") return null;
   if (parsed.finishedAt !== undefined && (typeof parsed.finishedAt !== "number" || !Number.isFinite(parsed.finishedAt)))
     return null;
@@ -184,6 +186,7 @@ export function parseBackgroundTask(raw: string): BackgroundTaskRecord | null {
   if (parsed.parentRunId !== undefined) record.parentRunId = parsed.parentRunId;
   if (parsed.instructions !== undefined) record.instructions = parsed.instructions;
   if (tools !== undefined) record.tools = tools;
+  if (parsed.wake !== undefined) record.wake = parsed.wake;
   if (parsed.finishedAt !== undefined) record.finishedAt = parsed.finishedAt;
   if (parsed.deliveredAt !== undefined) record.deliveredAt = parsed.deliveredAt;
   if (result !== undefined) record.result = result;
@@ -314,6 +317,7 @@ export class BackgroundTaskStore {
     if (init.parentRunId !== undefined) record.parentRunId = init.parentRunId;
     if (init.instructions !== undefined) record.instructions = init.instructions;
     if (init.tools !== undefined) record.tools = [...init.tools];
+    if (init.wake !== undefined) record.wake = init.wake;
     if (init.timing !== undefined) record.timing = normalizeTiming(init.timing);
     return this.writeRecord(record);
   }

@@ -65,8 +65,9 @@ import { checkModelAllowed, importSessionInto } from "./agent-session.ts";
 import { doPersist, persistNow } from "./agent-persist.ts";
 import { listTrackedSubAgents, mergeSubagentTraces, trackSubAgent } from "./agent-tracking.ts";
 import { RunControl, isPiped, type QueuedPrompt } from "./run-control.ts";
-import { BackgroundWakeController } from "./background-wake.ts";
+import { BackgroundWakeController, formatBackgroundDelivery, type WakeDeliveryItem } from "./background-wake.ts";
 import { BackgroundTaskStore } from "../session/background.ts";
+import type { BackgroundTaskRecord } from "../types/background.ts";
 import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
 import { resolveHooks } from "./hooks.ts";
@@ -795,7 +796,11 @@ export class Agent {
     this.restoreWaitingWork(session);
     if (!cfg.dir) return false; // a single file keeps no tool results or waiting prompts: nothing runs by itself
     const waiting = (session.pending?.steer.length ?? 0) + (session.pending?.queue.length ?? 0);
-    return (session.runs ?? []).some((r) => !r.end) || waiting > 0;
+    const bgStore = this.backgroundTaskStore();
+    const bgPending = bgStore
+      ? bgStore.listActive().some((r) => r.wake === true) || bgStore.listUndelivered().some((r) => r.wake === true)
+      : false;
+    return (session.runs ?? []).some((r) => !r.end) || waiting > 0 || bgPending;
   }
 
   // Puts saved spending back after a restart or import (zeros when the file has none): this agent's own totals and what its fixed workers spent; in: a loaded session's `usage` and `fixedUsage`, out: this.usageTotals and the fixed workers' copied spending.
@@ -895,6 +900,16 @@ export class Agent {
   // Everything below this agent as usage nodes: the workers it started, its fixed workers (each with what lies below it), the workers its fixed workers' copies started and its image tools; in: usageReport and fixedWorkerNodes, out: UsageNode[].
   private workerNodes(): UsageNode[] {
     return [...this.workers.usageNodes(), ...this.fixedWorkerNodes(), ...this.copiedWorkers, ...this.imageUsageNodes()];
+  }
+
+  // The `subagents: [...]` template matching `name` for recovering interrupted fixed background workers; in: workers.ts, out: Agent or undefined.
+  fixedWorker(name: string): Agent | undefined {
+    return this.fixedList.find((e) => e.name === name)?.worker;
+  }
+
+  // Raw text of waiting prompts still held in `rc.held` before `resume()` releases them; in: workers.ts crash recovery, out: string[].
+  pendingHeldPrompts(): string[] {
+    return this.rc.held.map((h) => (typeof h.prompt === "string" ? h.prompt : ""));
   }
 
   // The `subagents: [...]` workers with the name each is listed under; in: the constructor (entries written as data are already Agents), out: fixedWorkerNodes, fixedUsageNodes and placeFixed.
@@ -1024,6 +1039,7 @@ export class Agent {
       // The answer was complete (or a tool had ended the run); only the note that it ended was lost.
       if (mark) this.endRun(mark, endsWithStop(this.context.messages) ? "stopped" : "done");
       this.rc.pumpQueue();
+      this.recoverBackgroundWork();
       return Promise.resolve(undefined);
     }
     telemetryBus.emit({
@@ -1036,6 +1052,7 @@ export class Agent {
       },
     });
     const run = this.startNonStreamingRun("", undefined, mark);
+    this.recoverBackgroundWork();
     const clear = (): void => {
       if (this.resuming === run) this.resuming = undefined;
     };
@@ -1504,6 +1521,7 @@ export class Agent {
       persist: persist?.dir
         ? { dir: persist.dir, ...(persist.loadLimits ? { loadLimits: persist.loadLimits } : {}) }
         : undefined,
+      ...(persist?.dir ? { resume: "explicit" as const } : {}),
       ...(dyn?.allowScheduledActions ? { dynamicSubagents: { ...dyn, allowScheduledActions: false } } : {}),
     });
     if (parentSessionId) copy.parentSessionId = parentSessionId;
@@ -1715,6 +1733,53 @@ export class Agent {
       return BackgroundTaskStore.forSession(dir, this.sessionId);
     } catch {
       return undefined;
+    }
+  }
+
+  // Maps a persisted completed/failed background task record into a `WakeDeliveryItem` for restart recovery; in: recoverBackgroundWork, out: WakeDeliveryItem.
+  private wakeDeliveryFromRecord(record: BackgroundTaskRecord): WakeDeliveryItem {
+    const message = formatBackgroundDelivery(this.prompts, {
+      workerId: record.workerId,
+      text: record.result?.text ?? "",
+      error: record.error,
+    });
+    const metadata: SubAgentExecutionMetadata = record.result?.metadata ?? {
+      name: record.workerName,
+      model: "",
+      provider: "",
+      sessionId: record.workerSessionId,
+      parentSessionId: this.sessionId,
+      task: record.task,
+      text: record.result?.text ?? record.error ?? "",
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      durationMs: Math.max(0, (record.finishedAt ?? Date.now()) - record.startedAt),
+      turns: 0,
+      toolCalls: [],
+      ...(record.error ? { error: record.error } : {}),
+    };
+    return {
+      taskId: record.id,
+      workerId: record.workerId,
+      workerName: record.workerName,
+      kind: record.kind,
+      status: record.status === "failed" ? "failed" : "completed",
+      message,
+      metadata,
+    };
+  }
+
+  // Resumes active background tasks and delivers finished-but-undelivered task records after restart/SIGKILL; in: resume(), out: wake/worker recovery.
+  private recoverBackgroundWork(): void {
+    if (this.closed || this.parentSessionId !== undefined) return;
+    const store = this.backgroundTaskStore();
+    if (!store) return;
+    const undelivered = store.listUndelivered().filter((r) => r.wake === true);
+    if (undelivered.length > 0) {
+      this.wakeController.deliverItems(undelivered.map((record) => this.wakeDeliveryFromRecord(record)));
+    }
+    const active = store.listActive().filter((r) => r.wake === true);
+    if (active.length > 0) {
+      this.workers.recoverBackgroundTasks(active);
     }
   }
 
