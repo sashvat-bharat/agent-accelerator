@@ -33,6 +33,8 @@ import { SecurityPolicyError, SessionLoadError, ValidationError } from "../types
 import { createSessionId } from "../utils/session.ts";
 import { writeFileDurable, readWithBackup } from "../utils/durable.ts";
 import { readFixedUsage, type UsageNode, type UsageTotals } from "./usage.ts";
+import { readRunTiming, readTurnTiming, summarizeRunTiming } from "./timing.ts";
+import type { RunTimingTrace } from "../types/timing.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
 import { isRecord } from "../utils/guards.ts";
 import { telemetryBus } from "../telemetry.ts";
@@ -78,6 +80,8 @@ export interface SessionRunMark {
   at: number;
   /** Unset while the run is active or when it was cut off. */
   end?: SessionRunEnd;
+  /** Timing trace for this run (turns completed so far during a run, or the finalized trace once ended). */
+  timing?: RunTimingTrace;
 }
 
 /** The result of a tool call that finished, saved the moment it finished so a crash never repeats it. */
@@ -500,7 +504,9 @@ export function buildSessionData(
     messages,
     ...(parentSessionId ? { parentSessionId } : {}),
     ...(subagents ? { subagents } : {}),
-    ...(agent.runMarks && agent.runMarks.length > 0 ? { runs: agent.runMarks.map((r) => ({ ...r })) } : {}),
+    ...(agent.runMarks && agent.runMarks.length > 0
+      ? { runs: agent.runMarks.map((r) => ({ ...r, ...(r.timing ? { timing: structuredClone(r.timing) } : {}) })) }
+      : {}),
     ...(agent.usageTotals && agent.usageTotals.turns > 0
       ? { usage: JSON.parse(JSON.stringify(agent.usageTotals)) as UsageTotals }
       : {}),
@@ -613,7 +619,14 @@ function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSessio
     parentSessionId: obj.parentSessionId as string | undefined,
     subagents: obj.subagents as Record<string, PersistedSubAgentTrace> | undefined,
     ...(typeof obj.epoch === "string" ? { epoch: obj.epoch } : {}),
-    ...(Array.isArray(obj.runs) ? { runs: obj.runs as SessionRunMark[] } : {}),
+    ...(Array.isArray(obj.runs)
+      ? {
+          runs: (obj.runs as SessionRunMark[]).map((r) => {
+            const timing = r?.timing !== undefined ? readRunTiming(r.timing) : undefined;
+            return timing ? { ...r, timing } : { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}) };
+          }),
+        }
+      : {}),
     ...(isRecord(obj.usage) ? { usage: obj.usage as unknown as UsageTotals } : {}),
     ...(Array.isArray(obj.fixedUsage) ? { fixedUsage: readFixedUsage(obj.fixedUsage) } : {}),
   };
@@ -990,6 +1003,8 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
       at?: unknown;
       u?: unknown;
       status?: unknown;
+      turn?: unknown;
+      timing?: unknown;
       call?: unknown;
       name?: unknown;
       result?: unknown;
@@ -1027,10 +1042,34 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
         // would otherwise "finish" a call this run left open after a crash.
         delete session.tools;
       }
+    } else if (rec.t === "timing" && typeof rec.id === "string") {
+      const turn = readTurnTiming(rec.turn);
+      const marks = session.runs;
+      const mark = marks?.find((r) => r.id === rec.id);
+      if (marks && mark && turn) {
+        const existing = mark.timing?.turns ?? [];
+        const turns = existing.some((t) => t.turn === turn.turn)
+          ? existing.map((t) => (t.turn === turn.turn ? turn : t))
+          : [...existing, turn];
+        const nextTiming = summarizeRunTiming(turns, {
+          runId: mark.id,
+          sessionId: session.sessionId,
+          startedAt: mark.timing?.startedAt ?? mark.at,
+          endedAt: Math.max(mark.timing?.endedAt ?? mark.at, turn.endedAt),
+          durationMs: Math.max(mark.timing?.durationMs ?? 0, turn.endedAt - (mark.timing?.startedAt ?? mark.at)),
+          ...(mark.timing?.setupMs !== undefined ? { setupMs: mark.timing.setupMs } : {}),
+        });
+        session.runs = marks.map((r) => (r === mark ? { ...r, timing: nextTiming } : r));
+      }
     } else if (rec.t === "end" && typeof rec.id === "string" && typeof rec.status === "string") {
       const marks = session.runs;
       const mark = marks?.find((r) => r.id === rec.id);
-      if (marks && mark) session.runs = marks.map((r) => (r === mark ? { ...r, end: rec.status as SessionRunEnd } : r));
+      if (marks && mark) {
+        const parsedTiming = rec.timing !== undefined ? readRunTiming(rec.timing) : undefined;
+        session.runs = marks.map((r) =>
+          r === mark ? { ...r, end: rec.status as SessionRunEnd, ...(parsedTiming ? { timing: parsedTiming } : {}) } : r
+        );
+      }
     } else if (rec.t === "tool" && typeof rec.call === "string" && typeof rec.name === "string") {
       session.tools = [
         ...(session.tools ?? []).filter((x) => x.id !== rec.call),

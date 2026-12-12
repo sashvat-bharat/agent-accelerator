@@ -23,6 +23,8 @@ import {
 } from "../types/core.ts";
 import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
+import type { RunTimingTrace, TurnTimingTrace } from "../types/timing.ts";
+import { summarizeRunTiming } from "../session/timing.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext, deepCloneValue } from "./context.ts";
 import { resolveModel } from "../providers/registry.ts";
@@ -820,6 +822,11 @@ export class Agent {
     );
   }
 
+  /** Returns the recorded per-run timing traces for this conversation in chronological order. */
+  timings(): RunTimingTrace[] {
+    return this.runMarks.flatMap((m) => (m.timing ? [structuredClone(m.timing)] : []));
+  }
+
   // Everything below this agent as usage nodes: the workers it started, its fixed workers (each with what lies below it), the workers its fixed workers' copies started and its image tools; in: usageReport and fixedWorkerNodes, out: UsageNode[].
   private workerNodes(): UsageNode[] {
     return [...this.workers.usageNodes(), ...this.fixedWorkerNodes(), ...this.copiedWorkers, ...this.imageUsageNodes()];
@@ -989,10 +996,29 @@ export class Agent {
     );
   }
 
+  // Records one finished turn's timing trace on the active run mark and schedules persistence; in: the loop's onTurnTiming, out: mark.timing + journal.
+  private recordTurnTiming(mark: SessionRunMark | undefined, turn: TurnTimingTrace): void {
+    if (!mark) return;
+    const existing = mark.timing?.turns ?? [];
+    const turns = existing.some((t) => t.turn === turn.turn)
+      ? existing.map((t) => (t.turn === turn.turn ? turn : t))
+      : [...existing, turn];
+    mark.timing = summarizeRunTiming(turns, {
+      runId: mark.id,
+      sessionId: this.sessionId,
+      startedAt: mark.timing?.startedAt ?? mark.at,
+      endedAt: Math.max(mark.timing?.endedAt ?? mark.at, turn.endedAt),
+      durationMs: Math.max(mark.timing?.durationMs ?? 0, turn.endedAt - (mark.timing?.startedAt ?? mark.at)),
+      ...(mark.timing?.setupMs !== undefined ? { setupMs: mark.timing.setupMs } : {}),
+    });
+    this.persistNow();
+  }
+
   // Closes a run's mark with how it ended and saves that at once (not on the next tick), so the disk is up to date when `await run()` returns; in: the run's promise handlers, out: runMarks + journal.
-  private endRun(mark: SessionRunMark | undefined, status: SessionRunEnd): void {
+  private endRun(mark: SessionRunMark | undefined, status: SessionRunEnd, timing?: RunTimingTrace): void {
     if (!mark) return;
     if (!mark.end) mark.end = status;
+    if (timing) mark.timing = timing;
     if (this.activeMark === mark) this.activeMark = undefined;
     this.doPersist();
   }
@@ -1532,6 +1558,7 @@ export class Agent {
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
         ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
         onProgress: () => this.persistNow(),
+        onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
         onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
         onToolResult: (r: ToolResultRecord) => this.recordTool(r),
         openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
@@ -1591,8 +1618,13 @@ export class Agent {
       runPromise: task,
     };
     task.then(
-      (res) => this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done"),
-      (err) => this.endRun(mark, isAbortError(err) ? "aborted" : "failed")
+      (res) => this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done", res.timing),
+      (err) =>
+        this.endRun(
+          mark,
+          isAbortError(err) ? "aborted" : "failed",
+          (err as { partial?: { timing?: RunTimingTrace } })?.partial?.timing
+        )
     );
     const cleanup = () => {
       try {
@@ -1641,6 +1673,7 @@ export class Agent {
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
       ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
       onProgress: () => this.persistNow(),
+      onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
       onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
       onToolResult: (r: ToolResultRecord) => this.recordTool(r),
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
@@ -1666,7 +1699,7 @@ export class Agent {
     };
     s.result().then(
       (res) => {
-        this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done");
+        this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done", res.timing);
         try {
           this.mergeSubagentTraces(res.subagents);
           this.persistNow();
@@ -1685,7 +1718,11 @@ export class Agent {
         if (this.rc.current?.outerStream === s) this.rc.finishCurrentRun();
       },
       (err) => {
-        this.endRun(mark, isAbortError(err) ? "aborted" : "failed");
+        this.endRun(
+          mark,
+          isAbortError(err) ? "aborted" : "failed",
+          (err as { partial?: { timing?: RunTimingTrace } })?.partial?.timing
+        );
         try {
           this.cleanupMerge(runController);
         } catch {

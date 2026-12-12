@@ -12,6 +12,7 @@ import { unregisterSessionFolder } from "../telemetry-file.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { clearSessionRouting } from "../providers.ts";
 import { findInvalidMessage, type PersistedAgentSession } from "../session/store.ts";
+import { readRunTiming } from "../session/timing.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { isLocalPathInput } from "../utils/safe-io.ts";
 import type { SubAgentTrace } from "./delegation.ts";
@@ -122,7 +123,12 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
   agent.runMarks.splice(
     0,
     agent.runMarks.length,
-    ...(data.runs ?? []).filter((r) => r.i < agent.context.messages.length)
+    ...(data.runs ?? [])
+      .filter((r) => r.i < agent.context.messages.length)
+      .map((r) => {
+        const timing = r.timing !== undefined ? readRunTiming(r.timing) : undefined;
+        return { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}), ...(timing ? { timing } : {}) };
+      })
   );
   agent.restoreUsage(data.usage, data.fixedUsage);
   agent.restoreWaitingWork(data);
