@@ -45,6 +45,19 @@ import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
 import { isTimerDelay } from "../utils/timer.ts";
+import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace } from "../types/timing.ts";
+import {
+  beginTurnTiming,
+  createRunTiming,
+  elapsedSince,
+  finalizeRunTiming,
+  finalizeTurnTiming,
+  monotonicNowMs,
+  recordTurnTiming,
+  roundDurationMs,
+  type RunTimingCollector,
+  type TurnTimingDraft,
+} from "../session/timing.ts";
 
 /** One mid-session steer request buffered while a run is active. */
 export interface SteerEntry {
@@ -65,6 +78,7 @@ export interface SteerEntry {
 
 interface AgentLoopConfig {
   agentName?: string;
+  runId?: string;
   provider: Provider;
   modelId: string;
   context: AgentContext;
@@ -118,6 +132,8 @@ interface AgentLoopConfig {
   onSteerInjected?: (injectedPrompts: string[]) => void;
   /** Called when `beforeRequest` replaced the saved history (`{ history }`), with the old list and the new one: the Agent moves its run marks. */
   onHistoryReplaced?: (old: Message[], next: Message[]) => void;
+  /** Called once at the end of each turn with its finalized {@link TurnTimingTrace}. */
+  onTurnTiming?: (turn: TurnTimingTrace) => void;
   /** The SDK prompts for this run (`AgentConfig.prompts` resolved); the shipped ones when unset. */
   prompts?: Prompts;
   /** The agent's hooks (`AgentConfig.hooks`): `beforeTool`/`afterTool` reach the executor, `beforeRequest` and `onYield` are called here. */
@@ -168,6 +184,7 @@ function emitTurn(
     thinking?: string;
     toolCalls?: ToolCallRecord[];
     toolResults?: ToolResultRecord[];
+    timing?: TurnTimingTrace;
   }
 ): void {
   try {
@@ -177,6 +194,7 @@ function emitTurn(
       thinking: turn.thinking,
       toolCalls: turn.toolCalls?.map((c) => ({ id: c.id, name: c.name })),
       toolResults: turn.toolResults?.map((r) => ({ id: r.id, name: r.name, isError: r.isError })),
+      ...(turn.timing ? { timing: turn.timing } : {}),
     });
   } catch {
     // why: a callback or listener of yours must never break the run.
@@ -210,12 +228,16 @@ function shouldRollbackOnFailure(
   return !toolsExecuted;
 }
 
-// Calls the persistence checkpoint hook, never throwing; in: both loops after each step, out: Agent.persistNow.
-function emitProgress(config: { onProgress?: () => void }): void {
+// Calls the persistence checkpoint hook, never throwing, and records its elapsed ms on `turnDraft` when provided; in: both loops after each step, out: Agent.persistNow.
+function emitProgress(config: { onProgress?: () => void }, turnDraft?: TurnTimingDraft): void {
+  const startMono = turnDraft ? monotonicNowMs() : 0;
   try {
     config.onProgress?.();
   } catch {
     // why: a callback or listener of yours must never break the run.
+  }
+  if (turnDraft) {
+    turnDraft.persistMs = roundDurationMs((turnDraft.persistMs ?? 0) + (monotonicNowMs() - startMono));
   }
 }
 
@@ -628,7 +650,8 @@ function partialProgress(
   toolCalls: ToolCallRecord[],
   toolResults: ToolResultRecord[],
   subagents: SubAgentExecutionMetadata[],
-  text: string | undefined
+  text: string | undefined,
+  timing?: RunTimingTrace
 ): {
   usage: TokenUsage;
   cost: TokenUsage["cost"];
@@ -637,8 +660,9 @@ function partialProgress(
   toolResults: ToolResultRecord[];
   subagents: SubAgentExecutionMetadata[];
   text: string | undefined;
+  timing?: RunTimingTrace;
 } {
-  return { usage, cost: usage.cost, turns, toolCalls, toolResults, subagents, text };
+  return { usage, cost: usage.cost, turns, toolCalls, toolResults, subagents, text, ...(timing ? { timing } : {}) };
 }
 
 // The provider options of one turn: the run's options plus this turn's tools, signal, forced tool choice, structured output and request timeout; in: both loops before each model call, out: provider.generate/stream options.
@@ -707,14 +731,32 @@ function recordModelTurn(
   checkTokenLimit(accumulated, maxTotalTokens);
 }
 
-// Asks `beforeRequest` what to send this turn. A returned `history` first replaces the saved conversation: its tool calls and results are paired again, the Agent moves its run marks, and it is saved; in: both loops before each model call, out: the system prompt and messages to send.
+// Finalizes a turn draft, records it in the run timing collector, and notifies `onTurnTiming`; in: both loops at turn end, out: TurnTimingTrace.
+function commitTurnTiming(
+  runTiming: RunTimingCollector,
+  draft: TurnTimingDraft,
+  config: { onTurnTiming?: (turn: TurnTimingTrace) => void }
+): TurnTimingTrace {
+  const trace = finalizeTurnTiming(draft);
+  recordTurnTiming(runTiming, trace);
+  try {
+    config.onTurnTiming?.(trace);
+  } catch {
+    // why: timing observer is best-effort and must never fail the run.
+  }
+  return trace;
+}
+
+// Asks `beforeRequest` what to send this turn. A returned `history` first replaces the saved conversation: its tool calls and results are paired again, the Agent moves its run marks, and it is saved; in: both loops before each model call, out: the system prompt, messages, and optional hook timing.
 async function requestWire(
   config: AgentLoopConfig,
   signal: AbortSignal | undefined,
   turn: number
-): Promise<{ systemPrompt?: string; messages: Message[] }> {
+): Promise<{ systemPrompt?: string; messages: Message[]; beforeRequestHookMs?: number }> {
   const { context } = config;
+  const hookStartMono = config.hooks?.beforeRequest ? monotonicNowMs() : undefined;
   const decision = await applyBeforeRequest(config.hooks, hookContext(config, signal, turn), context);
+  const beforeRequestHookMs = hookStartMono !== undefined ? elapsedSince(hookStartMono) : undefined;
   if (decision.history) {
     const old = context.messages;
     context.messages = [...decision.history];
@@ -726,7 +768,11 @@ async function requestWire(
     }
     emitProgress(config);
   }
-  return { systemPrompt: decision.systemPrompt, messages: decision.messages ?? context.messages };
+  return {
+    systemPrompt: decision.systemPrompt,
+    messages: decision.messages ?? context.messages,
+    ...(beforeRequestHookMs !== undefined ? { beforeRequestHookMs } : {}),
+  };
 }
 
 // Emits the full reasoning text of a turn on the telemetry bus (observability only: never in wire bodies, history or files); in: both loops after each model turn, out: a `turn.thinking` event.
@@ -762,7 +808,8 @@ function rollUpToolResults(
   config: AgentLoopConfig,
   accumulated: TokenUsage,
   allSubagents: SubAgentExecutionMetadata[],
-  onWorker?: (worker: SubAgentExecutionMetadata, toolCallId: string) => void
+  onWorker?: (worker: SubAgentExecutionMetadata, toolCallId: string) => void,
+  subagentTimings?: SubagentTimingRef[]
 ): ToolResultRecord[] {
   const sanitizedResults: ToolResultRecord[] = [];
   for (const r of results) {
@@ -778,6 +825,19 @@ function rollUpToolResults(
         accumulateUsage(accumulated, s.usage, subagentSpec);
         config.enforceBudget?.(s.usage);
         onWorker?.(s, r.id);
+        const endedAt = Date.now();
+        subagentTimings?.push({
+          workerId: s.trackingId ?? s.name,
+          name: s.name,
+          startedAt: Math.max(0, endedAt - s.durationMs),
+          endedAt,
+          launchDurationMs: 0,
+          durationMs: s.durationMs,
+          ...(s.timing
+            ? { thinkingMs: s.timing.totalThinkingMs, outputMs: s.timing.totalOutputMs, toolsMs: s.timing.totalToolsMs }
+            : {}),
+          status: s.isError ? "failed" : "completed",
+        });
       }
     }
     sanitizedResults.push(sanitized);
@@ -1046,8 +1106,16 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
   const sessionIdForRollback = loopSessionId(config);
 
   // Partial-run state hoisted outside try so the catch block can attach
-  // {usage,cost,turns,toolCalls,toolResults,text} to ANY thrown error.
+  // {usage,cost,turns,toolCalls,toolResults,text,timing} to ANY thrown error.
   const startTime = Date.now();
+  const loopStartMono = monotonicNowMs();
+  const runTiming = createRunTiming({
+    runId: config.runId,
+    sessionId: sessionIdForRollback,
+    startedAt: startTime,
+    startedMonoMs: loopStartMono,
+  });
+  let activeTurnDraft: TurnTimingDraft | undefined;
   const accumulatedUsage: TokenUsage = newTurnUsage();
   const allToolCalls: ToolCallRecord[] = [];
   const allToolResults: ToolResultRecord[] = [];
@@ -1075,6 +1143,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         }
       }
     }
+    runTiming.setupMs = elapsedSince(loopStartMono);
 
     while (!stoppedByTool && turns < maxTurns) {
       // Fail fast on abort (throws AbortError with partial).
@@ -1085,6 +1154,8 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       ensureToolPairing(context, config.prompts);
       if (config.fileAccess?.roots) await enforceFileAccess(context.messages, config.fileAccess.roots);
       turns++;
+      const turnDraft = beginTurnTiming(turns);
+      activeTurnDraft = turnDraft;
 
       const spec = getModelFromCatalog(provider.id, modelId);
 
@@ -1101,8 +1172,12 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
       const wire = await requestWire(config, runOptions?.signal, turns);
-      const genResult = await withProviderSlot(provider.id, runOptions?.signal, () =>
-        generateWithTimeout(
+      if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
+      const slotRequestStart = monotonicNowMs();
+      const genResult = await withProviderSlot(provider.id, runOptions?.signal, async () => {
+        const slotAcquiredAt = monotonicNowMs();
+        turnDraft.concurrencyWaitMs = elapsedSince(slotRequestStart, slotAcquiredAt);
+        const res = await generateWithTimeout(
           () =>
             provider.generate(
               modelId,
@@ -1113,8 +1188,12 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
               providerOptions
             ),
           longRunning ? Infinity : limits.requestTimeoutMs
-        )
-      );
+        );
+        const reqDoneAt = monotonicNowMs();
+        turnDraft.providerRequestMs = elapsedSince(slotAcquiredAt, reqDoneAt);
+        turnDraft.firstByteMs = turnDraft.providerRequestMs;
+        return res;
+      });
 
       finalResult = genResult;
 
@@ -1148,7 +1227,12 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // If no tool calls, generation is complete — unless steered, in which
       // case the injected message extends the SAME run (no new response).
       if (!genResult.toolCalls || genResult.toolCalls.length === 0) {
-        emitTurn(runOptions, { turns, text: genResult.text, thinking: genResult.thinking });
+        emitTurn(runOptions, {
+          turns,
+          text: genResult.text,
+          thinking: genResult.thinking,
+          timing: finalizeTurnTiming(turnDraft),
+        });
         if (noToolSteered.length > 0) {
           try {
             config.onSteerInjected?.(noToolSteered);
@@ -1156,30 +1240,40 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
             // why: a callback or listener of yours must never break the run.
           }
         }
-        emitProgress(config);
-        if (noToolSteered.length > 0) continue;
-        // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
-        // asked on the last allowed turn: no turn is left to answer its message.
-        const more =
-          turns < maxTurns
-            ? await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
-                text: genResult.text,
-                thinking: genResult.thinking,
-                turns,
-              })
-            : undefined;
-        if (more !== undefined) {
-          context.addUserMessage(more);
-          emitProgress(config);
+        emitProgress(config, turnDraft);
+        if (noToolSteered.length > 0) {
+          commitTurnTiming(runTiming, turnDraft, config);
+          activeTurnDraft = undefined;
           continue;
         }
+        // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
+        // asked on the last allowed turn: no turn is left to answer its message.
+        let more: string | ContentPart[] | undefined;
+        if (turns < maxTurns) {
+          const yieldStartMono = config.hooks?.onYield ? monotonicNowMs() : undefined;
+          more = await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
+            text: genResult.text,
+            thinking: genResult.thinking,
+            turns,
+          });
+          if (yieldStartMono !== undefined) turnDraft.onYieldHookMs = elapsedSince(yieldStartMono);
+        }
+        if (more !== undefined) {
+          context.addUserMessage(more);
+          emitProgress(config, turnDraft);
+          commitTurnTiming(runTiming, turnDraft, config);
+          activeTurnDraft = undefined;
+          continue;
+        }
+        commitTurnTiming(runTiming, turnDraft, config);
+        activeTurnDraft = undefined;
         break;
       }
 
       // Execute tool calls — always parallel (model-driven)
       // Check abort before tools (throws AbortError with partial).
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
-      emitProgress(config); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
+      emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
       allToolCalls.push(...genResult.toolCalls);
       // Per-run tool-call budget.
       if (allToolCalls.length > limits.maxToolCallsPerRun) {
@@ -1188,6 +1282,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         );
       }
       toolsExecuted = true;
+      const toolBatchStart = monotonicNowMs();
       const guarded = await executeToolCallsWithRepeatGuard({
         tools,
         toolCalls: genResult.toolCalls,
@@ -1203,11 +1298,22 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         fileRoots: config.fileAccess?.roots,
         fetch: config.options?.fetch,
       });
+      turnDraft.toolBatchMs = elapsedSince(toolBatchStart);
       const results = guarded.results;
       previousToolCallFingerprints = guarded.fingerprints;
 
       // Process results and extract any sub-agent execution metadata
-      const sanitizedResults = rollUpToolResults(results, config, accumulatedUsage, allSubagents);
+      const sanitizedResults = rollUpToolResults(
+        results,
+        config,
+        accumulatedUsage,
+        allSubagents,
+        undefined,
+        turnDraft.subagents
+      );
+      for (const r of sanitizedResults) {
+        if (r.timing) turnDraft.tools.push(r.timing);
+      }
 
       allToolResults.push(...sanitizedResults);
       context.addToolResults(sanitizedResults);
@@ -1221,11 +1327,14 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         thinking: genResult.thinking,
         toolCalls: genResult.toolCalls,
         toolResults: sanitizedResults,
+        timing: finalizeTurnTiming(turnDraft),
       });
       // A tool ended the run (`ctx.stop`): the whole batch has finished, so stop here. Waiting steers become follow-ups.
       if (sanitizedResults.some((r) => r.stopped)) {
         stoppedByTool = true;
-        emitProgress(config);
+        emitProgress(config, turnDraft);
+        commitTurnTiming(runTiming, turnDraft, config);
+        activeTurnDraft = undefined;
         break;
       }
       // Steer drain AFTER tool results so call/result pairs stay adjacent.
@@ -1239,7 +1348,9 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
           // why: a callback or listener of yours must never break the run.
         }
       }
-      emitProgress(config);
+      emitProgress(config, turnDraft);
+      commitTurnTiming(runTiming, turnDraft, config);
+      activeTurnDraft = undefined;
 
       // Abort always throws AbortError with partial attached (never
       // silently breaks).
@@ -1286,6 +1397,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
           }
         : canonicalFinishReason(finalResult?.finishReason, truncatedByMaxTurns)),
       durationMs: Date.now() - startTime,
+      timing: finalizeRunTiming(runTiming),
       raw: applyCaptureRaw(finalResult?.raw, config.captureRaw) as ProviderRawData,
       turns,
     });
@@ -1301,6 +1413,10 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         // why: rollback is best-effort — the original error takes precedence.
       }
     }
+    if (activeTurnDraft) {
+      recordTurnTiming(runTiming, finalizeTurnTiming(activeTurnDraft));
+      activeTurnDraft = undefined;
+    }
     // Every failure carries its partial progress for observability; an abort surfaces as AbortError with all of it.
     const partial = partialProgress(
       accumulatedUsage,
@@ -1308,7 +1424,8 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       allToolCalls,
       allToolResults,
       allSubagents,
-      finalResult?.text
+      finalResult?.text,
+      finalizeRunTiming(runTiming)
     );
     if (isAbort) throw abortWithProgress(err, partial);
     attachPartial(err, partial);
@@ -1380,6 +1497,14 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
 
   (async () => {
     // Hoisted for catch-block partial reporting.
+    const streamStartMono = monotonicNowMs();
+    const runTiming = createRunTiming({
+      runId: config.runId,
+      sessionId: streamSessionId,
+      startedAt: startTime,
+      startedMonoMs: streamStartMono,
+    });
+    let activeTurnDraft: TurnTimingDraft | undefined;
     let accumulatedUsage: TokenUsage = newTurnUsage();
     let lastResponse: AgentResponse | null = null;
     let turns = 0;
@@ -1429,6 +1554,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       let previousToolCallFingerprints = new Set<string>();
       const repeatCounts = new Map<string, number>();
       let stoppedByTool = false;
+      runTiming.setupMs = elapsedSince(streamStartMono);
 
       while (turns < maxTurns) {
         throwIfCancelled({ usage: accumulatedUsage, turns, text: lastResponse?.text });
@@ -1437,6 +1563,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         ensureToolPairing(context, config.prompts);
         if (config.fileAccess?.roots) await enforceFileAccess(context.messages, config.fileAccess.roots);
         turns++;
+        const turnDraft = beginTurnTiming(turns);
+        activeTurnDraft = turnDraft;
 
         const spec2 = getModelFromCatalog(provider.id, modelId);
 
@@ -1452,7 +1580,14 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
         // The provider slot is held from the request until the stream ends, fails or is cancelled; first-byte and idle timers start after it is held.
         const wire = await requestWire(config, linked.signal, turns);
+        if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
+        const slotRequestStart = monotonicNowMs();
         const turnResponse = await withProviderSlot(provider.id, linked.signal, async () => {
+          const slotAcquiredAt = monotonicNowMs();
+          turnDraft.concurrencyWaitMs = elapsedSince(slotRequestStart, slotAcquiredAt);
+          let firstEventAt: number | undefined;
+          let firstThinkingAt: number | undefined;
+          let firstOutputAt: number | undefined;
           const innerStream = provider.stream(
             modelId,
             {
@@ -1505,6 +1640,18 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
                 first = false;
                 throwIfCancelled({ usage: accumulatedUsage, turns, text: lastResponse?.text });
                 const event = res.value as StreamEvent;
+                const evNow = monotonicNowMs();
+                if (firstEventAt === undefined || (turnDraft.firstByteMs === undefined && event.type !== "start")) {
+                  firstEventAt ??= evNow;
+                  if (event.type !== "start") {
+                    turnDraft.firstByteMs = elapsedSince(slotAcquiredAt, evNow);
+                  }
+                }
+                if (event.type === "thinking_delta") {
+                  if (firstThinkingAt === undefined) firstThinkingAt = evNow;
+                } else if (event.type === "text_delta" || event.type === "tool_call_complete") {
+                  if (firstOutputAt === undefined) firstOutputAt = evNow;
+                }
                 if ((event as StreamEvent)?.type !== "done") {
                   // The provider's `start` event carries the request audit record: apply the capture policy.
                   outerStream.push(
@@ -1529,6 +1676,19 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           }
 
           const result = await innerStream.result();
+          const streamEndAt = monotonicNowMs();
+          if (turnDraft.firstByteMs === undefined && firstEventAt !== undefined) {
+            turnDraft.firstByteMs = elapsedSince(slotAcquiredAt, firstEventAt);
+          }
+          turnDraft.providerRequestMs = elapsedSince(slotAcquiredAt, streamEndAt);
+          if (firstThinkingAt !== undefined) {
+            const thinkingEnd =
+              firstOutputAt !== undefined && firstOutputAt >= firstThinkingAt ? firstOutputAt : streamEndAt;
+            turnDraft.thinkingMs = elapsedSince(firstThinkingAt, thinkingEnd);
+          }
+          if (firstOutputAt !== undefined) {
+            turnDraft.outputMs = elapsedSince(firstOutputAt, streamEndAt);
+          }
           currentInner = null;
           return result;
         });
@@ -1557,7 +1717,12 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
             ? drainSteerInbox(context, config.steerInbox, config.prompts)
             : [];
         if (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) {
-          emitTurn(runOptions, { turns, text: turnResponse.text, thinking: turnResponse.thinking });
+          emitTurn(runOptions, {
+            turns,
+            text: turnResponse.text,
+            thinking: turnResponse.thinking,
+            timing: finalizeTurnTiming(turnDraft),
+          });
           if (noToolSteered.length > 0) {
             for (const preview of noToolSteered) {
               try {
@@ -1572,28 +1737,38 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
               // why: user callback — a throw must not fail the run.
             }
           }
-          emitProgress(config);
-          if (noToolSteered.length > 0) continue;
-          // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
-          // asked on the last allowed turn: no turn is left to answer its message.
-          const more =
-            turns < maxTurns
-              ? await applyOnYield(config.hooks, hookContext(config, linked.signal, turns), {
-                  text: turnResponse.text,
-                  thinking: turnResponse.thinking,
-                  turns,
-                })
-              : undefined;
-          if (more !== undefined) {
-            context.addUserMessage(more);
-            emitProgress(config);
+          emitProgress(config, turnDraft);
+          if (noToolSteered.length > 0) {
+            commitTurnTiming(runTiming, turnDraft, config);
+            activeTurnDraft = undefined;
             continue;
           }
+          // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
+          // asked on the last allowed turn: no turn is left to answer its message.
+          let more: string | ContentPart[] | undefined;
+          if (turns < maxTurns) {
+            const yieldStartMono = config.hooks?.onYield ? monotonicNowMs() : undefined;
+            more = await applyOnYield(config.hooks, hookContext(config, linked.signal, turns), {
+              text: turnResponse.text,
+              thinking: turnResponse.thinking,
+              turns,
+            });
+            if (yieldStartMono !== undefined) turnDraft.onYieldHookMs = elapsedSince(yieldStartMono);
+          }
+          if (more !== undefined) {
+            context.addUserMessage(more);
+            emitProgress(config, turnDraft);
+            commitTurnTiming(runTiming, turnDraft, config);
+            activeTurnDraft = undefined;
+            continue;
+          }
+          commitTurnTiming(runTiming, turnDraft, config);
+          activeTurnDraft = undefined;
           break;
         }
 
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
-        emitProgress(config); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
+        emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
         allToolCalls.push(...turnResponse.toolCalls);
         if (allToolCalls.length > streamLimits.maxToolCallsPerRun) {
           throw new BudgetExceededError(
@@ -1607,6 +1782,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           // why: stream push never throws, but guard anyway to protect the loop.
         }
         toolsExecuted = true;
+        const toolBatchStart = monotonicNowMs();
         const guarded = await executeToolCallsWithRepeatGuard({
           tools,
           toolCalls: turnResponse.toolCalls,
@@ -1637,12 +1813,21 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
             }
           },
         });
+        turnDraft.toolBatchMs = elapsedSince(toolBatchStart);
         const results = guarded.results;
         previousToolCallFingerprints = guarded.fingerprints;
 
-        const sanitizedResults = rollUpToolResults(results, config, accumulatedUsage, allSubagents, (s, toolCallId) =>
-          outerStream.push({ type: "subagent_complete", subagent: s, toolCallId })
+        const sanitizedResults = rollUpToolResults(
+          results,
+          config,
+          accumulatedUsage,
+          allSubagents,
+          (s, toolCallId) => outerStream.push({ type: "subagent_complete", subagent: s, toolCallId }),
+          turnDraft.subagents
         );
+        for (const r of sanitizedResults) {
+          if (r.timing) turnDraft.tools.push(r.timing);
+        }
 
         for (const res of sanitizedResults) {
           outerStream.push({
@@ -1668,11 +1853,14 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           thinking: turnResponse.thinking,
           toolCalls: turnResponse.toolCalls,
           toolResults: sanitizedResults,
+          timing: finalizeTurnTiming(turnDraft),
         });
         // A tool ended the run (`ctx.stop`): the whole batch has finished, so stop here. Waiting steers become follow-ups.
         if (sanitizedResults.some((r) => r.stopped)) {
           stoppedByTool = true;
-          emitProgress(config);
+          emitProgress(config, turnDraft);
+          commitTurnTiming(runTiming, turnDraft, config);
+          activeTurnDraft = undefined;
           break;
         }
         // On the last turn the steer waits and becomes a follow-up run: no turn is left to answer it.
@@ -1691,7 +1879,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
             // why: user callback — a throw must not fail the run.
           }
         }
-        emitProgress(config);
+        emitProgress(config, turnDraft);
+        commitTurnTiming(runTiming, turnDraft, config);
+        activeTurnDraft = undefined;
         // An abort during this turn's callbacks fails the run, also on the last turn (the loop head would not see it).
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
       }
@@ -1720,7 +1910,15 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           const raw = err instanceof Error ? err : new Error(String(err));
           attachPartial(
             raw,
-            partialProgress(accumulatedUsage, turns, allToolCalls, allToolResults, allSubagents, lastResponse?.text)
+            partialProgress(
+              accumulatedUsage,
+              turns,
+              allToolCalls,
+              allToolResults,
+              allSubagents,
+              lastResponse?.text,
+              finalizeRunTiming(runTiming)
+            )
           );
           outerStream.fail(raw);
           return;
@@ -1742,6 +1940,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         // Canonical finish reason + raw vendor passthrough.
         ...truncatedFinish,
         durationMs: Date.now() - startTime,
+        timing: finalizeRunTiming(runTiming),
         raw: applyCaptureRaw(lastResponse?.raw, config.captureRaw) as ProviderRawData,
         turns,
       });
@@ -1772,6 +1971,10 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       } catch {
         // why: rollback policy itself must never mask the original error.
       }
+      if (activeTurnDraft) {
+        recordTurnTiming(runTiming, finalizeTurnTiming(activeTurnDraft));
+        activeTurnDraft = undefined;
+      }
       // Every failure carries its partial progress for observability.
       const partial = partialProgress(
         accumulatedUsage,
@@ -1779,7 +1982,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         allToolCalls,
         allToolResults,
         allSubagents,
-        lastResponse?.text
+        lastResponse?.text,
+        finalizeRunTiming(runTiming)
       );
       // Aborts always surface as AbortError, with all of the run's progress. The abort's own reason wins over the
       // cancelled provider stream's generic "Stream aborted", as in run().

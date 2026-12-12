@@ -1519,6 +1519,7 @@ export class Agent {
 
       const loopConfig = {
         agentName: this.name,
+        ...(mark ? { runId: mark.id } : {}),
         provider: resolved.provider,
         modelId: resolved.modelId,
         context: targetContext,
@@ -1627,6 +1628,7 @@ export class Agent {
 
     const loopConfig = {
       agentName: this.name,
+      ...(mark ? { runId: mark.id } : {}),
       provider: resolved.provider,
       modelId: resolved.modelId,
       context: targetContext,
