@@ -67,9 +67,10 @@ describe("a sub-agent written as data: the model", () => {
     expect(parent.tools.researcher!.description).toBe("Finds facts.");
     const res = await parent.run("go");
     const replies = await parent.waitForSubagents();
+    await parent.waitForIdle();
     expect(res.text).toBe("done");
     expect(replies.map((r) => r.text)).toEqual(["found it"]);
-    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "w"]);
+    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "p", "w"]);
   });
 
   it("runs on the saved or default worker model (sub_agent_model), not the main model, when nothing else is set", async () => {
@@ -77,8 +78,8 @@ describe("a sub-agent written as data: the model", () => {
     const { fn, seen } = scripted("researcher");
     const parent = new Agent({ ...lead, subagents: [researcher], fetch: fn });
     await parent.run("go");
-    await parent.waitForSubagents();
-    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "w"]);
+    await parent.waitForIdle();
+    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "p", "w"]);
   });
 
   it("uses its own model when it names one", async () => {
@@ -90,7 +91,8 @@ describe("a sub-agent written as data: the model", () => {
       fetch: fn,
     });
     await parent.run("go");
-    expect(seen.map((s) => s.model)).toEqual(["p", "x", "p"]);
+    await parent.waitForIdle();
+    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "p", "x"]);
   });
 
   it("fails at construction, naming the entry, when it has no model and no worker model exists", () => {
@@ -149,7 +151,8 @@ describe("a sub-agent written as data: what it takes from its parent", () => {
       fetch: fn,
     });
     await parent.run("go");
-    expect(seen.map((s) => [s.model, s.url.startsWith("https://other.test") ? "other" : "groq", s.auth])).toEqual([
+    await parent.waitForIdle();
+    expect(seen.slice(0, 3).map((s) => [s.model, s.url.startsWith("https://other.test") ? "other" : "groq", s.auth])).toEqual([
       ["p", "groq", "Bearer parent-key"],
       ["x", "other", "Bearer other-key"],
       ["p", "groq", "Bearer parent-key"],
@@ -157,9 +160,11 @@ describe("a sub-agent written as data: what it takes from its parent", () => {
     const same = scripted("same");
     const second = new Agent({ model: "groq/p", apiKey: "parent-key", subagents: [{ name: "same", description: "d", instructions: "i", model: "groq/w" }], fetch: same.fn });
     await second.run("go");
+    await second.waitForIdle();
     expect(same.seen.map((s) => [s.model, s.auth])).toEqual([
       ["p", "Bearer parent-key"],
       ["w", "Bearer parent-key"],
+      ["p", "Bearer parent-key"],
       ["p", "Bearer parent-key"],
     ]);
   });
@@ -190,13 +195,12 @@ describe("a sub-agent written as data: reports", () => {
   it("is listed in usageReport() as a fixed worker under its name, and the total matches the response", async () => {
     const { fn } = scripted("researcher");
     const parent = new Agent({ ...lead, dynamicSubagents: { enabled: false, model: "groq/w" }, subagents: [researcher], fetch: fn });
-    const res = await parent.run("go");
-    await parent.waitForSubagents();
-    expect(res.usage.totalTokens).toBe(2 * 15);
+    await parent.run("go");
+    await parent.waitForIdle();
     const report = parent.usageReport();
     expect(report.workers.map((w) => [w.id, w.status, w.turns])).toEqual([["researcher", "fixed", 1]]);
-    expect(report.total.turns).toBe(3);
-    expect(report.total.tokens.total).toBe(3 * 15);
+    expect(report.total.turns).toBe(4);
+    expect(report.total.tokens.total).toBe(4 * 15);
   });
 
   it("keeps working when its parent is itself a fixed worker (each call forks the parent and reuses the built sub-agent)", async () => {

@@ -154,12 +154,13 @@ describe("usageLimit: one cap for the whole chat", () => {
           ? reply(b, { text: "all done", tokens: 2 })
           : reply(b, { calls: [{ id: "c1", name: "subagents", args: { command: "spawn", name: "r", task: "go" } }], tokens: 2 });
     const mk = () =>
-      make(handler, { usageLimit: { maxTotalTokens: 12 }, persist: { dir: root }, dynamicSubagents: { model: "groq/w" } });
+      make(handler, { usageLimit: { maxTotalTokens: 14 }, persist: { dir: root }, dynamicSubagents: { model: "groq/w" } });
     const first = mk();
-    await first.agent.run("delegate"); // 2 + 6 + 2 = 10 < 12, saved (the worker's 6 lives in its own saved session)
+    await first.agent.run("delegate"); // 2 + 6 + 2 + 2 = 12 < 14, saved across restart
+    await first.agent.waitForIdle();
     const second = mk();
     second.agent.importSession(loadSessionDir(path.join(root, "chat1"))!.session);
-    await expect(second.agent.run("more")).rejects.toThrow(/Usage limit reached: 1[2-9] of 12/); // 10 saved + this turn (4)
+    await expect(second.agent.run("more")).rejects.toThrow(/Usage limit reached: 1[4-9] of 14/); // 12 saved + this turn (4)
   });
 
   it("without a usageLimit nothing is counted or checked; scheduled-style workers never get the chat's cap", async () => {

@@ -95,14 +95,16 @@ describe("worker lineage", () => {
       const helper = new Agent({ ...base, name: "helper", description: "h", model: "groq/h", fetch, subagents: [deep] });
       const root = new Agent({ ...base, model: "groq/p", sessionId: "lead", persist: { dir: rootDir }, fetch, subagents: [helper] });
       await root.run("go");
+      const firstRunId = root.runMarks[0]?.id;
       const [helperReply] = await root.waitForSubagents();
+      await root.waitForIdle();
       const helperRun = helperReply?.metadata.runId;
       const deepTask = BackgroundTaskStore.forSession(
         path.join(sessionDirFor(rootDir, "lead"), "workers"),
         helperReply!.metadata.sessionId!
       ).list()[0];
       const deepMeta = deepTask?.result?.metadata;
-      expect([deepMeta?.name, deepMeta?.parentRunId, deepMeta?.rootRunId]).toEqual(["deep", helperRun, lastRunId(root)]);
+      expect([deepMeta?.name, deepMeta?.parentRunId, deepMeta?.rootRunId]).toEqual(["deep", helperRun, firstRunId]);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
@@ -132,14 +134,16 @@ describe("worker lineage", () => {
         dynamicSubagents: { model: "groq/w", maxSpawn: 4 },
       });
       await root.run("go");
+      const firstRunId = root.runMarks[0]?.id;
       const [diggerReply] = await root.workers.waitAll();
+      await root.waitForIdle();
       const digger = diggerReply?.metadata;
       const diggerSessionDir = path.join(sessionDirFor(rootDir, "lead"), "workers", digger!.sessionId!);
       const deeperTask = BackgroundTaskStore.forSession(path.join(sessionDirFor(rootDir, "lead"), "workers"), digger!.sessionId!).list()[0];
       const deeper = deeperTask?.result?.metadata;
       expect(fs.existsSync(diggerSessionDir)).toBe(true);
-      expect([digger?.parentRunId, digger?.rootRunId]).toEqual([lastRunId(root), lastRunId(root)]);
-      expect([deeper?.parentRunId, deeper?.rootRunId]).toEqual([digger?.runId, lastRunId(root)]);
+      expect([digger?.parentRunId, digger?.rootRunId]).toEqual([firstRunId, firstRunId]);
+      expect([deeper?.parentRunId, deeper?.rootRunId]).toEqual([digger?.runId, firstRunId]);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }

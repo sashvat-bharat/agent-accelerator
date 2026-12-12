@@ -68,7 +68,7 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
     execute: async (a, ctx) => {
       if (ctx.signal?.aborted) throw abortErrorFor(ctx.signal, "Subagent call aborted");
       // Do not bind the background task's lifetime to the parent turn's abort signal; `agent.close()` cancels live workers.
-      const opts = { callId: ctx.toolCallId, onSubagentEvent: ctx.onSubagentEvent };
+      const opts = { callId: ctx.toolCallId, wake: true, onSubagentEvent: ctx.onSubagentEvent };
       const need = (field: "id" | "name" | "task"): string => {
         const value = a[field];
         if (!value?.trim()) {

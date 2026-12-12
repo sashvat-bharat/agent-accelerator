@@ -233,6 +233,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `turn.thinking` | The full reasoning text of a turn. Bus only. |
 | `agent.run_retry` | A failed run is being tried again (`attempt`, `of`, `delayMs`). |
 | `agent.resumed`, `agent.resume_failed` | A cut-off run was resumed, or resuming it (or a waiting prompt) failed. |
+| `agent.background_wake`, `agent.background_wake_failed` | An idle parent Agent automatically woke on completed background sub-agent work, or starting/running that wake turn failed. |
 | `agent.duplicate_request` | A `requestId` that was already submitted came again. |
 | `agent.request_id_reused` | The same `requestId` came with a different prompt. |
 | `agent.yield_continued` | An `onYield` hook continued the run. |

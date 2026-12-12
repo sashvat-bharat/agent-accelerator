@@ -144,6 +144,8 @@ interface AgentLoopConfig {
    * into `AgentResponse.parsed`. Agent-level only.
    */
   output?: unknown;
+  /** Settled background worker metadata attached to an automatic wake-up run. */
+  seedSubagents?: SubAgentExecutionMetadata[];
 }
 
 /**
@@ -1511,7 +1513,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
     // Tool progress hoisted so failures carry toolCalls/toolResults.
     const allToolCalls: ToolCallRecord[] = [];
     const allToolResults: ToolResultRecord[] = [];
-    const allSubagents: SubAgentExecutionMetadata[] = [];
+    const allSubagents: SubAgentExecutionMetadata[] = config.seedSubagents ? [...config.seedSubagents] : [];
     let toolsExecuted = false;
     try {
       await ensureModelCatalogFresh();

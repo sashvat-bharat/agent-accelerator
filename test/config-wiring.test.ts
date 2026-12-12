@@ -296,13 +296,14 @@ describe("budgets, limits and worker inheritance are enforced", () => {
           dynamicSubagents: { model: GOOGLE_MODEL },
           ...(budget ? { budget } : {}),
         });
-      // 3 (parent turn 1) + 3 (parent turn 2) + 3 (background worker) = 9 total across parent + worker.
+      // 3 (parent turn 1) + 3 (parent turn 2) + 3 (worker) + 3 (completion wake/steer turn) = 12 total.
       const agent = make({ maxTotalTokens: 100 });
       await agent.run("delegate");
+      await agent.waitForIdle();
       const [workerReply] = await agent.workers.waitAll();
       expect(workerReply?.metadata.usage.totalTokens).toBe(3);
-      expect(agent.usageReport().total.tokens.total).toBe(9);
-      expect(calls).toHaveLength(3); // every request, parent AND worker, went through the injected fetch
+      expect(agent.usageReport().total.tokens.total).toBe(12);
+      expect(calls).toHaveLength(4); // every request, parent, worker, and wake turn, went through the injected fetch
       clearInteractionChains();
       calls.length = 0;
       const err: any = await make({ maxTotalTokens: 5 })

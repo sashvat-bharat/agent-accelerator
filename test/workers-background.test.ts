@@ -179,10 +179,12 @@ describe("non-blocking dynamic workers and mid-run steer", () => {
     expect(JSON.stringify(workerBodies[1]?.messages)).toContain("probe-done");
     expect(JSON.stringify(workerBodies[1]?.messages)).toContain("Change X to Y now");
 
+    await agent.waitForIdle();
     const completedRec = store.get(activeTaskId);
-    expect(completedRec?.status).toBe("completed");
+    expect(completedRec?.status).toBe("delivered");
     expect(completedRec?.result?.text).toBe("final:Change X to Y now");
     expect(completedRec?.steers).toHaveLength(1);
+    agent.close();
   });
 
   it("cancels an active background worker via cancel() and records cancelled status durably", async () => {
@@ -331,12 +333,14 @@ describe("non-blocking dynamic workers and mid-run steer", () => {
     expect(JSON.stringify(fixedBodies[1]?.messages)).toContain("step-done");
     expect(JSON.stringify(fixedBodies[1]?.messages)).toContain("Programmatic steer D");
 
+    await lead.waitForIdle();
     // Once settled, fixed worker leaves `workers.list()`, unlocks its folder, and reports usage once under `fixedWorkerNodes` (never double-counted).
     expect(lead.workers.list().some((w) => w.id === fixedWorkerId)).toBe(false);
     expect(fs.existsSync(path.join(workerSessionDir, ".lock"))).toBe(false);
-    expect(store.get(taskId)?.status).toBe("completed");
+    expect(store.get(taskId)?.status).toBe("delivered");
     const report = lead.usageReport();
     expect(report.workers.map((w) => [w.id, w.status, w.turns])).toEqual([["analyst", "fixed", 2]]);
-    expect(report.total.turns).toBe(9); // 7 lead turns + 2 fixed worker turns, counted once
+    expect(report.total.turns).toBe(10); // 7 initial + 1 auto-wake lead turns + 2 fixed worker turns, counted once
+    lead.close();
   });
 });

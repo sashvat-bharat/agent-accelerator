@@ -102,10 +102,14 @@ export interface WorkerSteerResult {
   text: string;
 }
 
-/** Event emitted when a background dynamic worker settles (used by wake/delivery wiring). */
+/** Event emitted when a background worker settles (used by wake/delivery wiring). */
 export interface WorkerCompletionEvent {
   reply: WorkerReply;
   taskId: string;
+  workerName: string;
+  kind: "dynamic" | "fixed";
+  callId?: string;
+  wake?: boolean;
   record?: BackgroundTaskRecord;
   cancelled?: boolean;
 }
@@ -116,6 +120,8 @@ export interface WorkerCallOptions {
   signal?: AbortSignal;
   /** The calling tool call's id: makes the call exactly-once across a crash and replay (the `subagents` tool passes it). */
   callId?: string;
+  /** Set `true` to trigger automatic idle wake-up on the parent even when spawned outside a model tool call. */
+  wake?: boolean;
   /** Receives the worker's live text and thinking deltas. */
   onSubagentEvent?: (event: {
     trackingId: string;
@@ -455,6 +461,7 @@ export class WorkerRegistry {
       callId: req.callId,
       onSubagentEvent: req.onSubagentEvent,
       signal: req.signal,
+      wake: true,
       replayed: false,
       onSettle: async () => {
         if (ownsCopy) {
@@ -882,6 +889,7 @@ export class WorkerRegistry {
       callId: opts.callId,
       onSubagentEvent: opts.onSubagentEvent,
       signal: opts.signal,
+      wake: opts.wake,
       replayed: Boolean(replayed),
     });
   }
@@ -895,6 +903,7 @@ export class WorkerRegistry {
     callId?: string;
     onSubagentEvent?: WorkerCallOptions["onSubagentEvent"];
     signal?: AbortSignal;
+    wake?: boolean;
     replayed: boolean;
     onSettle?: () => Promise<void>;
   }): WorkerLaunch {
@@ -1049,7 +1058,16 @@ export class WorkerRegistry {
         if (entry.active === active) entry.active = undefined;
       }
       entry.lastReply = settledReply;
-      this.emitCompletion({ reply: settledReply, taskId, record, cancelled });
+      this.emitCompletion({
+        reply: settledReply,
+        taskId,
+        workerName: meta.name,
+        kind,
+        ...(params.callId ? { callId: params.callId } : {}),
+        ...(params.wake !== undefined ? { wake: params.wake } : {}),
+        record,
+        cancelled,
+      });
       return settledReply;
     })();
 

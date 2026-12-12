@@ -414,9 +414,10 @@ describe("the subagents tool", () => {
     const parentSecond = seen.filter((b) => b.model === "p")[1];
     const [result] = toolMessages(parentSecond);
     expect(result).toMatch(/^\[worker researcher-[0-9a-f]{8}\] started in background \(task researcher-[0-9a-f]{8}-[a-z0-9]+\)/);
+    await parent.waitForIdle();
     const [settled] = await parent.workers.waitAll();
     expect(settled?.text).toBe("worker says hi");
-    expect(parent.usageReport().total.tokens.total).toBe(12); // parent turn + parent turn + background worker turn
+    expect(parent.usageReport().total.tokens.total).toBe(16); // parent turn 1 + parent turn 2 + worker turn + wake/completion turn
     expect(parent.workers.list()).toHaveLength(1);
   });
 
@@ -434,8 +435,9 @@ describe("the subagents tool", () => {
     expect((await parent.workers.wait(id)).text).toBe("w:hello");
     const messaged = String(await run({ command: "message", id, task: "again" }));
     expect(messaged).toMatch(new RegExp(`^\\[worker ${id}\\] started in background`));
+    await parent.waitForIdle();
     expect((await parent.workers.wait(id)).text).toBe("w:again");
-    expect(String(await run({ command: "spawn", name: "bad", task: "x", history: 9 }))).toContain("from 1 to 1");
+    expect(String(await run({ command: "spawn", name: "bad", task: "x", history: 99 }))).toContain('use "none" or a whole number from 1 to');
 
     const listing = String(await run({ command: "list" }));
     expect(listing).toContain(`- ${id} (r) tools: lookup`);

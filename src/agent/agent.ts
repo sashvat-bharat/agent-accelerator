@@ -9,6 +9,8 @@ import type {
   Budget,
   BudgetState,
   InterruptedRun,
+  BackgroundWakeHandler,
+  BackgroundWakeInfo,
 } from "../types/agent.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { noop } from "../utils/noop.ts";
@@ -63,6 +65,8 @@ import { checkModelAllowed, importSessionInto } from "./agent-session.ts";
 import { doPersist, persistNow } from "./agent-persist.ts";
 import { listTrackedSubAgents, mergeSubagentTraces, trackSubAgent } from "./agent-tracking.ts";
 import { RunControl, isPiped, type QueuedPrompt } from "./run-control.ts";
+import { BackgroundWakeController } from "./background-wake.ts";
+import { BackgroundTaskStore } from "../session/background.ts";
 import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
 import { resolveHooks } from "./hooks.ts";
@@ -312,6 +316,8 @@ export class Agent {
   /** The resume in flight, so a second `resume()` returns the same promise. */
   private resuming?: Promise<AgentResponse | undefined>;
   private workerRegistry?: WorkerRegistry;
+  private readonly wakeListeners = new Set<BackgroundWakeHandler>();
+  private readonly wakeController: BackgroundWakeController;
   /** The workers that the per-call copies of this agent (as a fixed worker) started, as usage nodes; kept so `usageReport()` lists them. */
   private readonly copiedWorkers: UsageNode[] = [];
   /** What the per-call copies of this agent (as a fixed worker) spent; kept apart from its own calls, so a restored session never doubles them. */
@@ -485,6 +491,25 @@ export class Agent {
       },
       maxSteers: this.maxSteers,
     });
+    if (typeof config.onWake === "function") this.wakeListeners.add(config.onWake);
+    this.wakeController = new BackgroundWakeController({
+      get sessionId() {
+        return self.sessionId;
+      },
+      get isClosed() {
+        return self.closed;
+      },
+      get isWorker() {
+        return self.parentSessionId !== undefined;
+      },
+      prompts: this.prompts,
+      get hasActiveDefaultRun() {
+        return self.rc.current !== null && self.rc.current.sessionId === self.sessionId;
+      },
+      backgroundStore: () => this.backgroundTaskStore(),
+      injectBusyCompletion: (prompt) => this.injectBackgroundCompletion(prompt),
+      startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
+    });
     // Run limits (sub-agents inherit unless overridden).
     this.runLimits = resolveAgentLimits(config);
 
@@ -604,12 +629,41 @@ export class Agent {
 
   /** The persistent sub-agent workers of this agent: `spawn`, `message`, `steer`, `wait`, `waitAll`, `close`, `list`, `turns` (see `WorkerRegistry`). */
   get workers(): WorkerRegistry {
-    return (this.workerRegistry ??= new WorkerRegistry(this));
+    if (!this.workerRegistry) {
+      const reg = new WorkerRegistry(this);
+      reg.onCompletion((event) => this.wakeController.handleWorkerCompletion(event));
+      this.workerRegistry = reg;
+    }
+    return this.workerRegistry;
   }
 
   /** Waits until all active background sub-agents (both dynamic and fixed) finish and returns their settled replies. */
   waitForSubagents(): Promise<WorkerReply[]> {
     return this.workerRegistry ? this.workerRegistry.waitAll() : Promise.resolve([]);
+  }
+
+  /** Subscribes to automatic idle wake-up streams triggered when background sub-agent work settles. Returns an unsubscribe function. */
+  onWake(handler: BackgroundWakeHandler): () => void {
+    this.wakeListeners.add(handler);
+    return () => {
+      this.wakeListeners.delete(handler);
+    };
+  }
+
+  /** Waits until active runs, queued follow-ups, background sub-agents, and automatic wake turns have all settled. */
+  async waitForIdle(): Promise<void> {
+    for (;;) {
+      await this.waitForSubagents();
+      if (this.rc.current) {
+        await this.rc.current.runPromise.catch(noop);
+        continue;
+      }
+      if (this.rc.queue.length > 0 || this.wakeController.hasPending()) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        continue;
+      }
+      break;
+    }
   }
 
   /** The scheduled actions of this agent's home: `create`, `list`, `update`, `run`, `skip`, `delete` (see `ScheduledActions`). */
@@ -645,6 +699,7 @@ export class Agent {
 
   /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
   leaveSession(sessionId: string): void {
+    this.wakeController.cancelPending();
     this.workerRegistry?.closeLive();
     this.workerRegistry = undefined;
     const dir = this.persistFolderFor(sessionId);
@@ -669,6 +724,7 @@ export class Agent {
     if (this.closed) return;
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
+    this.wakeController.cancelPending();
     this.rc.closeAll(abortError("Agent closed"));
     this.workerRegistry?.closeLive();
     const dir = this.persistFolderFor(this.sessionId);
@@ -1651,8 +1707,48 @@ export class Agent {
     return task;
   }
 
+  // Returns `<session>/background/` store when the default session persists to a folder; in: wakeController, out: store or undefined.
+  private backgroundTaskStore(): BackgroundTaskStore | undefined {
+    const dir = this.persistConfig?.dir;
+    if (!dir || this.stateless) return undefined;
+    try {
+      return BackgroundTaskStore.forSession(dir, this.sessionId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Injects settled background worker output into the active default-session steerInbox without mutating prefix history; in: wakeController, out: boolean.
+  private injectBackgroundCompletion(prompt: string): boolean {
+    const active = this.rc.current;
+    if (!active || active.sessionId !== this.sessionId) return false;
+    void this.rc.steerInto(active, prompt);
+    return true;
+  }
+
+  // Starts an automatic idle wake-up streaming turn with appended completion text and notifies `onWake` listeners synchronously; in: wakeController, out: stream.
+  private startBackgroundWakeTurn(
+    prompt: string,
+    metadata: SubAgentExecutionMetadata[],
+    info: BackgroundWakeInfo
+  ): AssistantMessageEventStream {
+    const stream = this.startStreamingRun(prompt, undefined, metadata);
+    for (const listener of [...this.wakeListeners]) {
+      try {
+        listener(stream, info);
+      } catch {
+        // why: an application wake listener error must not derail the wake turn itself.
+      }
+    }
+    return stream;
+  }
+
   // Starts one streaming run: validates the model and thinking level synchronously, adds the prompt, builds the loop config and returns the loop's event stream, recording the run ending when it settles; in: stream()/pumpQueue, out: an AssistantMessageEventStream.
-  private startStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream {
+  private startStreamingRun(
+    prompt: string | ContentPart[],
+    options?: AgentRunOptions,
+    seedSubagents?: SubAgentExecutionMetadata[]
+  ): AssistantMessageEventStream {
     const resolved = resolveModel(this.modelStringOrSpec);
     const effectiveLevel = levelOfThinking(options?.thinking) || this.thinkingConfig?.level;
     if (effectiveLevel) {
@@ -1700,6 +1796,7 @@ export class Agent {
       prompts: this.prompts,
       ...(this.hooks ? { hooks: this.hooks } : {}),
       ...(this.output !== undefined ? { output: this.output } : {}),
+      ...(seedSubagents && seedSubagents.length > 0 ? { seedSubagents } : {}),
     };
 
     const s = streamAgentLoop(loopConfig);
