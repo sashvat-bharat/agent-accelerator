@@ -138,14 +138,30 @@ const INTERNAL: Record<string, string[]> = {
   ],
   "second names for the same thing (1.0 keeps one name each)": ["WhenBusyMode"],
 };
-// The most names the barrel may export (values and types). Lower it whenever names are removed. 233 since 1.0.0: `WhenBusyMode` (the same type as `MidSessionMode`) left.
-const MAX_NAMES = 233;
+// The most names the barrel may export (values and types). Lower it whenever names are removed. 248 in 1.5.0 (+15: background workers/wake + timing trace APIs).
+const MAX_NAMES = 248;
 
 describe("the public surface", () => {
   it("reads the barrel (the check itself works)", () => {
     const all = new Set(names.map((n) => n.name));
     expect(names.length).toBeGreaterThan(200);
-    for (const expected of ["Agent", "tool", "generateImage", "loadSessionDir", "UsageReport"]) expect(all.has(expected)).toBe(true);
+    for (const expected of [
+      "Agent",
+      "tool",
+      "generateImage",
+      "loadSessionDir",
+      "UsageReport",
+      "BackgroundTaskStore",
+      "BackgroundWakeInfo",
+      "WorkerLaunch",
+      "WorkerSteerResult",
+      "RunTimingTrace",
+      "TurnTimingTrace",
+      "ToolCallTimingTrace",
+      "SubagentTimingRef",
+    ]) {
+      expect(all.has(expected)).toBe(true);
+    }
   });
 
   it("exports no name twice", () => {

@@ -5,10 +5,10 @@ import * as path from "node:path";
 import {
   Agent,
   type AgentResponse,
+  type BackgroundWakeInfo,
   type StreamEvent,
   telemetryBus,
 } from "../src/index.ts";
-import type { BackgroundWakeInfo } from "../src/types/agent.ts";
 import { buildDynamicWorkerConfig, buildSubAgentConfig } from "../src/agent/worker.ts";
 import { clearInteractionChains } from "../src/providers/google.ts";
 import { clearSessionRouting } from "../src/providers.ts";

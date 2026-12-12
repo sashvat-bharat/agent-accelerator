@@ -2,9 +2,7 @@ import { describe, it, expect, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Agent } from "../src/index.ts";
-import { BackgroundTaskStore } from "../src/session/background.ts";
-import type { BackgroundWakeInfo } from "../src/types/agent.ts";
+import { Agent, BackgroundTaskStore, type BackgroundWakeInfo } from "../src/index.ts";
 import { sseFrame } from "./helpers.ts";
 
 const roots: string[] = [];
