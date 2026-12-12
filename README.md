@@ -120,7 +120,7 @@ bun run update-models   # once: downloads the model catalog cache
 bun run typecheck       # tsc over everything, then over src/ with isolatedDeclarations
 bun run lint            # Biome: 0 errors required
 bun run format          # Biome formatter
-bun test                # the whole suite, fully mocked, no network
+bun test --parallel     # the whole suite, fully mocked, no network
 bun run docs:check      # links, anchors and every docs example
 ```
 

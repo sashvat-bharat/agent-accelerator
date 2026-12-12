@@ -50,13 +50,13 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.src.json",
     "lint": "biome lint src examples",
     "format": "biome format --write src examples",
-    "test": "bun test test/",
+    "test": "bun test --parallel",
     "update-models": "bun src/update-models.ts",
     "fetch-latest-provider-docs": "bun references/documentations/fetch-latest.ts",
     "bench": "bun bench/memory.ts",
     "docs:dev": "bun run --cwd website dev",
     "docs:build": "bun run --cwd website build",
-    "docs:check": "bun test test/docs.test.ts"
+    "docs:check": "bun test --parallel test/docs.test.ts"
   },
   "peerDependencies": {
     "zod": "^4.4.3"
