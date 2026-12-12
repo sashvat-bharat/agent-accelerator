@@ -618,7 +618,9 @@ async function applyAfterTool(
       next.result = isSubagentResult(result.result)
         ? makeSubagentResult(
             typeof decision.result === "string" ? decision.result : String(JSON.stringify(decision.result)),
-            result.result._subagentMetadata
+            result.result._subagentMetadata,
+            result.result.isError === true,
+            result.result._background
           )
         : decision.result;
       delete next.parts; // a replaced result never sends the old pictures (a hook that redacts a result redacts them too)
@@ -678,7 +680,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     let concurrencyWaitMs: number | undefined;
     const attemptTimings: ToolAttemptTiming[] = [];
     let resolvedName = call.name;
-    const buildTiming = (status: ToolCallStatus): ToolCallTimingTrace => ({
+    const buildTiming = (status: ToolCallStatus, backgroundTaskId?: string): ToolCallTimingTrace => ({
       id: call.id,
       name: resolvedName,
       startedAt: startTime,
@@ -688,6 +690,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       ...(concurrencyWaitMs !== undefined ? { concurrencyWaitMs: roundDurationMs(concurrencyWaitMs) } : {}),
       attempts: attemptTimings,
       status,
+      ...(backgroundTaskId ? { backgroundTaskId } : {}),
     });
     // Every lifecycle step goes to the telemetry bus AND this call's log file.
     const trace = (phase: string, level: "info" | "warn" | "error", data: Record<string, unknown> = {}): void => {
@@ -981,6 +984,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       // Branded delegation envelopes pass through untouched: JSON-safing would
       // strip the (symbol) brand the loop needs to trust their metadata.
       if (isSubagentResult(rawResult)) {
+        const bg = rawResult._background;
         finishOk(rawResult.xml.length);
         return {
           id: call.id,
@@ -988,7 +992,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           result: rawResult,
           isError: rawResult.isError === true,
           durationMs: elapsedMs(executionStartTime),
-          timing: buildTiming("succeeded"),
+          timing: buildTiming(bg?.status === "running" ? "background_started" : "succeeded", bg?.taskId),
         };
       }
       // Nested error stacks / absolute paths never reach model context.

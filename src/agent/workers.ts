@@ -97,6 +97,7 @@ export interface WorkerLaunch {
 /** Confirmation returned when a running worker is steered mid-turn. */
 export interface WorkerSteerResult {
   id: string;
+  name: string;
   taskId: string;
   status: "steered";
   text: string;
@@ -651,6 +652,7 @@ export class WorkerRegistry {
     }
     return {
       id: entry.meta.id,
+      name: entry.meta.name,
       taskId,
       status: "steered",
       text: `Steered worker ${entry.meta.id} (task ${taskId}).`,
@@ -1218,6 +1220,8 @@ export class WorkerRegistry {
           }
         }
         live.fail(message);
+        const partialTiming = (err as { partial?: { timing?: import("../types/timing.ts").RunTimingTrace } })?.partial
+          ?.timing;
         const errorText = `Error in worker ${meta.id}: ${message}`;
         const metadata = workerMetadata({
           ...lineage,
@@ -1225,11 +1229,15 @@ export class WorkerRegistry {
           error: message,
           errorText,
           steps: live.steps(),
+          ...(partialTiming ? { timing: partialTiming } : {}),
         });
         if (this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
         record = cancelled
-          ? store?.markCancelled(taskId, { error: message })
-          : store?.markFailed(taskId, message, { result: { text: errorText, metadata } });
+          ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })
+          : store?.markFailed(taskId, message, {
+              result: { text: errorText, metadata },
+              ...(partialTiming ? { timing: partialTiming } : {}),
+            });
         settledReply = { id: meta.id, taskId, text: errorText, error: message, metadata };
       } finally {
         params.signal?.removeEventListener("abort", onExternalAbort);

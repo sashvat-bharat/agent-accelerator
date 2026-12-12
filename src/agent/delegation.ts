@@ -416,6 +416,8 @@ export function workerMetadata(a: {
   /** Text reported for a failed run; default `Error in NAME: message`. */
   errorText?: string;
   steps?: SubAgentStep[];
+  /** Optional partial timing trace collected before a worker failure or cancellation. */
+  timing?: import("../types/timing.ts").RunTimingTrace;
   runId: string;
   turnId: string;
   parentRunId?: string;
@@ -444,6 +446,7 @@ export function workerMetadata(a: {
         text: r.text,
         thinking: r.thinking,
         toolCalls: r.toolCalls,
+        ...(r.timing ? { timing: r.timing } : {}),
         raw: r.raw,
         isError: false,
       }
@@ -454,6 +457,7 @@ export function workerMetadata(a: {
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         turns: 0,
         text: a.errorText ?? `Error in ${a.name}: ${a.error}`,
+        ...(a.timing ? { timing: a.timing } : {}),
         isError: true,
         error: a.error,
       };
@@ -632,7 +636,12 @@ export function agentToTool(
         if (typeof id === "string" && id.trim().length > 0) {
           try {
             const steered = registry.steer(id.trim(), task);
-            return makeSubagentResult(`[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`, []);
+            return makeSubagentResult(`[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`, [], false, {
+              taskId: steered.taskId,
+              workerId: steered.id,
+              workerName: steered.name,
+              status: "steered",
+            });
           } catch (err) {
             if (err instanceof ValidationError) return makeSubagentResult(`Error: ${err.message}`, [], true);
             throw err;
@@ -647,19 +656,28 @@ export function agentToTool(
             callId: ctx?.toolCallId,
             onSubagentEvent: ctx?.onSubagentEvent,
           });
+          const bg = {
+            taskId: launch.taskId,
+            workerId: launch.id,
+            workerName: launch.name,
+            status: launch.status,
+          } as const;
           if (launch.status === "completed") {
-            return makeSubagentResult(launch.text, launch.metadata ? [launch.metadata] : []);
+            return makeSubagentResult(launch.text, launch.metadata ? [launch.metadata] : [], false, bg);
           }
           if (launch.status === "failed") {
             return makeSubagentResult(
               `Error in ${name}: ${launch.error ?? launch.text}`,
               launch.metadata ? [launch.metadata] : [],
-              true
+              true,
+              bg
             );
           }
           return makeSubagentResult(
             `[worker ${launch.id}] started in background (task ${launch.taskId}). Reply to the user now; the result will be delivered when ready, or steer it mid-run with ${name}({ id: "${launch.id}", task: "..." }).`,
-            []
+            [],
+            false,
+            bg
           );
         } catch (err) {
           if (err instanceof ValidationError) return makeSubagentResult(`Error: ${err.message}`, [], true);

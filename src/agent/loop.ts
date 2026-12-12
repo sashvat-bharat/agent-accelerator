@@ -35,7 +35,7 @@ import {
 } from "../tools/executor.ts";
 import { getModelFromCatalog, ensureModelCatalogFresh, validateModelThinking } from "../models/catalog.ts";
 import { enforceFileAccess } from "../utils/safe-io.ts";
-import { isSubagentResult, normalizeSubagentMetadata } from "../tools/subagent-result.ts";
+import { isSubagentResult, normalizeSubagentMetadata, type SubagentBackgroundRef } from "../tools/subagent-result.ts";
 import { BudgetExceededError, TimeoutError, ToolError } from "../types/errors.ts";
 import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { previewPrompt } from "../utils/session.ts";
@@ -614,7 +614,11 @@ export function accumulateUsage(target: TokenUsage, source: TokenUsage, spec?: M
 }
 
 // Turns a tool result into what the model sees: a branded delegation envelope becomes its text and yields validated worker metadata, anything else passes through; in: executed results, out: history + usage roll-up.
-function sanitizeToolResult(r: ToolResultRecord): { sanitized: ToolResultRecord; metas: SubAgentExecutionMetadata[] } {
+function sanitizeToolResult(r: ToolResultRecord): {
+  sanitized: ToolResultRecord;
+  metas: SubAgentExecutionMetadata[];
+  background?: SubagentBackgroundRef;
+} {
   // Only SDK-branded delegation envelopes are trusted. A plain object that
   // merely carries a `_subagentMetadata` key (e.g. scraped JSON) is ordinary
   // tool output: it must not replace what the model sees or touch billing.
@@ -623,6 +627,7 @@ function sanitizeToolResult(r: ToolResultRecord): { sanitized: ToolResultRecord;
     return {
       sanitized: { ...r, result: xml },
       metas: normalizeSubagentMetadata(r.result._subagentMetadata),
+      background: r.result._background,
     };
   }
   return { sanitized: r, metas: [] };
@@ -815,7 +820,17 @@ function rollUpToolResults(
 ): ToolResultRecord[] {
   const sanitizedResults: ToolResultRecord[] = [];
   for (const r of results) {
-    const { sanitized, metas } = sanitizeToolResult(r);
+    const { sanitized, metas, background } = sanitizeToolResult(r);
+    if (background?.status === "running") {
+      subagentTimings?.push({
+        workerId: background.workerId,
+        taskId: background.taskId,
+        name: background.workerName,
+        startedAt: r.timing?.startedAt ?? Date.now(),
+        launchDurationMs: r.timing?.durationMs ?? r.durationMs ?? 0,
+        status: "running",
+      });
+    }
     if (metas.length > 0) {
       allSubagents.push(...metas);
       for (const s of metas) {
@@ -827,19 +842,26 @@ function rollUpToolResults(
         accumulateUsage(accumulated, s.usage, subagentSpec);
         config.enforceBudget?.(s.usage);
         onWorker?.(s, r.id);
-        const endedAt = Date.now();
-        subagentTimings?.push({
-          workerId: s.trackingId ?? s.name,
-          name: s.name,
-          startedAt: Math.max(0, endedAt - s.durationMs),
-          endedAt,
-          launchDurationMs: 0,
-          durationMs: s.durationMs,
-          ...(s.timing
-            ? { thinkingMs: s.timing.totalThinkingMs, outputMs: s.timing.totalOutputMs, toolsMs: s.timing.totalToolsMs }
-            : {}),
-          status: s.isError ? "failed" : "completed",
-        });
+        if (background?.status !== "running") {
+          const endedAt = Date.now();
+          subagentTimings?.push({
+            workerId: background?.workerId ?? s.trackingId ?? s.name,
+            ...(background?.taskId ? { taskId: background.taskId } : {}),
+            name: s.name,
+            startedAt: Math.max(0, endedAt - s.durationMs),
+            endedAt,
+            launchDurationMs: background ? (r.timing?.durationMs ?? 0) : 0,
+            durationMs: s.durationMs,
+            ...(s.timing
+              ? {
+                  thinkingMs: s.timing.totalThinkingMs,
+                  outputMs: s.timing.totalOutputMs,
+                  toolsMs: s.timing.totalToolsMs,
+                }
+              : {}),
+            status: s.isError ? "failed" : "completed",
+          });
+        }
       }
     }
     sanitizedResults.push(sanitized);

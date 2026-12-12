@@ -25,15 +25,15 @@ import {
 } from "../types/core.ts";
 import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
-import type { RunTimingTrace, TurnTimingTrace } from "../types/timing.ts";
-import { summarizeRunTiming } from "../session/timing.ts";
+import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace } from "../types/timing.ts";
+import { roundDurationMs, summarizeRunTiming } from "../session/timing.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext, deepCloneValue } from "./context.ts";
 import { resolveModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
 import { createSubagentsTool } from "./subagents-tool.ts";
-import { type WorkerReply, WorkerRegistry, savedSpend } from "./workers.ts";
+import { type WorkerCompletionEvent, type WorkerReply, WorkerRegistry, savedSpend } from "./workers.ts";
 import {
   buildSubAgentConfig,
   DEFAULT_MAX_DEPTH,
@@ -632,7 +632,10 @@ export class Agent {
   get workers(): WorkerRegistry {
     if (!this.workerRegistry) {
       const reg = new WorkerRegistry(this);
-      reg.onCompletion((event) => this.wakeController.handleWorkerCompletion(event));
+      reg.onCompletion((event) => {
+        this.recordWorkerTimingCompletion(event);
+        this.wakeController.handleWorkerCompletion(event);
+      });
       this.workerRegistry = reg;
     }
     return this.workerRegistry;
@@ -1096,11 +1099,89 @@ export class Agent {
     this.persistNow();
   }
 
+  // Updates the launching run mark's matching `SubagentTimingRef` when a background worker settles and persists the updated trace; in: workers.onCompletion, out: updated mark.timing + disk.
+  private recordWorkerTimingCompletion(event: WorkerCompletionEvent): void {
+    const timing = event.record?.timing ?? event.reply.metadata.timing;
+    const status: SubagentTimingRef["status"] = event.cancelled
+      ? "cancelled"
+      : event.reply.error
+        ? "failed"
+        : "completed";
+    const durationMs = roundDurationMs(timing?.durationMs ?? event.reply.metadata.durationMs);
+    const endedAt = timing?.endedAt ?? event.record?.finishedAt ?? Date.now();
+    const thinkingMs = timing ? roundDurationMs(timing.totalThinkingMs) : undefined;
+    const outputMs = timing ? roundDurationMs(timing.totalOutputMs) : undefined;
+    const toolsMs = timing ? roundDurationMs(timing.totalToolsMs) : undefined;
+
+    for (let i = this.runMarks.length - 1; i >= 0; i--) {
+      const mark = this.runMarks[i];
+      const runTiming = mark?.timing;
+      if (!mark || !runTiming) continue;
+      let matched = false;
+      const updatedTurns = runTiming.turns.map((turn) => {
+        if (!turn.subagents.some((s) => s.taskId === event.taskId)) return turn;
+        matched = true;
+        return {
+          ...turn,
+          subagents: turn.subagents.map((s) =>
+            s.taskId !== event.taskId
+              ? s
+              : {
+                  ...s,
+                  endedAt,
+                  durationMs,
+                  ...(thinkingMs !== undefined ? { thinkingMs } : {}),
+                  ...(outputMs !== undefined ? { outputMs } : {}),
+                  ...(toolsMs !== undefined ? { toolsMs } : {}),
+                  status,
+                }
+          ),
+        };
+      });
+      if (!matched) continue;
+      mark.timing = summarizeRunTiming(updatedTurns, {
+        runId: runTiming.runId ?? mark.id,
+        sessionId: runTiming.sessionId ?? this.sessionId,
+        startedAt: runTiming.startedAt,
+        endedAt: runTiming.endedAt,
+        durationMs: runTiming.durationMs,
+        ...(runTiming.setupMs !== undefined ? { setupMs: runTiming.setupMs } : {}),
+      });
+      this.persistNow();
+      return;
+    }
+  }
+
   // Closes a run's mark with how it ended and saves that at once (not on the next tick), so the disk is up to date when `await run()` returns; in: the run's promise handlers, out: runMarks + journal.
   private endRun(mark: SessionRunMark | undefined, status: SessionRunEnd, timing?: RunTimingTrace): void {
     if (!mark) return;
     if (!mark.end) mark.end = status;
-    if (timing) mark.timing = timing;
+    if (timing) {
+      const settledByTask = new Map<string, SubagentTimingRef>();
+      for (const t of mark.timing?.turns ?? []) {
+        for (const s of t.subagents) {
+          if (s.taskId && s.status !== "running") settledByTask.set(s.taskId, s);
+        }
+      }
+      if (settledByTask.size === 0) {
+        mark.timing = timing;
+      } else {
+        const mergedTurns = timing.turns.map((t) => ({
+          ...t,
+          subagents: t.subagents.map((s) =>
+            s.taskId && s.status === "running" ? (settledByTask.get(s.taskId) ?? s) : s
+          ),
+        }));
+        mark.timing = summarizeRunTiming(mergedTurns, {
+          runId: timing.runId ?? mark.id,
+          sessionId: timing.sessionId ?? this.sessionId,
+          startedAt: timing.startedAt,
+          endedAt: timing.endedAt,
+          durationMs: timing.durationMs,
+          ...(timing.setupMs !== undefined ? { setupMs: timing.setupMs } : {}),
+        });
+      }
+    }
     if (this.activeMark === mark) this.activeMark = undefined;
     this.doPersist();
   }

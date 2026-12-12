@@ -67,8 +67,8 @@ export class SessionJournal {
   private fixed = "";
   /** Run ids whose ending is on disk. */
   private readonly endsOnDisk = new Set<string>();
-  /** How many turns' timing records have been written for each run id. */
-  private readonly timingCounts = new Map<string, number>();
+  /** Per-run map of turn number -> last turn timing reference already written to disk. */
+  private readonly timingsOnDisk = new Map<string, Map<number, unknown>>();
   /** How many of the current run's finished tool results are on disk, and the last one. */
   private toolCount = 0;
   private lastTool: unknown;
@@ -99,9 +99,11 @@ export class SessionJournal {
       records.push(JSON.stringify({ t: "run", id: runs[r]!.id, i: runs[r]!.i, at: runs[r]!.at }));
     for (const mark of runs) {
       const turns = mark.timing?.turns ?? [];
-      const seen = this.timingCounts.get(mark.id) ?? 0;
-      for (let t = seen; t < turns.length; t++) {
-        records.push(JSON.stringify({ t: "timing", id: mark.id, turn: turns[t] }));
+      const sent = this.timingsOnDisk.get(mark.id);
+      for (const turn of turns) {
+        if (sent?.get(turn.turn) !== turn) {
+          records.push(JSON.stringify({ t: "timing", id: mark.id, turn }));
+        }
       }
     }
     for (const mark of runs) {
@@ -151,7 +153,11 @@ export class SessionJournal {
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
     for (const mark of runs) {
-      this.timingCounts.set(mark.id, mark.timing?.turns.length ?? 0);
+      if (mark.timing?.turns.length) {
+        const sent = new Map<number, unknown>();
+        for (const turn of mark.timing.turns) sent.set(turn.turn, turn);
+        this.timingsOnDisk.set(mark.id, sent);
+      }
       if (mark.end) this.endsOnDisk.add(mark.id);
     }
     this.lines += records.length;
@@ -191,9 +197,13 @@ export class SessionJournal {
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
     this.endsOnDisk.clear();
-    this.timingCounts.clear();
+    this.timingsOnDisk.clear();
     for (const mark of agent.runMarks ?? []) {
-      this.timingCounts.set(mark.id, mark.timing?.turns.length ?? 0);
+      if (mark.timing?.turns.length) {
+        const sent = new Map<number, unknown>();
+        for (const turn of mark.timing.turns) sent.set(turn.turn, turn);
+        this.timingsOnDisk.set(mark.id, sent);
+      }
       if (mark.end) this.endsOnDisk.add(mark.id); // the snapshot holds them
     }
     this.bytes = 0;

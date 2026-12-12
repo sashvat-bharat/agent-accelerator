@@ -15,17 +15,25 @@ const COMMANDS = ["spawn", "message", "steer", "close", "list"] as const;
 
 // Turns a background launch or finished crash-replay into tool output; in: WorkerLaunch + prompts, out: branded result.
 function asLaunchResult(launch: WorkerLaunch, prompts: Prompts): ReturnType<typeof makeSubagentResult> {
+  const bg = {
+    taskId: launch.taskId,
+    workerId: launch.id,
+    workerName: launch.name,
+    status: launch.status,
+  } as const;
   if (launch.status === "completed") {
     const text = fillPrompt(prompts.workerReplied, { id: launch.id, text: launch.text });
-    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : []);
+    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : [], false, bg);
   }
   if (launch.status === "failed") {
     const text = fillPrompt(prompts.workerFailed, { id: launch.id, reason: launch.error ?? launch.text });
-    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : []);
+    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : [], false, bg);
   }
   return makeSubagentResult(
     `[worker ${launch.id}] started in background (task ${launch.taskId}). Reply to the user now; the result will be delivered when ready, or use command "steer" to redirect it mid-run.`,
-    []
+    [],
+    false,
+    bg
   );
 }
 
@@ -101,7 +109,12 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
             return asLaunchResult(await agent.workers.message(need("id"), need("task"), opts), agent.prompts);
           case "steer": {
             const steered = agent.workers.steer(need("id"), need("task"));
-            return `[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`;
+            return makeSubagentResult(`[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`, [], false, {
+              taskId: steered.taskId,
+              workerId: steered.id,
+              workerName: steered.name,
+              status: "steered",
+            });
           }
           case "close":
             return `Worker ${agent.workers.close(need("id")).id} closed.`;
