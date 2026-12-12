@@ -2,6 +2,20 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.5.0
+
+1.5.0 is an additive feature release under `1.x` semantic versioning ([Versioning](versioning.md)). No options or public names were removed, while sub-agent orchestration and session diagnostics gained two major capabilities:
+
+- **Non-blocking background sub-agents with mid-run steering and automatic idle wake-up.**
+  - Both fixed (`subagents: [...]`) and dynamic (`subagents` tool / `agent.workers`) sub-agents now launch asynchronously in the background by default and return a launch confirmation (`[worker <id>] started in background (task <taskId>).`) so user conversation with the main agent never blocks.
+  - Programmatic callers of `agent.workers.spawn` and `agent.workers.message` receive a `WorkerLaunch` immediately; call `await agent.workers.wait(launch.id)` or `await agent.workers.waitAll()` / `await agent.waitForSubagents()` when waiting explicitly, or subscribe with `AgentConfig.onWake` / `agent.onWake((stream, info) => ...)` and `await agent.waitForIdle()` to let the parent wake automatically when workers settle.
+  - Redirect active workers mid-turn with `subagents({ command: "steer", id, task })`, `<fixedWorker>({ id, task })`, or `agent.workers.steer(id, text)`.
+  - Durable background state persists under `<session>/background/<taskId>.json` (`BackgroundTaskStore`), surviving crashes and `SIGKILL` restarts for wake-enabled workers and undelivered results (`{ wake: true }`).
+  - System prompts, tool lists, earlier turn messages, and Google Interactions `previous_interaction_id` chains stay append-only so prompt caches stay hot; `"implicit"` `cache` propagates to all workers and explicit TTLs propagate on matching providers.
+- **Full per-turn and per-action timing traces (`res.timing`, `agent.timings()`).**
+  - Every `AgentResponse`, `err.partial`, `AgentTurnEvent`, `ToolResultRecord`, `SubAgentExecutionMetadata`, and `BackgroundTaskRecord` carries monotonic timings (`RunTimingTrace`, `TurnTimingTrace`, `ToolCallTimingTrace`, `SubagentTimingRef`) measuring setup, hooks, concurrency waits, first byte, thinking, output, tool attempts (`backgroundTaskId`), and settled worker breakdown.
+  - Per-turn timing appends to `journal.ndjson` and rolls up into `session.json`, exposed via `agent.timings()`.
+
 ## Upgrading to 1.0.0
 
 1.0.0 is the first stable release: from here on, a minor or patch release never breaks code written for `1.x` ([Versioning](versioning.md)). Before making that promise, it removes what was kept only for older code. Every option has one name, saved sessions and folder locks are read in today's format only, the SDK prints nothing, and a few types lose fields that were never set or that repeated another field. Nothing new was added. The changes, in this order:

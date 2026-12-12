@@ -26,8 +26,8 @@ export function isBrowserRuntime(): boolean {
 
 let cachedSdkVersion: string | undefined;
 
-// The SDK's own version from its package.json, read once on first use (importing the JSON would cost memory at startup; never the host app's `npm_package_version`); "unknown" when the file or `node:fs` is not there; in: buildSessionHeaders, out: a version string.
-function sdkVersion(): string {
+/** Reads the SDK's own version once from its package.json (never the host app's `npm_package_version`); in: buildSessionHeaders and catalog-cache, out: a version string. */
+export function sdkVersion(): string {
   if (cachedSdkVersion !== undefined) return cachedSdkVersion;
   let version = "unknown";
   try {

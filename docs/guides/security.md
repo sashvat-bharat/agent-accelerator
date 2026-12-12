@@ -27,7 +27,7 @@
 
 ## Known limitations
 
-The SDK is before version 1.0. Be aware of these:
+Current limits in `1.x`:
 
 - **One process per session folder.** A saved session is locked. A second process that opens the same session fails fast with a `ConfigError`. A lock left by a killed process is taken over. Local disks only. See [Sessions](sessions.md#one-process-per-session).
 - **Durable writes.** Files are written with `fsync`, a `.bak` copy and an atomic rename, so a crash or power cut never leaves a half-written file. Telemetry files are appended without `fsync`.
