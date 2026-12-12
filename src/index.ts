@@ -29,7 +29,16 @@ export {
   agentToTool,
 } from "./agent/delegation.ts";
 export type { AgentAsToolTarget, SubAgentTrace } from "./agent/delegation.ts";
-export type { WorkerRegistry, WorkerSpec, WorkerInfo, WorkerReply, WorkerCallOptions } from "./agent/workers.ts";
+export type {
+  WorkerRegistry,
+  WorkerSpec,
+  WorkerInfo,
+  WorkerLaunch,
+  WorkerSteerResult,
+  WorkerCompletionEvent,
+  WorkerReply,
+  WorkerCallOptions,
+} from "./agent/workers.ts";
 
 // Scheduled actions: dynamic sub-agents that run later and save their answer to a file (use `agent.scheduled`)
 export type { ScheduledActions } from "./scheduler/scheduler.ts";
@@ -202,6 +211,8 @@ export {
   findLatestSessionDir,
   sessionDirFor,
 } from "./session/store.ts";
+export { BackgroundTaskStore } from "./session/background.ts";
+export type { BackgroundTaskRecord, BackgroundTaskStatus, BackgroundTaskKind } from "./types/background.ts";
 export type { UsageReport, UsageLine, UsageTotals, AgentUsage, WorkerUsage, CostSource } from "./session/usage.ts";
 export type {
   SessionLimits,
@@ -272,6 +283,8 @@ export type {
   AgentConfig,
   AgentRunOptions,
   AgentTurnEvent,
+  BackgroundWakeInfo,
+  BackgroundWakeHandler,
   DynamicSubagentsConfig,
   SubAgentSpec,
   MidSessionConfig,
@@ -286,6 +299,14 @@ export type {
   SubAgentRunIds,
   InterruptedRun,
 } from "./types/agent.ts";
+export type {
+  RunTimingTrace,
+  TurnTimingTrace,
+  ToolCallTimingTrace,
+  ToolAttemptTiming,
+  ToolCallStatus,
+  SubagentTimingRef,
+} from "./types/timing.ts";
 
 // Minimalist core: harness modules (RLM/RSI, OTel, CLI doctor,
 // context-ops, run-tree/record, session-store) live in userland.

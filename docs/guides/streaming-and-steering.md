@@ -77,6 +77,32 @@ console.log((await next).text); // its own run and response
 - `stream(prompt, { enqueue: "steer" })` returns a stream of its own. Once the steer joins the run, it carries the run's events, starting with `steer_injected`, and ends with that run's response. If the run ends first, it carries the run that picks the steer up. Breaking out of it drops a steer that is still waiting, and never stops the run it joined: use `interrupt()` for that.
 - With `persist: { dir }`, messages that are still waiting are saved with the session, so a crash does not lose something the user already typed.
 
+## Background worker wake-up and mid-run steering
+
+Sub-agents run asynchronously in the background by default so the main agent stays responsive to user messages:
+
+- **When settled while busy:** Completed or failed background worker results inject into the active run's `steerInbox` and are absorbed at the next turn boundary without resetting history.
+- **When settled while idle:** Completed results coalesce and automatically wake the agent through `onWake` / `agent.onWake((stream, info) => ...)`. Use `await agent.waitForIdle()` to wait for all background workers and automatic wake turns to complete.
+- **Mid-run worker steering:** Redirect running workers mid-turn with `agent.workers.steer(id, text)`, `subagents({ command: "steer", id, task })`, or `<fixedWorker>({ id, task })`. Steers inject into the worker's `steerInbox` at its next turn boundary while keeping its prompt cache and provider chain intact.
+
+```ts
+import { Agent } from "agent-accelerator";
+
+const agent = new Agent({
+  model: "google/gemini-4-hydrogen",
+  dynamicSubagents: { model: "google/gemini-4-hydrogen" },
+  onWake: (stream, info) => {
+    console.log(`[wake] ${info.workerName}: ${info.status}`);
+    void stream.result().then((r) => console.log(r.text));
+  },
+});
+
+await agent.run("Start a background worker to summarize recent changelog themes.");
+const active = agent.workers.list().find((w) => w.busy);
+if (active) agent.workers.steer(active.id, "Group findings by SDK release.");
+await agent.waitForIdle();
+```
+
 ## Run a prompt only once
 
 Webhooks and timers sometimes fire twice. Give each prompt an id, and the second call will not run again:
@@ -103,7 +129,7 @@ An interrupt cancels the work, not only your wait for it.
 
 - **The model call.** The provider request is aborted, which closes the connection. A streaming body is cancelled too, so the SDK stops reading and tokens stop arriving.
 - **Tools.** A running tool gets `ctx.signal` aborted. The run does not wait for a tool that ignores the signal. It continues at once, and that tool finishes in the background with its result dropped. A call that never got a result is repaired in the history with an error result that says it was interrupted.
-- **Workers.** A running `subagents` or `agent.workers` call is aborted with the run, and the worker stays open.
+- **Workers.** A live background worker started via `subagents` or fixed `subagents: [...]` continues in the background while user/main-agent turns are interrupted; use `agent.workers.cancel(id)` to stop a specific worker or `agent.close()` to shut down all active workers.
 - **History.** The prompt of the interrupted run and any finished tool work are kept. The unfinished answer is not stored.
 - **Order with `interrupt(message)`.** The message runs first. A steer typed before the interrupt that missed the aborted run, and queued messages, run after it in their order.
 - **Streaming.** `interrupt(message)` is not streaming. For a stream, use `stream(message, { enqueue: "interrupt" })`. The stream that was interrupted fails with `AbortError`.

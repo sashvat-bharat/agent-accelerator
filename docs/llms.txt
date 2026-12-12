@@ -12,11 +12,11 @@
 - [Reasoning and caching](guides/reasoning-and-caching.md): `thinking` levels, `cache` per provider, `serviceTier`, session affinity
 - [Tools](guides/tools.md): `tool()`, how a call runs, `toolContent`, `toolChoice`, `ctx.stop` approval, `hooks` (beforeTool, afterTool, beforeRequest, onYield), crash replay
 - [Streaming and steering](guides/streaming-and-steering.md): streaming, `steer`/`queue`/`interrupt`, `requestId`, what an interrupt stops, provider cancel behavior
-- [Sub-agents](guides/workers.md): fixed `subagents` (an `Agent`, or data with `name`, `description`, `instructions`), dynamic `subagents` tool, `agent.workers`, tracking, depth and spending caps
+- [Sub-agents](guides/workers.md): non-blocking fixed and dynamic workers (`subagents`, `agent.workers`), mid-run `steer`, automatic `onWake`, `BackgroundTaskStore`, depth and spending caps
 - [Scheduled actions](guides/scheduled-actions.md): `agent.scheduled`, the `DD:HH:MM` time format, lifecycle, missed runs
-- [Sessions](guides/sessions.md): `persist`, the home folder, crash resume, the per-session lock, what is saved
+- [Sessions](guides/sessions.md): `persist`, `<session>/background/`, `agent.timings()`, crash resume, the per-session lock, what is saved
 - [Media input](guides/media-input.md): images, audio, video and files in a prompt, per-provider rules
-- [Usage and cost](guides/usage-and-cost.md): `res.usage`, cost rules, `SessionTelemetry`, `agent.usageReport()`
+- [Usage and cost](guides/usage-and-cost.md): `res.usage`, cost rules, `SessionTelemetry`, `agent.usageReport()`, `res.timing` / `agent.timings()`
 - [Limits and retries](guides/limits-and-retries.md): `maxTurns`, `limits`, `budget`, `usageLimit`, network timeouts, `retry`, `runRetries`, the `concurrency` setting
 - [Settings](guides/settings.md): `setConfigs`, `getConfigs`, `setConfig`, `editable`, the user's `configs.json`
 - [Errors and telemetry](guides/errors-and-telemetry.md): the error classes, `telemetryBus`, `telemetry: { persist: true }`

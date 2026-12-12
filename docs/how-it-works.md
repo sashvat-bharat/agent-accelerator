@@ -26,10 +26,11 @@ You write a model as `provider/model`, such as `google/gemini-4-hydrogen`. The S
 
 ## Workers
 
-An agent can hand work to other agents:
+An agent can hand work to other agents concurrently in the background while staying ready for continuous conversation with the user:
 
-- **Fixed workers** are agents you define. Each one becomes a tool.
-- **Dynamic workers** are started by the model while it runs, with one built-in tool.
+- **Fixed workers** are agents you define (`subagents: [...]`). Each one becomes a non-blocking tool (`<worker>({ task, id? })`).
+- **Dynamic workers** are started and steered mid-run by the model while it runs (`subagents` tool), or programmatically via `agent.workers`.
+- **Automatic wake-up & cache stability:** Completed background workers inject into an active `steerInbox` when busy or coalesce into an append-only `onWake` turn when idle, preserving system prompt and prefix caches.
 - **Scheduled actions** are workers that run later and save their answer to a file.
 
 You decide the worker model, tools and limits. The model never chooses them. See [Sub-agents](guides/workers.md) and [Scheduled actions](guides/scheduled-actions.md).

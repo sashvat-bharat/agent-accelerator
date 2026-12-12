@@ -3,12 +3,13 @@ import { noop } from "../utils/noop.ts";
 import { tool } from "../tools/tool.ts";
 import type { ToolDefinition } from "../types/tool.ts";
 import type { AgentResponse, SubAgentExecutionMetadata, SubAgentStep } from "../types/response.ts";
+import type { RunTimingTrace } from "../types/timing.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { ToolCallRecord } from "../types/tool.ts";
 import type { ProviderRawData } from "../types/model.ts";
 import type { Agent } from "./agent.ts";
 import type { Budget, BudgetState } from "../types/agent.ts";
-import { BudgetExceededError } from "../types/errors.ts";
+import { BudgetExceededError, ValidationError, abortErrorFor } from "../types/errors.ts";
 import { makeSubagentResult } from "../tools/subagent-result.ts";
 import { hashSessionPart } from "../utils/session.ts";
 import { createTrackingId } from "../utils/session.ts";
@@ -16,6 +17,7 @@ import { nowMs } from "../utils/session.ts";
 import { newRunId } from "../utils/session.ts";
 import { newTurnId } from "../utils/session.ts";
 import { sanitizeToolName, createLiveWorker } from "./worker.ts";
+import type { WorkerRegistry } from "./workers.ts";
 import type { UsageLimit } from "./usage-limit.ts";
 
 /** Builds a random child session id that fits the 64-char provider limit, embedding a hash of the parent when it must be cut; in: a parent id + tag from scheduled runs and from each call of a fixed worker, out: the worker's session id. */
@@ -277,6 +279,7 @@ export interface WorkerRunResult {
   thinking?: string;
   toolCalls?: ToolCallRecord[];
   raw?: ProviderRawData;
+  timing?: RunTimingTrace;
 }
 
 /** Live handle of one worker run: its trace plus the hooks that feed it and the closers that finalize it. */
@@ -413,6 +416,8 @@ export function workerMetadata(a: {
   /** Text reported for a failed run; default `Error in NAME: message`. */
   errorText?: string;
   steps?: SubAgentStep[];
+  /** Optional partial timing trace collected before a worker failure or cancellation. */
+  timing?: import("../types/timing.ts").RunTimingTrace;
   runId: string;
   turnId: string;
   parentRunId?: string;
@@ -441,6 +446,7 @@ export function workerMetadata(a: {
         text: r.text,
         thinking: r.thinking,
         toolCalls: r.toolCalls,
+        ...(r.timing ? { timing: r.timing } : {}),
         raw: r.raw,
         isError: false,
       }
@@ -451,6 +457,7 @@ export function workerMetadata(a: {
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         turns: 0,
         text: a.errorText ?? `Error in ${a.name}: ${a.error}`,
+        ...(a.timing ? { timing: a.timing } : {}),
         isError: true,
         error: a.error,
       };
@@ -592,13 +599,17 @@ export interface AgentAsToolTarget {
 }
 
 /**
- * Converts one agent into a `{ task: string }` ToolDefinition.
+ * Converts one agent into a `{ task: string, id?: string }` ToolDefinition.
  *
  * @example `const researchTool = agentToTool({ name: "research", agent: researcher });`
  */
 export function agentToTool(
   input: Agent | AgentAsToolTarget,
-  opts?: { chat?: UsageLimit; lineage?: () => { parentRunId?: string; rootRunId?: string } }
+  opts?: {
+    chat?: UsageLimit;
+    lineage?: () => { parentRunId?: string; rootRunId?: string };
+    workers?: () => WorkerRegistry;
+  }
 ): ToolDefinition {
   const agentInstance = "agent" in input ? input.agent : input;
   const rawName =
@@ -613,9 +624,67 @@ export function agentToTool(
     name,
     description,
     input: z.object({
-      task: z.string().describe("The detailed instruction or prompt to pass to this sub-agent."),
+      task: z
+        .string()
+        .describe("The detailed instruction or prompt to pass to this sub-agent (or mid-run steer when `id` is set)."),
+      id: z.string().optional().describe("Optional running worker id returned earlier to steer it mid-turn."),
     }),
-    execute: async ({ task }, ctx) => {
+    execute: async ({ task, id }, ctx) => {
+      if (opts?.workers) {
+        if (ctx?.signal?.aborted) throw abortErrorFor(ctx.signal, "Subagent call aborted");
+        const registry = opts.workers();
+        if (typeof id === "string" && id.trim().length > 0) {
+          try {
+            const steered = registry.steer(id.trim(), task);
+            return makeSubagentResult(`[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`, [], false, {
+              taskId: steered.taskId,
+              workerId: steered.id,
+              workerName: steered.name,
+              status: "steered",
+            });
+          } catch (err) {
+            if (err instanceof ValidationError) return makeSubagentResult(`Error: ${err.message}`, [], true);
+            throw err;
+          }
+        }
+        try {
+          const launch = await registry.launchFixed({
+            template: agentInstance,
+            name,
+            role: agentInstance.description,
+            task,
+            callId: ctx?.toolCallId,
+            onSubagentEvent: ctx?.onSubagentEvent,
+          });
+          const bg = {
+            taskId: launch.taskId,
+            workerId: launch.id,
+            workerName: launch.name,
+            status: launch.status,
+          } as const;
+          if (launch.status === "completed") {
+            return makeSubagentResult(launch.text, launch.metadata ? [launch.metadata] : [], false, bg);
+          }
+          if (launch.status === "failed") {
+            return makeSubagentResult(
+              `Error in ${name}: ${launch.error ?? launch.text}`,
+              launch.metadata ? [launch.metadata] : [],
+              true,
+              bg
+            );
+          }
+          return makeSubagentResult(
+            `[worker ${launch.id}] started in background (task ${launch.taskId}). Reply to the user now; the result will be delivered when ready, or steer it mid-run with ${name}({ id: "${launch.id}", task: "..." }).`,
+            [],
+            false,
+            bg
+          );
+        } catch (err) {
+          if (err instanceof ValidationError) return makeSubagentResult(`Error: ${err.message}`, [], true);
+          throw err;
+        }
+      }
+
       const startTime = nowMs();
       // Lineage for fixed-delegation calls.
       const callRunId = newRunId();
@@ -659,6 +728,7 @@ export function agentToTool(
         let response: AgentResponse;
         try {
           response = await workerStream.result();
+          await worker.workers.waitAll();
         } finally {
           try {
             detachWorkerListeners();
@@ -708,7 +778,11 @@ export function agentToTool(
  */
 export function buildAgentTools(
   agents?: (Agent | AgentAsToolTarget)[],
-  opts?: { chat?: UsageLimit; lineage?: () => { parentRunId?: string; rootRunId?: string } }
+  opts?: {
+    chat?: UsageLimit;
+    lineage?: () => { parentRunId?: string; rootRunId?: string };
+    workers?: () => WorkerRegistry;
+  }
 ): Record<string, ToolDefinition> {
   if (!agents || agents.length === 0) return {};
 

@@ -108,6 +108,14 @@ console.log(report.total.cost.totalUsd); // this conversation, every worker incl
 for (const w of report.workers) console.log(w.id, w.status, w.turns, w.cost.totalUsd);
 ```
 
+## Timing breakdown (`res.timing` and `agent.timings()`)
+
+Every run also captures monotonic timing (`RunTimingTrace`) across setup, per-turn model phases, tool attempts, and background sub-agents:
+
+- `res.timing`: top-level `RunTimingTrace` (`durationMs`, `setupMs`, `totalLlmMs`, `totalConcurrencyWaitMs`, `totalFirstByteMs`, `totalThinkingMs`, `totalOutputMs`, `totalToolsMs`, `totalSubagentsMs`, `totalHookMs`, `totalPersistMs`, and `turns: TurnTimingTrace[]`).
+- `TurnTimingTrace`: per-turn hooks (`beforeRequestHookMs`, `onYieldHookMs`), concurrency wait, first byte, thinking/output windows, `tools: ToolCallTimingTrace[]` (with `beforeToolHookMs`, semaphore `concurrencyWaitMs`, per-attempt status/durations, `afterToolHookMs`, `backgroundTaskId`), and `subagents: SubagentTimingRef[]` (updated cleanly once settled).
+- `agent.timings()`: reads all saved `RunTimingTrace` entries for the session (survives crashes via `journal.ndjson`).
+
 ## Tips
 
 - Cost can be `undefined`. Handle it.

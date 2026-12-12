@@ -205,6 +205,18 @@ function resolveWorkerCredentials(
   return { apiKey: parentAgent.apiKey, baseUrl: parentAgent.baseUrl, headers: parentAgent.customHeaders };
 }
 
+// Propagates compatible prompt-cache settings (`"implicit"` everywhere, explicit TTLs on matching providers) so steered workers keep high cache hit rates; in: worker builders, out: worker config `cache`.
+function resolveWorkerCache(
+  parentAgent: { modelStringOrSpec?: unknown; cache?: AgentConfig["cache"] },
+  workerModel: unknown
+): AgentConfig["cache"] | undefined {
+  if (!parentAgent.cache) return undefined;
+  if (parentAgent.cache === "implicit") return "implicit";
+  const parentProvider = namedProviderOf(parentAgent.modelStringOrSpec);
+  if (parentProvider !== undefined && parentProvider === namedProviderOf(workerModel)) return parentAgent.cache;
+  return undefined;
+}
+
 // Configs built by `buildDynamicWorkerConfig`: the Agent constructor checks it so SDK-built workers never take the spending-cap settings.
 const workerConfigs = new WeakSet<object>();
 
@@ -239,6 +251,7 @@ export function buildDynamicWorkerConfig(
 ): AgentConfig {
   const model = parent.subagentModel;
   const credentials = resolveWorkerCredentials(parent, model);
+  const workerCache = resolveWorkerCache(parent, model);
   const dyn = parent.dynamicSubagents;
   const levelsBelow = (dyn?.maxDepth ?? DEFAULT_MAX_DEPTH) - 1;
   const config: AgentConfig = {
@@ -246,6 +259,7 @@ export function buildDynamicWorkerConfig(
     description: worker.role || `Sub-agent ${worker.name}`,
     instructions: worker.instructions,
     model,
+    ...(workerCache ? { cache: workerCache } : {}),
     apiKey: credentials.apiKey,
     baseUrl: credentials.baseUrl,
     thinking: parent.dynamicSubagents?.thinking ?? parent.thinkingConfig?.level,
@@ -323,11 +337,13 @@ export function buildSubAgentConfig(parent: Agent, spec: SubAgentSpec, position:
     );
   }
   const credentials = resolveWorkerCredentials(parent, model);
+  const workerCache = resolveWorkerCache(parent, model);
   const config: AgentConfig = {
     name: spec.name,
     description: spec.description,
     instructions: spec.instructions,
     model,
+    ...(workerCache ? { cache: workerCache } : {}),
     ...(spec.tools ? { tools: spec.tools } : {}),
     apiKey: credentials.apiKey,
     baseUrl: credentials.baseUrl,

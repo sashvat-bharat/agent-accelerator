@@ -3,6 +3,7 @@ import type { ToolCallRecord, ToolResultRecord } from "./tool.ts";
 import type { ProviderRawData, ProviderId } from "./model.ts";
 import type { ProviderSteps } from "./message.ts";
 import type { SubAgentRunIds } from "./agent.ts";
+import type { RunTimingTrace } from "./timing.ts";
 
 /** One logged step inside a sub-agent worker run (surfaced via `agent.track(id)`). */
 export interface SubAgentStep {
@@ -45,6 +46,8 @@ export interface SubAgentExecutionMetadata extends SubAgentRunIds {
   parentSessionId?: string;
   /** Ordered step log for this worker (also persisted in the session file). */
   steps?: SubAgentStep[];
+  /** Full timing trace of this worker's execution when available. */
+  timing?: RunTimingTrace;
 }
 
 /** Canonical finish reasons surfaced on AgentResponse (provider-agnostic).
@@ -122,6 +125,8 @@ export interface AgentResponseJSON {
   /** Original vendor finish string when it differs from canonical `finishReason`. */
   rawFinishReason?: string;
   durationMs: number;
+  /** Full per-turn and per-action timing trace for this run. */
+  timing?: RunTimingTrace;
   raw: ProviderRawData;
   turns: number;
 }
@@ -144,6 +149,8 @@ export class AgentResponse {
   /** Original vendor finish string when it differs from canonical `finishReason`. */
   readonly rawFinishReason?: string;
   readonly durationMs: number;
+  /** Full per-turn and per-action timing trace for this run. */
+  readonly timing?: RunTimingTrace;
   readonly raw: ProviderRawData;
   readonly turns: number;
   /** Raw provider output steps of a single streamed turn (history replay only; not in `toJSON`). */
@@ -171,6 +178,7 @@ export class AgentResponse {
     finishReason?: FinishReason;
     rawFinishReason?: string;
     durationMs: number;
+    timing?: RunTimingTrace;
     raw: ProviderRawData;
     turns?: number;
     providerSteps?: ProviderSteps;
@@ -189,6 +197,7 @@ export class AgentResponse {
     this.finishReason = data.finishReason;
     this.rawFinishReason = data.rawFinishReason;
     this.durationMs = data.durationMs;
+    if (data.timing) this.timing = data.timing;
     this.raw = data.raw;
     this.turns = data.turns ?? 1;
     if (data.providerSteps) this.providerSteps = data.providerSteps;
@@ -216,6 +225,7 @@ export class AgentResponse {
       finishReason: this.finishReason,
       rawFinishReason: this.rawFinishReason,
       durationMs: this.durationMs,
+      ...(this.timing ? { timing: this.timing } : {}),
       raw: this.raw,
       turns: this.turns,
     };

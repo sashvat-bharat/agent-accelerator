@@ -9,6 +9,8 @@ import type {
   Budget,
   BudgetState,
   InterruptedRun,
+  BackgroundWakeHandler,
+  BackgroundWakeInfo,
 } from "../types/agent.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { noop } from "../utils/noop.ts";
@@ -23,13 +25,15 @@ import {
 } from "../types/core.ts";
 import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
+import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace } from "../types/timing.ts";
+import { roundDurationMs, summarizeRunTiming } from "../session/timing.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext, deepCloneValue } from "./context.ts";
 import { resolveModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
 import { createSubagentsTool } from "./subagents-tool.ts";
-import { WorkerRegistry, savedSpend } from "./workers.ts";
+import { type WorkerCompletionEvent, type WorkerReply, WorkerRegistry, savedSpend } from "./workers.ts";
 import {
   buildSubAgentConfig,
   DEFAULT_MAX_DEPTH,
@@ -61,6 +65,9 @@ import { checkModelAllowed, importSessionInto } from "./agent-session.ts";
 import { doPersist, persistNow } from "./agent-persist.ts";
 import { listTrackedSubAgents, mergeSubagentTraces, trackSubAgent } from "./agent-tracking.ts";
 import { RunControl, isPiped, type QueuedPrompt } from "./run-control.ts";
+import { BackgroundWakeController, formatBackgroundDelivery, type WakeDeliveryItem } from "./background-wake.ts";
+import { BackgroundTaskStore } from "../session/background.ts";
+import type { BackgroundTaskRecord } from "../types/background.ts";
 import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
 import { resolveHooks } from "./hooks.ts";
@@ -310,6 +317,8 @@ export class Agent {
   /** The resume in flight, so a second `resume()` returns the same promise. */
   private resuming?: Promise<AgentResponse | undefined>;
   private workerRegistry?: WorkerRegistry;
+  private readonly wakeListeners = new Set<BackgroundWakeHandler>();
+  private readonly wakeController: BackgroundWakeController;
   /** The workers that the per-call copies of this agent (as a fixed worker) started, as usage nodes; kept so `usageReport()` lists them. */
   private readonly copiedWorkers: UsageNode[] = [];
   /** What the per-call copies of this agent (as a fixed worker) spent; kept apart from its own calls, so a restored session never doubles them. */
@@ -483,6 +492,25 @@ export class Agent {
       },
       maxSteers: this.maxSteers,
     });
+    if (typeof config.onWake === "function") this.wakeListeners.add(config.onWake);
+    this.wakeController = new BackgroundWakeController({
+      get sessionId() {
+        return self.sessionId;
+      },
+      get isClosed() {
+        return self.closed;
+      },
+      get isWorker() {
+        return self.parentSessionId !== undefined;
+      },
+      prompts: this.prompts,
+      get hasActiveDefaultRun() {
+        return self.rc.current !== null && self.rc.current.sessionId === self.sessionId;
+      },
+      backgroundStore: () => this.backgroundTaskStore(),
+      injectBusyCompletion: (prompt) => this.injectBackgroundCompletion(prompt),
+      startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
+    });
     // Run limits (sub-agents inherit unless overridden).
     this.runLimits = resolveAgentLimits(config);
 
@@ -561,7 +589,11 @@ export class Agent {
       this.fixedList = entries.map((entry) =>
         "agent" in entry ? { name: entry.name, worker: entry.agent } : { name: entry.name, worker: entry }
       );
-      const subagentTools = buildAgentTools(entries, { chat: this.chat, lineage: () => this.runLineage() });
+      const subagentTools = buildAgentTools(entries, {
+        chat: this.chat,
+        lineage: () => this.runLineage(),
+        workers: () => this.workers,
+      });
       for (const [toolName, toolDef] of Object.entries(subagentTools)) {
         this.tools[toolName] = toolDef;
       }
@@ -596,9 +628,46 @@ export class Agent {
     }
   }
 
-  /** The persistent sub-agent workers of this agent: `spawn`, `message`, `close`, `list`, `turns` (see `WorkerRegistry`). */
+  /** The persistent sub-agent workers of this agent: `spawn`, `message`, `steer`, `wait`, `waitAll`, `close`, `list`, `turns` (see `WorkerRegistry`). */
   get workers(): WorkerRegistry {
-    return (this.workerRegistry ??= new WorkerRegistry(this));
+    if (!this.workerRegistry) {
+      const reg = new WorkerRegistry(this);
+      reg.onCompletion((event) => {
+        this.recordWorkerTimingCompletion(event);
+        this.wakeController.handleWorkerCompletion(event);
+      });
+      this.workerRegistry = reg;
+    }
+    return this.workerRegistry;
+  }
+
+  /** Waits until all active background sub-agents (both dynamic and fixed) finish and returns their settled replies. */
+  waitForSubagents(): Promise<WorkerReply[]> {
+    return this.workerRegistry ? this.workerRegistry.waitAll() : Promise.resolve([]);
+  }
+
+  /** Subscribes to automatic idle wake-up streams triggered when background sub-agent work settles. Returns an unsubscribe function. */
+  onWake(handler: BackgroundWakeHandler): () => void {
+    this.wakeListeners.add(handler);
+    return () => {
+      this.wakeListeners.delete(handler);
+    };
+  }
+
+  /** Waits until active runs, queued follow-ups, background sub-agents, and automatic wake turns have all settled. */
+  async waitForIdle(): Promise<void> {
+    for (;;) {
+      await this.waitForSubagents();
+      if (this.rc.current) {
+        await this.rc.current.runPromise.catch(noop);
+        continue;
+      }
+      if (this.rc.queue.length > 0 || this.wakeController.hasPending()) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        continue;
+      }
+      break;
+    }
   }
 
   /** The scheduled actions of this agent's home: `create`, `list`, `update`, `run`, `skip`, `delete` (see `ScheduledActions`). */
@@ -634,6 +703,7 @@ export class Agent {
 
   /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
   leaveSession(sessionId: string): void {
+    this.wakeController.cancelPending();
     this.workerRegistry?.closeLive();
     this.workerRegistry = undefined;
     const dir = this.persistFolderFor(sessionId);
@@ -658,6 +728,7 @@ export class Agent {
     if (this.closed) return;
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
+    this.wakeController.cancelPending();
     this.rc.closeAll(abortError("Agent closed"));
     this.workerRegistry?.closeLive();
     const dir = this.persistFolderFor(this.sessionId);
@@ -728,7 +799,11 @@ export class Agent {
     this.restoreWaitingWork(session);
     if (!cfg.dir) return false; // a single file keeps no tool results or waiting prompts: nothing runs by itself
     const waiting = (session.pending?.steer.length ?? 0) + (session.pending?.queue.length ?? 0);
-    return (session.runs ?? []).some((r) => !r.end) || waiting > 0;
+    const bgStore = this.backgroundTaskStore();
+    const bgPending = bgStore
+      ? bgStore.listActive().some((r) => r.wake === true) || bgStore.listUndelivered().some((r) => r.wake === true)
+      : false;
+    return (session.runs ?? []).some((r) => !r.end) || waiting > 0 || bgPending;
   }
 
   // Puts saved spending back after a restart or import (zeros when the file has none): this agent's own totals and what its fixed workers spent; in: a loaded session's `usage` and `fixedUsage`, out: this.usageTotals and the fixed workers' copied spending.
@@ -820,9 +895,24 @@ export class Agent {
     );
   }
 
+  /** Returns the recorded per-run timing traces for this conversation in chronological order. */
+  timings(): RunTimingTrace[] {
+    return this.runMarks.flatMap((m) => (m.timing ? [structuredClone(m.timing)] : []));
+  }
+
   // Everything below this agent as usage nodes: the workers it started, its fixed workers (each with what lies below it), the workers its fixed workers' copies started and its image tools; in: usageReport and fixedWorkerNodes, out: UsageNode[].
   private workerNodes(): UsageNode[] {
     return [...this.workers.usageNodes(), ...this.fixedWorkerNodes(), ...this.copiedWorkers, ...this.imageUsageNodes()];
+  }
+
+  // The `subagents: [...]` template matching `name` for recovering interrupted fixed background workers; in: workers.ts, out: Agent or undefined.
+  fixedWorker(name: string): Agent | undefined {
+    return this.fixedList.find((e) => e.name === name)?.worker;
+  }
+
+  // Raw text of waiting prompts still held in `rc.held` before `resume()` releases them; in: workers.ts crash recovery, out: string[].
+  pendingHeldPrompts(): string[] {
+    return this.rc.held.map((h) => (typeof h.prompt === "string" ? h.prompt : ""));
   }
 
   // The `subagents: [...]` workers with the name each is listed under; in: the constructor (entries written as data are already Agents), out: fixedWorkerNodes, fixedUsageNodes and placeFixed.
@@ -952,6 +1042,7 @@ export class Agent {
       // The answer was complete (or a tool had ended the run); only the note that it ended was lost.
       if (mark) this.endRun(mark, endsWithStop(this.context.messages) ? "stopped" : "done");
       this.rc.pumpQueue();
+      this.recoverBackgroundWork();
       return Promise.resolve(undefined);
     }
     telemetryBus.emit({
@@ -964,6 +1055,7 @@ export class Agent {
       },
     });
     const run = this.startNonStreamingRun("", undefined, mark);
+    this.recoverBackgroundWork();
     const clear = (): void => {
       if (this.resuming === run) this.resuming = undefined;
     };
@@ -989,10 +1081,107 @@ export class Agent {
     );
   }
 
+  // Records one finished turn's timing trace on the active run mark and schedules persistence; in: the loop's onTurnTiming, out: mark.timing + journal.
+  private recordTurnTiming(mark: SessionRunMark | undefined, turn: TurnTimingTrace): void {
+    if (!mark) return;
+    const existing = mark.timing?.turns ?? [];
+    const turns = existing.some((t) => t.turn === turn.turn)
+      ? existing.map((t) => (t.turn === turn.turn ? turn : t))
+      : [...existing, turn];
+    mark.timing = summarizeRunTiming(turns, {
+      runId: mark.id,
+      sessionId: this.sessionId,
+      startedAt: mark.timing?.startedAt ?? mark.at,
+      endedAt: Math.max(mark.timing?.endedAt ?? mark.at, turn.endedAt),
+      durationMs: Math.max(mark.timing?.durationMs ?? 0, turn.endedAt - (mark.timing?.startedAt ?? mark.at)),
+      ...(mark.timing?.setupMs !== undefined ? { setupMs: mark.timing.setupMs } : {}),
+    });
+    this.persistNow();
+  }
+
+  // Updates the launching run mark's matching `SubagentTimingRef` when a background worker settles and persists the updated trace; in: workers.onCompletion, out: updated mark.timing + disk.
+  private recordWorkerTimingCompletion(event: WorkerCompletionEvent): void {
+    const timing = event.record?.timing ?? event.reply.metadata.timing;
+    const status: SubagentTimingRef["status"] = event.cancelled
+      ? "cancelled"
+      : event.reply.error
+        ? "failed"
+        : "completed";
+    const durationMs = roundDurationMs(timing?.durationMs ?? event.reply.metadata.durationMs);
+    const endedAt = timing?.endedAt ?? event.record?.finishedAt ?? Date.now();
+    const thinkingMs = timing ? roundDurationMs(timing.totalThinkingMs) : undefined;
+    const outputMs = timing ? roundDurationMs(timing.totalOutputMs) : undefined;
+    const toolsMs = timing ? roundDurationMs(timing.totalToolsMs) : undefined;
+
+    for (let i = this.runMarks.length - 1; i >= 0; i--) {
+      const mark = this.runMarks[i];
+      const runTiming = mark?.timing;
+      if (!mark || !runTiming) continue;
+      let matched = false;
+      const updatedTurns = runTiming.turns.map((turn) => {
+        if (!turn.subagents.some((s) => s.taskId === event.taskId)) return turn;
+        matched = true;
+        return {
+          ...turn,
+          subagents: turn.subagents.map((s) =>
+            s.taskId !== event.taskId
+              ? s
+              : {
+                  ...s,
+                  endedAt,
+                  durationMs,
+                  ...(thinkingMs !== undefined ? { thinkingMs } : {}),
+                  ...(outputMs !== undefined ? { outputMs } : {}),
+                  ...(toolsMs !== undefined ? { toolsMs } : {}),
+                  status,
+                }
+          ),
+        };
+      });
+      if (!matched) continue;
+      mark.timing = summarizeRunTiming(updatedTurns, {
+        runId: runTiming.runId ?? mark.id,
+        sessionId: runTiming.sessionId ?? this.sessionId,
+        startedAt: runTiming.startedAt,
+        endedAt: runTiming.endedAt,
+        durationMs: runTiming.durationMs,
+        ...(runTiming.setupMs !== undefined ? { setupMs: runTiming.setupMs } : {}),
+      });
+      this.persistNow();
+      return;
+    }
+  }
+
   // Closes a run's mark with how it ended and saves that at once (not on the next tick), so the disk is up to date when `await run()` returns; in: the run's promise handlers, out: runMarks + journal.
-  private endRun(mark: SessionRunMark | undefined, status: SessionRunEnd): void {
+  private endRun(mark: SessionRunMark | undefined, status: SessionRunEnd, timing?: RunTimingTrace): void {
     if (!mark) return;
     if (!mark.end) mark.end = status;
+    if (timing) {
+      const settledByTask = new Map<string, SubagentTimingRef>();
+      for (const t of mark.timing?.turns ?? []) {
+        for (const s of t.subagents) {
+          if (s.taskId && s.status !== "running") settledByTask.set(s.taskId, s);
+        }
+      }
+      if (settledByTask.size === 0) {
+        mark.timing = timing;
+      } else {
+        const mergedTurns = timing.turns.map((t) => ({
+          ...t,
+          subagents: t.subagents.map((s) =>
+            s.taskId && s.status === "running" ? (settledByTask.get(s.taskId) ?? s) : s
+          ),
+        }));
+        mark.timing = summarizeRunTiming(mergedTurns, {
+          runId: timing.runId ?? mark.id,
+          sessionId: timing.sessionId ?? this.sessionId,
+          startedAt: timing.startedAt,
+          endedAt: timing.endedAt,
+          durationMs: timing.durationMs,
+          ...(timing.setupMs !== undefined ? { setupMs: timing.setupMs } : {}),
+        });
+      }
+    }
     if (this.activeMark === mark) this.activeMark = undefined;
     this.doPersist();
   }
@@ -1392,23 +1581,28 @@ export class Agent {
   }
 
   /**
-   * Isolated, stateless copy of this agent for ONE delegated call. An `Agent`
-   * runs one thing at a time (a second `stream()` while busy queues or steers
-   * into the first), so delegation tools fork per call: parallel calls to the
-   * same worker then truly run in parallel, each with its own context and
-   * session id, and never see each other's answers. The copy keeps this
-   * agent's model, instructions, tools and policies but not its persistence.
+   * Isolated copy of this agent for ONE delegated call. An `Agent` runs one
+   * thing at a time, so delegation tools fork per call: parallel calls run in
+   * separate copies with their own context and session id. Persists under
+   * `persist.dir` when provided, otherwise stateless.
    * @internal
    */
-  fork(sessionId: string, parentSessionId?: string): Agent {
+  fork(
+    sessionId: string,
+    parentSessionId?: string,
+    persist?: { dir?: string; loadLimits?: NonNullable<AgentConfig["persist"]>["loadLimits"] }
+  ): Agent {
     // A fork is a short-lived worker copy: it must not schedule, nor replace the
     // real agent in the scheduler's registry.
     const dyn = this.forkConfig.dynamicSubagents;
     const copy = new Agent({
       ...this.forkConfig,
       sessionId,
-      stateless: true,
-      persist: undefined,
+      stateless: !persist?.dir,
+      persist: persist?.dir
+        ? { dir: persist.dir, ...(persist.loadLimits ? { loadLimits: persist.loadLimits } : {}) }
+        : undefined,
+      ...(persist?.dir ? { resume: "explicit" as const } : {}),
       ...(dyn?.allowScheduledActions ? { dynamicSubagents: { ...dyn, allowScheduledActions: false } } : {}),
     });
     if (parentSessionId) copy.parentSessionId = parentSessionId;
@@ -1519,6 +1713,7 @@ export class Agent {
 
       const loopConfig = {
         agentName: this.name,
+        ...(mark ? { runId: mark.id } : {}),
         provider: resolved.provider,
         modelId: resolved.modelId,
         context: targetContext,
@@ -1531,6 +1726,7 @@ export class Agent {
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
         ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
         onProgress: () => this.persistNow(),
+        onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
         onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
         onToolResult: (r: ToolResultRecord) => this.recordTool(r),
         openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
@@ -1590,8 +1786,13 @@ export class Agent {
       runPromise: task,
     };
     task.then(
-      (res) => this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done"),
-      (err) => this.endRun(mark, isAbortError(err) ? "aborted" : "failed")
+      (res) => this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done", res.timing),
+      (err) =>
+        this.endRun(
+          mark,
+          isAbortError(err) ? "aborted" : "failed",
+          (err as { partial?: { timing?: RunTimingTrace } })?.partial?.timing
+        )
     );
     const cleanup = () => {
       try {
@@ -1605,8 +1806,95 @@ export class Agent {
     return task;
   }
 
+  // Returns `<session>/background/` store when the default session persists to a folder; in: wakeController, out: store or undefined.
+  private backgroundTaskStore(): BackgroundTaskStore | undefined {
+    const dir = this.persistConfig?.dir;
+    if (!dir || this.stateless) return undefined;
+    try {
+      return BackgroundTaskStore.forSession(dir, this.sessionId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Maps a persisted completed/failed background task record into a `WakeDeliveryItem` for restart recovery; in: recoverBackgroundWork, out: WakeDeliveryItem.
+  private wakeDeliveryFromRecord(record: BackgroundTaskRecord): WakeDeliveryItem {
+    const message = formatBackgroundDelivery(this.prompts, {
+      workerId: record.workerId,
+      text: record.result?.text ?? "",
+      error: record.error,
+    });
+    const metadata: SubAgentExecutionMetadata = record.result?.metadata ?? {
+      name: record.workerName,
+      model: "",
+      provider: "",
+      sessionId: record.workerSessionId,
+      parentSessionId: this.sessionId,
+      task: record.task,
+      text: record.result?.text ?? record.error ?? "",
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      durationMs: Math.max(0, (record.finishedAt ?? Date.now()) - record.startedAt),
+      turns: 0,
+      toolCalls: [],
+      ...(record.error ? { error: record.error } : {}),
+    };
+    return {
+      taskId: record.id,
+      workerId: record.workerId,
+      workerName: record.workerName,
+      kind: record.kind,
+      status: record.status === "failed" ? "failed" : "completed",
+      message,
+      metadata,
+    };
+  }
+
+  // Resumes active background tasks and delivers finished-but-undelivered task records after restart/SIGKILL; in: resume(), out: wake/worker recovery.
+  private recoverBackgroundWork(): void {
+    if (this.closed || this.parentSessionId !== undefined) return;
+    const store = this.backgroundTaskStore();
+    if (!store) return;
+    const undelivered = store.listUndelivered().filter((r) => r.wake === true);
+    if (undelivered.length > 0) {
+      this.wakeController.deliverItems(undelivered.map((record) => this.wakeDeliveryFromRecord(record)));
+    }
+    const active = store.listActive().filter((r) => r.wake === true);
+    if (active.length > 0) {
+      this.workers.recoverBackgroundTasks(active);
+    }
+  }
+
+  // Injects settled background worker output into the active default-session steerInbox without mutating prefix history; in: wakeController, out: boolean.
+  private injectBackgroundCompletion(prompt: string): boolean {
+    const active = this.rc.current;
+    if (!active || active.sessionId !== this.sessionId) return false;
+    void this.rc.steerInto(active, prompt);
+    return true;
+  }
+
+  // Starts an automatic idle wake-up streaming turn with appended completion text and notifies `onWake` listeners synchronously; in: wakeController, out: stream.
+  private startBackgroundWakeTurn(
+    prompt: string,
+    metadata: SubAgentExecutionMetadata[],
+    info: BackgroundWakeInfo
+  ): AssistantMessageEventStream {
+    const stream = this.startStreamingRun(prompt, undefined, metadata);
+    for (const listener of [...this.wakeListeners]) {
+      try {
+        listener(stream, info);
+      } catch {
+        // why: an application wake listener error must not derail the wake turn itself.
+      }
+    }
+    return stream;
+  }
+
   // Starts one streaming run: validates the model and thinking level synchronously, adds the prompt, builds the loop config and returns the loop's event stream, recording the run ending when it settles; in: stream()/pumpQueue, out: an AssistantMessageEventStream.
-  private startStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream {
+  private startStreamingRun(
+    prompt: string | ContentPart[],
+    options?: AgentRunOptions,
+    seedSubagents?: SubAgentExecutionMetadata[]
+  ): AssistantMessageEventStream {
     const resolved = resolveModel(this.modelStringOrSpec);
     const effectiveLevel = levelOfThinking(options?.thinking) || this.thinkingConfig?.level;
     if (effectiveLevel) {
@@ -1627,6 +1915,7 @@ export class Agent {
 
     const loopConfig = {
       agentName: this.name,
+      ...(mark ? { runId: mark.id } : {}),
       provider: resolved.provider,
       modelId: resolved.modelId,
       context: targetContext,
@@ -1639,6 +1928,7 @@ export class Agent {
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
       ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
       onProgress: () => this.persistNow(),
+      onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
       onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
       onToolResult: (r: ToolResultRecord) => this.recordTool(r),
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
@@ -1652,6 +1942,7 @@ export class Agent {
       prompts: this.prompts,
       ...(this.hooks ? { hooks: this.hooks } : {}),
       ...(this.output !== undefined ? { output: this.output } : {}),
+      ...(seedSubagents && seedSubagents.length > 0 ? { seedSubagents } : {}),
     };
 
     const s = streamAgentLoop(loopConfig);
@@ -1664,7 +1955,7 @@ export class Agent {
     };
     s.result().then(
       (res) => {
-        this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done");
+        this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done", res.timing);
         try {
           this.mergeSubagentTraces(res.subagents);
           this.persistNow();
@@ -1683,7 +1974,11 @@ export class Agent {
         if (this.rc.current?.outerStream === s) this.rc.finishCurrentRun();
       },
       (err) => {
-        this.endRun(mark, isAbortError(err) ? "aborted" : "failed");
+        this.endRun(
+          mark,
+          isAbortError(err) ? "aborted" : "failed",
+          (err as { partial?: { timing?: RunTimingTrace } })?.partial?.timing
+        );
         try {
           this.cleanupMerge(runController);
         } catch {
@@ -1753,6 +2048,11 @@ export class Agent {
 
   /** Synchronous persistence write behind the coalesced `persistNow()` gate. */
   private doPersist(): void {
+    doPersist(this);
+  }
+
+  /** Flushes persistence synchronously to disk (used after background fixed workers settle `fixedUsage`). @internal */
+  flushPersist(): void {
     doPersist(this);
   }
 

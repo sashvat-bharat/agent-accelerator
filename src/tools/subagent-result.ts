@@ -1,5 +1,13 @@
 import type { SubAgentExecutionMetadata } from "../types/response.ts";
 
+/** Background launch or steer metadata propagated from delegation tools to tool/loop timing traces. */
+export interface SubagentBackgroundRef {
+  taskId: string;
+  workerId: string;
+  workerName: string;
+  status: "running" | "steered" | "completed" | "failed";
+}
+
 /**
  * Module-private brand proving a tool result was produced by the SDK's own
  * delegation tools (`agentToTool` / the `subagents` tool). Symbols cannot be
@@ -13,17 +21,25 @@ const SUBAGENT_RESULT_BRAND: unique symbol = Symbol("agent-accelerator.subagent-
 interface SubagentResult {
   xml: string;
   _subagentMetadata: SubAgentExecutionMetadata[];
+  /** Background task link attached when a delegation call launches or steers a worker. */
+  _background?: SubagentBackgroundRef;
   /** The call failed: the executor reports the result with `isError: true`. */
   isError?: true;
   toString(): string;
   readonly [SUBAGENT_RESULT_BRAND]: true;
 }
 
-/** Wraps worker output + metadata in the branded envelope; `isError` marks a call that failed. */
-export function makeSubagentResult(xml: string, metas: SubAgentExecutionMetadata[], isError = false): SubagentResult {
+/** Wraps worker output + metadata in the branded envelope; `isError` marks a call that failed and `background` links timing traces. */
+export function makeSubagentResult(
+  xml: string,
+  metas: SubAgentExecutionMetadata[],
+  isError = false,
+  background?: SubagentBackgroundRef
+): SubagentResult {
   return {
     xml,
     _subagentMetadata: metas,
+    ...(background ? { _background: background } : {}),
     ...(isError ? { isError: true as const } : {}),
     toString() {
       return xml;

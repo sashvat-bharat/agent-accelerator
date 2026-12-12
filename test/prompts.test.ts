@@ -213,7 +213,9 @@ describe("the tool manuals and worker headers are prompts too", () => {
     expect(parent.tools["subagents"]!.description).toBe("MY SUBAGENTS MANUAL. Tools: lookup. There is no limit on open workers. Close the ones you are done with: each one keeps its whole conversation.");
     expect(parent.tools["scheduled_actions"]!.description).toBe("MY SCHEDULER MANUAL. Tools: lookup.");
     const out = String(await parent.tools["subagents"]!.execute({ command: "spawn", name: "r", task: "hello" }, ctx));
-    expect(out).toMatch(/^<r-[0-9a-f]{8}>w:hello<\/r-[0-9a-f]{8}>$/);
+    expect(out).toMatch(/^\[worker r-[0-9a-f]{8}\] started in background/);
+    const [replied] = await parent.workers.waitAll();
+    expect(fillPrompt(parent.prompts.workerReplied, { id: replied!.id, text: replied!.text })).toMatch(/^<r-[0-9a-f]{8}>w:hello<\/r-[0-9a-f]{8}>$/);
   });
 
   it("workers inherit the overrides", () => {

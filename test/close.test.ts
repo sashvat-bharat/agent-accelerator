@@ -165,6 +165,7 @@ describe("agent.close()", () => {
       dynamicSubagents: { model: "groq/w", maxSpawn: 4 },
     });
     const one = await parent.workers.spawn({ name: "one", role: "r", instructions: "i", task: "t" });
+    await parent.workers.waitAll();
     const dir = sessionDirFor(root, "p1");
     expect(locksUnder(path.join(dir, "workers"))).toHaveLength(1);
     const before = parent.usageReport().total;
@@ -184,6 +185,7 @@ describe("agent.close()", () => {
     const workers = path.join(sessionDirFor(root, "p1"), "workers");
     const one = await parent.workers.spawn({ name: "one", role: "r", instructions: "i", task: "t" });
     await parent.workers.spawn({ name: "two", role: "r", instructions: "i", task: "t" });
+    await parent.workers.waitAll();
     expect(locksUnder(workers)).toHaveLength(2);
     parent.workers.close(one.id);
     expect(locksUnder(workers)).toHaveLength(1);

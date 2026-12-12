@@ -65,7 +65,8 @@ describe("worker registry: spawn, message, close, list", () => {
   it("a worker's saved session over the parent's persist.loadLimits is refused, not loaded", async () => {
     const root = tmp();
     const first = mk(root, echo);
-    const r = await first.workers.spawn(spec); // the worker's session: the task and its answer
+    const launch = await first.workers.spawn(spec); // the worker's session: the task and its answer
+    const r = await first.workers.wait(launch.id);
     first.close();
     const seen: any[] = [];
     const again = mk(root, (body, init) => (seen.push(body), echo(body, init)), { persist: { dir: root, loadLimits: { maxMessages: 1 } } });
@@ -81,10 +82,13 @@ describe("worker registry: spawn, message, close, list", () => {
     const root = tmp();
     const seen: any[] = [];
     const parent = mk(root, (body, init) => (seen.push(body), echo(body, init)));
-    const r = await parent.workers.spawn(spec);
+    const launch = await parent.workers.spawn(spec);
+    expect(launch.status).toBe("running");
+    expect(launch.id).toMatch(/^researcher-[0-9a-f]{8}$/);
+    const r = await parent.workers.wait(launch.id);
     expect(r.error).toBeUndefined();
     expect(r.text).toBe("echo:find x");
-    expect(r.id).toMatch(/^researcher-[0-9a-f]{8}$/);
+    expect(r.id).toBe(launch.id);
     expect(seen[0].model).toBe("w");
     expect(seen[0].messages[0].content).toContain("You are R.");
     expect(JSON.stringify(seen[0])).not.toContain("PARENT RULES");
@@ -103,7 +107,9 @@ describe("worker registry: spawn, message, close, list", () => {
       const seen: any[] = [];
       const parent = mk(root, (body, init) => (seen.push(body), echo(body, init)));
       const first = await parent.workers.spawn(spec);
-      const second = await parent.workers.message(first.id, "and y?");
+      await parent.workers.wait(first.id);
+      await parent.workers.message(first.id, "and y?");
+      const second = await parent.workers.wait(first.id);
       expect(second.text).toBe("echo:and y?");
       expect(users(seen[1])).toEqual(["find x", "and y?"]);
       expect(seen[1].messages.some((m: any) => m.role === "assistant" && m.content === "echo:find x")).toBe(true);
@@ -118,11 +124,13 @@ describe("worker registry: spawn, message, close, list", () => {
 
     seen.length = 0;
     await parent.workers.spawn({ ...spec, name: "with", history: 1 });
+    await parent.workers.waitAll();
     expect(users(seen[0])).toEqual(["hello", "find x"]);
     expect(seen[0].messages.some((m: any) => m.role === "assistant" && m.content === "hi there")).toBe(true);
 
     seen.length = 0;
     await parent.workers.spawn({ ...spec, name: "without", history: "none" });
+    await parent.workers.waitAll();
     expect(users(seen[0])).toEqual(["find x"]);
 
     await expect(parent.workers.spawn({ ...spec, history: 2 })).rejects.toThrow("from 1 to 1");
@@ -133,6 +141,7 @@ describe("worker registry: spawn, message, close, list", () => {
     const parent = mk(root, echo);
     const a = await parent.workers.spawn({ ...spec, name: "a" });
     const b = await parent.workers.spawn({ ...spec, name: "b" });
+    await parent.workers.waitAll();
     expect(parent.workers.close(a.id).id).toBe(a.id);
     expect(parent.workers.list().map((w) => w.id)).toEqual([b.id]);
     await expect(parent.workers.message(a.id, "hi")).rejects.toThrow("is closed");
@@ -146,12 +155,14 @@ describe("worker registry: spawn, message, close, list", () => {
     const before = mk(root, echo);
     const a = await before.workers.spawn({ ...spec, name: "a" });
     const b = await before.workers.spawn({ ...spec, name: "b" });
+    await before.workers.waitAll();
     before.workers.close(b.id);
 
     const seen: any[] = [];
     const after = mk(root, (body, init) => (seen.push(body), echo(body, init)));
     expect(after.workers.list().map((w) => w.id)).toEqual([a.id]);
-    const again = await after.workers.message(a.id, "again");
+    await after.workers.message(a.id, "again");
+    const again = await after.workers.wait(a.id);
     expect(again.text).toBe("echo:again");
     expect(users(seen[0])).toEqual(["find x", "again"]);
     await expect(after.workers.message(b.id, "x")).rejects.toThrow("is closed");
@@ -165,12 +176,12 @@ describe("worker registry: spawn, message, close, list", () => {
       return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true })); // the model never answers
     });
     const ctl = new AbortController();
-    const pending = parent.workers.spawn(spec, { signal: ctl.signal });
+    const launch = await parent.workers.spawn(spec, { signal: ctl.signal });
     await settle(30);
     expect(seen).toHaveLength(1);
     expect(seen[0]!.aborted).toBe(false);
     ctl.abort();
-    const r = await pending;
+    const r = await parent.workers.wait(launch.id);
     expect(r.error).toBeTruthy(); // reported as a failed reply, never thrown
     expect(seen[0]!.aborted).toBe(true); // the worker's request to the provider was cancelled, not just ignored
     expect(parent.workers.list()).toHaveLength(1);
@@ -181,32 +192,35 @@ describe("worker registry: spawn, message, close, list", () => {
     const parent = mk(tmp(), echo, { dynamicSubagents: { model: "groq/w", maxSpawn: 1, tools: { lookup: tool({ description: "d", input: z.object({}), execute: () => "x" }) } } });
     await expect(parent.workers.spawn({ ...spec, tools: ["nope"] })).rejects.toThrow('unknown worker tool(s) "nope"; the pool is [lookup]');
     await expect(parent.workers.spawn({ ...spec, task: "  " })).rejects.toThrow("task: required");
-    const ok = await parent.workers.spawn({ ...spec, tools: ["lookup"] });
+    const okLaunch = await parent.workers.spawn({ ...spec, tools: ["lookup"] });
+    const ok = await parent.workers.wait(okLaunch.id);
     expect(parent.workers.list()[0]!.tools).toEqual(["lookup"]);
     await expect(parent.workers.spawn({ ...spec, name: "second" })).rejects.toThrow("Too many open workers (1");
 
     let release!: () => void;
     const hold = new Promise<void>((r) => (release = r));
     const busyParent = mk(undefined, async (body) => (await hold, reply("done", body)));
-    const pending = busyParent.workers.spawn(spec);
+    const launch = await busyParent.workers.spawn(spec);
     await settle();
     const [w] = busyParent.workers.list();
     expect(w!.busy).toBe(true);
     await expect(busyParent.workers.message(w!.id, "more")).rejects.toThrow("is busy");
     expect(() => busyParent.workers.close(w!.id)).toThrow("is busy");
     release();
-    expect((await pending).text).toBe("done");
+    expect((await busyParent.workers.wait(launch.id)).text).toBe("done");
     expect(ok.error).toBeUndefined();
   });
 
   it("reports a failing worker as a reply with an error, and the worker stays usable", async () => {
     let fail = true;
     const parent = mk(tmp(), (body) => (fail ? new Response('{"error":{"message":"bad key"}}', { status: 401 }) : reply("fine", body)));
-    const first = await parent.workers.spawn(spec);
+    const launch = await parent.workers.spawn(spec);
+    const first = await parent.workers.wait(launch.id);
     expect(first.error).toContain("bad key");
     expect(first.metadata.isError).toBe(true);
     fail = false;
-    expect((await parent.workers.message(first.id, "retry")).text).toBe("fine");
+    await parent.workers.message(first.id, "retry");
+    expect((await parent.workers.wait(first.id)).text).toBe("fine");
   });
 
   it("aborts a running worker with the signal and keeps it open", async () => {
@@ -222,13 +236,14 @@ describe("worker registry: spawn, message, close, list", () => {
       });
     });
     const ctrl = new AbortController();
-    const pending = parent.workers.spawn({ ...spec, task: "slow" }, { signal: ctrl.signal });
+    const launch = await parent.workers.spawn({ ...spec, task: "slow" }, { signal: ctrl.signal });
     await requested;
     ctrl.abort();
-    const r = await pending;
+    const r = await parent.workers.wait(launch.id);
     expect(r.error).toBeDefined();
     expect(parent.workers.list()).toHaveLength(1);
-    expect((await parent.workers.message(r.id, "fast")).text).toBe("quick");
+    await parent.workers.message(r.id, "fast");
+    expect((await parent.workers.wait(r.id)).text).toBe("quick");
   });
 });
 
@@ -241,7 +256,8 @@ describe("worker registry: maxTotalSubagents", () => {
     try {
       const failed = await parent.workers.spawn(spec).then(() => "spawned", (e: Error) => e.message);
       expect(failed).toBe("no worker today");
-      expect((await parent.workers.spawn(spec)).text).toBe("echo:find x");
+      const launch = await parent.workers.spawn(spec);
+      expect((await parent.workers.wait(launch.id)).text).toBe("echo:find x");
     } finally {
       build.mockRestore();
     }
@@ -262,14 +278,20 @@ describe("worker registry: exactly once across a crash", () => {
     const root = tmp();
     let requests = 0;
     const handler: Handler = (body) => (requests++, reply("answer", body));
-    const first = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
-    const replay = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
+    const p1 = mk(root, handler);
+    const first = await p1.workers.spawn(spec, { callId: "call_1" });
+    await p1.workers.wait(first.id);
+    const p2 = mk(root, handler);
+    const replay = await p2.workers.spawn(spec, { callId: "call_1" });
     expect(replay.id).toBe(first.id);
+    expect(replay.status).toBe("completed");
     expect(replay.text).toBe("answer");
     expect(requests).toBe(1);
     expect(mk(root, handler).workers.list()).toHaveLength(1);
     // A different call, even with the same name and task, is a new worker.
-    const other = await mk(root, handler).workers.spawn(spec, { callId: "call_2" });
+    const p3 = mk(root, handler);
+    const other = await p3.workers.spawn(spec, { callId: "call_2" });
+    await p3.workers.wait(other.id);
     expect(other.id).not.toBe(first.id);
     expect(requests).toBe(2);
   });
@@ -282,7 +304,8 @@ describe("worker registry: exactly once across a crash", () => {
 
     const seen: any[] = [];
     const restarted = mk(root, (body) => (seen.push(body), reply("finished", body)));
-    const r = await restarted.workers.spawn(spec, { callId: "call_1" });
+    const launch = await restarted.workers.spawn(spec, { callId: "call_1" });
+    const r = await restarted.workers.wait(launch.id);
     expect(r.text).toBe("finished");
     expect(r.error).toBeUndefined();
     expect(seen).toHaveLength(1);
@@ -294,7 +317,9 @@ describe("worker registry: exactly once across a crash", () => {
     const root = tmp();
     let requests = 0;
     const handler: Handler = (body) => (requests++, reply("answer", body));
-    const first = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
+    const p1 = mk(root, handler);
+    const first = await p1.workers.spawn(spec, { callId: "call_1" });
+    await p1.workers.wait(first.id);
     loseRunEnds(root); // the answer was saved, the note that the run ended was not
     const replay = await mk(root, handler).workers.spawn(spec, { callId: "call_1" });
     expect([replay.id, replay.text, replay.error]).toEqual([first.id, "answer", undefined]);
@@ -308,12 +333,14 @@ describe("worker registry: exactly once across a crash", () => {
     const handler: Handler = () => (requests++, json({ id: "r", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: "halting", tool_calls: [{ id: "h1", type: "function", function: { name: "halt", arguments: "{}" } }] } }], usage }));
     const extra = { dynamicSubagents: { model: "groq/w", maxSpawn: 4, tools: { halt } } };
     const stopped = { ...spec, tools: ["halt"] };
-    const first = await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" });
+    const p1 = mk(root, handler, extra);
+    const firstLaunch = await p1.workers.spawn(stopped, { callId: "call_1" });
+    const first = await p1.workers.wait(firstLaunch.id);
     expect([first.text, first.error]).toEqual(["halting", undefined]);
     expect((await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" })).text).toBe("halting");
     loseRunEnds(root);
     const replay = await mk(root, handler, extra).workers.spawn(stopped, { callId: "call_1" });
-    expect([replay.text, replay.error, replay.metadata.finishReason]).toEqual(["halting", undefined, "stopped"]);
+    expect([replay.text, replay.error, replay.metadata?.finishReason]).toEqual(["halting", undefined, "stopped"]);
     expect(requests).toBe(1);
   });
 
@@ -321,8 +348,12 @@ describe("worker registry: exactly once across a crash", () => {
     const root = tmp();
     const handler: Handler = (body) =>
       lastUser(body) === "break" ? new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 }) : reply("earlier", body);
-    const { id } = await mk(root, handler).workers.spawn(spec);
-    expect((await mk(root, handler).workers.message(id, "break", { callId: "m1" })).error).toBeDefined();
+    const p1 = mk(root, handler);
+    const { id } = await p1.workers.spawn(spec);
+    await p1.workers.wait(id);
+    const p2 = mk(root, handler);
+    await p2.workers.message(id, "break", { callId: "m1" });
+    expect((await p2.workers.wait(id)).error).toBeDefined();
     const replay = await mk(root, handler).workers.message(id, "break", { callId: "m1" });
     expect(replay.text).not.toContain("earlier");
     expect(replay.error).toContain("did not finish before the restart (failed)");
@@ -334,11 +365,15 @@ describe("worker registry: exactly once across a crash", () => {
     const handler: Handler = (body) => (requests++, reply(`r${requests}`, body));
     const parent = mk(root, handler);
     const { id } = await parent.workers.spawn(spec);
-    expect((await parent.workers.message(id, "go", { callId: "m1" })).text).toBe("r2");
+    await parent.workers.wait(id);
+    await parent.workers.message(id, "go", { callId: "m1" });
+    expect((await parent.workers.wait(id)).text).toBe("r2");
     expect((await mk(root, handler).workers.message(id, "go", { callId: "m1" })).text).toBe("r2");
     expect(requests).toBe(2);
-    expect((await parent.workers.message(id, "go", { callId: "m2" })).text).toBe("r3");
-    expect((await parent.workers.message(id, "go")).text).toBe("r4");
+    await parent.workers.message(id, "go", { callId: "m2" });
+    expect((await parent.workers.wait(id)).text).toBe("r3");
+    await parent.workers.message(id, "go");
+    expect((await parent.workers.wait(id)).text).toBe("r4");
   });
 });
 
@@ -367,7 +402,7 @@ describe("the subagents tool", () => {
     expect([r?.isError, String(r?.result)]).toEqual([true, `Error: spawn needs "name". Example: {"command":"spawn","name":"researcher","task":"Do the work."}`]);
   });
 
-  it("lets the model spawn a worker: plain header + text back, usage rolled into the run", async () => {
+  it("lets the model spawn a worker asynchronously: immediate background start + background completion", async () => {
     const seen: any[] = [];
     const parent = mk(tmp(), (body) => {
       seen.push(body);
@@ -378,14 +413,15 @@ describe("the subagents tool", () => {
     expect(res.text).toBe("all done");
     const parentSecond = seen.filter((b) => b.model === "p")[1];
     const [result] = toolMessages(parentSecond);
-    expect(result).toMatch(/^\[worker researcher-[0-9a-f]{8}\] replied:\nworker says hi$/);
-    expect(res.subagents).toHaveLength(1);
-    expect(res.subagents[0]!.text).toContain("worker says hi");
-    expect(res.usage.totalTokens).toBe(12); // parent turn + worker turn + parent turn
+    expect(result).toMatch(/^\[worker researcher-[0-9a-f]{8}\] started in background \(task researcher-[0-9a-f]{8}-[a-z0-9]+\)/);
+    await parent.waitForIdle();
+    const [settled] = await parent.workers.waitAll();
+    expect(settled?.text).toBe("worker says hi");
+    expect(parent.usageReport().total.tokens.total).toBe(16); // parent turn 1 + parent turn 2 + worker turn + wake/completion turn
     expect(parent.workers.list()).toHaveLength(1);
   });
 
-  it("answers list, message and close, and turns a bad request into an error line for the model", async () => {
+  it("answers list, message, steer and close, and turns a bad request into an error line for the model", async () => {
     const parent = mk(tmp(), (body) => reply(body.model === "p" ? "parent answer" : `w:${lastUser(body)}`, body));
     const run = (args: Record<string, unknown>) => parent.tools["subagents"]!.execute(args, ctx) as Promise<unknown>;
 
@@ -395,22 +431,28 @@ describe("the subagents tool", () => {
 
     await parent.run("first question");
     const spawned = String(await run({ command: "spawn", name: "r", task: "hello", tools: ["lookup"], history: 1 }));
-    const id = /^\[worker (\S+)\] replied:/.exec(spawned)![1]!;
-    expect(spawned).toContain("replied:\nw:hello");
-    expect(String(await run({ command: "message", id, task: "again" }))).toBe(`[worker ${id}] replied:\nw:again`);
-    expect(String(await run({ command: "spawn", name: "bad", task: "x", history: 9 }))).toContain("from 1 to 1");
+    const id = /^\[worker (\S+)\] started in background/.exec(spawned)![1]!;
+    expect((await parent.workers.wait(id)).text).toBe("w:hello");
+    const messaged = String(await run({ command: "message", id, task: "again" }));
+    expect(messaged).toMatch(new RegExp(`^\\[worker ${id}\\] started in background`));
+    await parent.waitForIdle();
+    expect((await parent.workers.wait(id)).text).toBe("w:again");
+    expect(String(await run({ command: "spawn", name: "bad", task: "x", history: 99 }))).toContain('use "none" or a whole number from 1 to');
 
     const listing = String(await run({ command: "list" }));
     expect(listing).toContain(`- ${id} (r) tools: lookup`);
     expect(listing).toContain("1. first question");
+    expect(String(await run({ command: "steer", id, task: "idle steer" }))).toContain("not currently running");
     expect(await run({ command: "close", id })).toBe(`Worker ${id} closed.`);
     expect(String(await run({ command: "message", id, task: "x" }))).toContain("is closed");
   });
 
-  it("says a failed worker failed, and keeps it open", async () => {
+  it("records a background failure when the worker errors, and keeps the worker open", async () => {
     const parent = mk(undefined, () => new Response('{"error":{"message":"overloaded"}}', { status: 401 }));
     const text = String(await parent.tools["subagents"]!.execute({ command: "spawn", name: "r", task: "x" }, ctx));
-    expect(text).toMatch(/^\[worker r-[0-9a-f]{8}\] failed: .*overloaded/);
+    const id = /^\[worker (\S+)\] started in background/.exec(text)![1]!;
+    const reply = await parent.workers.wait(id);
+    expect(reply.error).toContain("overloaded");
     expect(parent.workers.list()).toHaveLength(1);
   });
 
@@ -431,8 +473,9 @@ describe("the subagents tool", () => {
       { dynamicSubagents: { model: "groq/w", maxSpawn: 1 } }
     );
     await parent.run("two helpers please");
+    await parent.workers.waitAll();
     const results = toolMessages(seen.filter((b) => b.model === "p")[1]);
-    expect(results.filter((r) => r.startsWith("[worker ") && r.includes("replied:"))).toHaveLength(1);
+    expect(results.filter((r) => r.startsWith("[worker ") && r.includes("started in background"))).toHaveLength(1);
     expect(results.filter((r) => r.startsWith("Error: Too many open workers (1"))).toHaveLength(1);
     expect(parent.workers.list()).toHaveLength(1);
   });
@@ -503,10 +546,11 @@ describe("workers that start workers (maxDepth)", () => {
       },
       { dynamicSubagents: { model: "groq/w", maxDepth: 3 } }
     );
-    const r = await parent.workers.spawn({ name: "top", instructions: "You are L1.", task: "start" });
+    const launch = await parent.workers.spawn({ name: "top", instructions: "You are L1.", task: "start" });
+    await parent.workers.waitAll();
+    const r = await parent.workers.wait(launch.id);
     expect(r.error).toBeUndefined();
-    expect(r.text).toContain("leaf"); // L1 saw L2 who saw L3: "leaf" travelled all the way up
-    expect(r.text.match(/\[worker kid2-/)).not.toBeNull();
+    expect(r.text).toMatch(/\[worker kid1-[0-9a-f]+\] started in background/);
     expect(byLevel["1"]).toContain("subagents");
     expect(byLevel["2"]).toContain("subagents");
     expect(byLevel["3"] ?? []).not.toContain("subagents"); // depth 3 is the limit: this worker cannot start workers
@@ -526,6 +570,7 @@ describe("workers that start workers (maxDepth)", () => {
       { dynamicSubagents: { model: "groq/w", maxDepth: 1 } }
     );
     await parent.workers.spawn(spec);
+    await parent.workers.waitAll();
     expect(tools[0]).not.toContain("subagents");
   });
 
@@ -541,7 +586,8 @@ describe("workers that start workers (maxDepth)", () => {
       },
       { dynamicSubagents: { model: "groq/w", tools: pool } }
     );
-    const r = await parent.workers.spawn({ name: "top", instructions: "You are L1.", task: "start", tools: ["lookup"] });
+    const launch = await parent.workers.spawn({ name: "top", instructions: "You are L1.", task: "start", tools: ["lookup"] });
+    const r = await parent.workers.wait(launch.id);
     expect(r.text).toContain('Error: tools: unknown worker tool(s) "other"; the pool is [lookup]');
   });
 
@@ -577,8 +623,10 @@ describe("workers that start workers (maxDepth)", () => {
       return toolTurn(body, { command: "spawn", name: `kid${level}`, instructions: `You are L${Number(level) + 1}.`, task: "go" });
     };
     const parent = mk(undefined, deep, { dynamicSubagents: { model: "groq/w" } });
-    const r = await parent.workers.spawn({ name: "top", instructions: "You are L1.", task: "start" });
-    expect(r.text).toContain("leaf");
+    const launch = await parent.workers.spawn({ name: "top", instructions: "You are L1.", task: "start" });
+    await parent.workers.waitAll();
+    const r = await parent.workers.wait(launch.id);
+    expect(r.error).toBeUndefined();
     expect(byLevel["4"]).toContain("subagents"); // a 4th level exists and could still start workers
   });
 });
@@ -588,7 +636,8 @@ describe("workerBudget: each worker's own spending cap", () => {
 
   it("fails the call that goes over, keeps the worker open, and does not touch the parent", async () => {
     const parent = capped({ maxTotalTokens: 3 }); // every model turn costs 4 tokens in these tests
-    const r = await parent.workers.spawn(spec);
+    const launch = await parent.workers.spawn(spec);
+    const r = await parent.workers.wait(launch.id);
     expect(r.error).toContain("Token budget exceeded");
     expect(r.text).toContain("Error in worker");
     expect(r.metadata.isError).toBe(true);
@@ -598,22 +647,30 @@ describe("workerBudget: each worker's own spending cap", () => {
 
   it("counts per run: a spawn and every later message each get the full cap", async () => {
     const parent = capped({ maxTotalTokens: 5 });
-    const first = await parent.workers.spawn(spec);
+    const launch = await parent.workers.spawn(spec);
+    const first = await parent.workers.wait(launch.id);
     expect(first.error).toBeUndefined();
-    expect((await parent.workers.message(first.id, "one")).error).toBeUndefined();
-    expect((await parent.workers.message(first.id, "two")).error).toBeUndefined();
+    await parent.workers.message(first.id, "one");
+    expect((await parent.workers.wait(first.id)).error).toBeUndefined();
+    await parent.workers.message(first.id, "two");
+    expect((await parent.workers.wait(first.id)).error).toBeUndefined();
   });
 
-  it("reaches the model as a failed header, and workers have no cap unless one is set", async () => {
-    const text = String(await capped({ maxTotalTokens: 3 }).tools["subagents"]!.execute({ command: "spawn", name: "r", task: "x" }, ctx));
-    expect(text).toMatch(/^\[worker r-[0-9a-f]{8}\] failed: Token budget exceeded/);
+  it("records failure on background task when over workerBudget, and workers have no cap unless one is set", async () => {
+    const cappedParent = capped({ maxTotalTokens: 3 });
+    const text = String(await cappedParent.tools["subagents"]!.execute({ command: "spawn", name: "r", task: "x" }, ctx));
+    const id = /^\[worker (\S+)\] started in background/.exec(text)![1]!;
+    const reply = await cappedParent.workers.wait(id);
+    expect(reply.error).toContain("Token budget exceeded");
     const open = mk(undefined, echo);
-    expect((await open.workers.spawn(spec)).error).toBeUndefined();
+    const openLaunch = await open.workers.spawn(spec);
+    expect((await open.workers.wait(openLaunch.id)).error).toBeUndefined();
   });
 
   it("a chat worker is not capped by scheduledActionBudget (that cap is for scheduled runs only)", async () => {
     const parent = mk(tmp(), echo, { dynamicSubagents: { model: "groq/w", scheduledActionBudget: { maxTotalTokens: 1 } } });
-    const r = await parent.workers.spawn({ name: "r", task: "go" });
+    const launch = await parent.workers.spawn({ name: "r", task: "go" });
+    const r = await parent.workers.wait(launch.id);
     expect(r.error).toBeUndefined();
     expect(parent.dynamicSubagents?.workerBudget).toBeUndefined();
   });
@@ -624,7 +681,8 @@ describe("workerBudget: each worker's own spending cap", () => {
     expect(buildDynamicWorkerConfig(parent, common).budget).toBeUndefined();
     expect(buildDynamicWorkerConfig(parent, { ...common, persistent: {} }).budget).toBeUndefined();
     expect(buildDynamicWorkerConfig(mk(undefined, echo), common).budget).toBeUndefined(); // nothing set anywhere
-    expect((await parent.workers.spawn(spec)).error).toBeUndefined(); // 4 tokens per turn would break the agent's own cap of 1
+    const launch = await parent.workers.spawn(spec);
+    expect((await parent.workers.wait(launch.id)).error).toBeUndefined(); // 4 tokens per turn would break the agent's own cap of 1
   });
 
   it("is each chat worker's own budget and is passed down to its workers; one-shot workers take scheduledActionBudget instead", () => {

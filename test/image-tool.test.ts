@@ -237,6 +237,7 @@ describe("imageTool: the pictures are the agent's spending", () => {
     }) as unknown as typeof fetch;
     const lead = new Agent({ model: "groq/p", apiKey: "k", baseUrl: "https://lead.test/v1", fetch: leadFetch, subagents: [helper], sessionId: "lead", persist: { dir: root }, runRetries: 0 });
     await lead.run("ask the artist");
+    await lead.waitForSubagents();
     const artist = lead.usageReport().workers.find((w) => w.name === "artist")!;
     expect(artist.workers.find((w) => w.role === "image")!.cost.totalUsd).toBeCloseTo(0.25, 6);
     expect(lead.usageReport().total.cost.totalUsd).toBeCloseTo(0.25, 6); // the chat models are unpriced
@@ -250,6 +251,7 @@ describe("imageTool: the pictures are the agent's spending", () => {
     const config = { model: "groq/p", apiKey: "k", baseUrl: "https://chat.test/v1", fetch: batchChat([{ prompt: "a" }]), sessionId: "boss", persist: { dir: root }, runRetries: 0, dynamicSubagents: { model: "groq/w", tools: { make_image: make } } };
     const boss = new Agent(config);
     const info = await boss.workers.spawn({ name: "painter", instructions: "Paint.", task: "paint", tools: ["make_image"] });
+    await boss.workers.wait(info.id);
     const pictures = (agent: Agent) => agent.usageReport().workers.find((w) => w.name === "painter")!.workers.find((w) => w.role === "image");
     expect(pictures(boss)!.cost.totalUsd).toBeCloseTo(0.25, 6);
     boss.workers.close(info.id);

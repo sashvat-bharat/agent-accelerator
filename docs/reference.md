@@ -41,6 +41,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `prompts` | Replace single SDK prompts. An unknown name or empty text throws `ConfigError`. Workers inherit it. | [Prompts](guides/prompts.md) |
 | `telemetry` | `{ persist: true }` appends telemetry events to files. Off by default. | [Errors and telemetry](guides/errors-and-telemetry.md) |
 | `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. `beforeRequest` may return `{ history }` to replace the saved conversation; `beforeRequest` and `onYield` get `ctx.inputTokens` and `ctx.contextWindow`. | [Tools](guides/tools.md#hooks) |
+| `onWake` | Callback `(stream, info: BackgroundWakeInfo) => void` invoked when an idle agent automatically wakes on settled background sub-agent work. Also available via `agent.onWake(handler)`. | [Sub-agents](guides/workers.md) |
 
 Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects are merged key by key.
 
@@ -99,7 +100,7 @@ Used by `agent.run(prompt, options)`, `agent.stream(prompt, options)` and `agent
 
 ## Response
 
-An `AgentResponse` has: `text`, `parsed` (structured output), `thinking`, `thoughtSignature`, `toolCalls`, `toolResults`, `subagents`, `usage`, `responseId`, `model`, `provider`, `finishReason`, `rawFinishReason`, `durationMs`, `raw` (according to `captureRaw`) and `turns`. A failed run attaches the same shape as `err.partial`.
+An `AgentResponse` has: `text`, `parsed` (structured output), `thinking`, `thoughtSignature`, `toolCalls`, `toolResults`, `subagents`, `usage`, `responseId`, `model`, `provider`, `finishReason`, `rawFinishReason`, `durationMs`, `timing` (`RunTimingTrace`), `raw` (according to `captureRaw`) and `turns`. A failed run attaches the same shape as `err.partial`. `agent.timings()` returns saved `RunTimingTrace` records for the session and `BackgroundTaskStore` reads `<session>/background/<taskId>.json` (`BackgroundTaskRecord`).
 
 `finishReason` is one of `stop`, `tool_calls`, `length`, `content_filter`, `refusal`, `max_turns`, `stopped` (a tool called `ctx.stop`) or `error`. A finish reason the SDK does not know becomes `error`, and the original stays in `rawFinishReason`.
 
@@ -119,6 +120,7 @@ The fields of `usage` and the report from `agent.usageReport()` are in [Usage an
 | `runId`, `parentRunId`, `rootRunId`, `turnId` | Run lineage. `runId` is this call's run. `parentRunId` is the run that started the worker: the calling agent's run, or for a worker's own worker, the calling worker's `runId`. `rootRunId` is the run at the top of the tree, the run of the agent you called. Both are unset for a worker started outside a run (`agent.workers.spawn` called by your code while the agent is idle), in a run of a named session (the `sessionId` run option), or by an `agentToTool` you put in `tools` yourself. `turnId` is one more id of the call. |
 | `raw` | The wire exchange, according to `captureRaw`. |
 | `steps` | The step log, one `SubAgentStep` per entry. |
+| `timing` | The worker's settled or partial `RunTimingTrace`, when available. |
 
 A `SubAgentStep` is `{ turn, type, name?, text?, thinking?, thoughtSignature?, isError?, timestamp, partial? }`. `type` is `"assistant"`, `"tool_call"` or `"tool_result"`. `partial` is `true` while the worker is still streaming that step. Each model turn of the worker has its own steps, and a finished step keeps the first 2,000 characters of its `text` and `thinking`. `agent.track(id)` returns the steps live.
 
@@ -183,7 +185,7 @@ An agent's conversation is `agent.context.messages` (for a named session, `agent
 
 `image`, `audio`, `video` and `file` take a URL, a local path, a data URL, base64, a `Uint8Array` or an `ArrayBuffer`. See [Media input](guides/media-input.md).
 
-A tool call the model made is a `ToolCallRecord`: `{ id, name, arguments, rawArguments?, thoughtSignature?, callId? }`. `callId` is the provider's pairing id when it differs from `id`. Its result is a `ToolResultRecord`: `{ id, name, result, isError?, durationMs?, logFile?, stopped?, parts? }`. `res.toolCalls` and `res.toolResults` hold them. `durationMs` covers the attempts and the retry waits, not the time spent queued or checking the input.
+A tool call the model made is a `ToolCallRecord`: `{ id, name, arguments, rawArguments?, thoughtSignature?, callId? }`. `callId` is the provider's pairing id when it differs from `id`. Its result is a `ToolResultRecord`: `{ id, name, result, isError?, durationMs?, timing?, logFile?, stopped?, parts? }`. `res.toolCalls` and `res.toolResults` hold them. `durationMs` covers the attempts and the retry waits, while `timing` (`ToolCallTimingTrace`) records hooks, semaphore waits, attempt durations, and `backgroundTaskId`.
 
 ## Model shapes
 
@@ -233,6 +235,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `turn.thinking` | The full reasoning text of a turn. Bus only. |
 | `agent.run_retry` | A failed run is being tried again (`attempt`, `of`, `delayMs`). |
 | `agent.resumed`, `agent.resume_failed` | A cut-off run was resumed, or resuming it (or a waiting prompt) failed. |
+| `agent.background_wake`, `agent.background_wake_failed` | An idle parent Agent automatically woke on completed background sub-agent work, or starting/running that wake turn failed. |
 | `agent.duplicate_request` | A `requestId` that was already submitted came again. |
 | `agent.request_id_reused` | The same `requestId` came with a different prompt. |
 | `agent.yield_continued` | An `onYield` hook continued the run. |
@@ -241,6 +244,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `session.local_media_paths` | An imported session points at local files and `fileAccess.roots` is not set. |
 | `session.media_write_failed` | `saveSessionDir` could not write a media file. The media stays inside the session file. |
 | `session.journal_corrupt` | `journal.ndjson` is damaged before its last line. Replay stopped there and kept what came before. |
+| `session.background_corrupt` | A saved `background/<taskId>.json` record is damaged; restored from `.bak` or moved aside as `*.corrupt-<ts>`. |
 
 ### Tools
 

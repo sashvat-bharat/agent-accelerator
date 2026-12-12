@@ -90,5 +90,6 @@ Tips:
 
 - Keep `instructions`, the tool order and the `sessionId` the same between calls.
 - Put anything that changes in `additionalContext` or the message, never in `instructions`.
+- Background worker launches and mid-run steers keep prefix caches hot: earlier `tool_call` / `started in background` turns stay append-only, Google `previous_interaction_id` chains never break, `"implicit"` `cache` propagates to all workers, and explicit TTLs propagate to workers sharing the same provider.
 - Measure with `cachedTokens` or with `SessionTelemetry` ([Usage and cost](usage-and-cost.md)).
 - `cache` takes one of the values above; anything else passed to `new Agent()` throws a `ConfigError`.

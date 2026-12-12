@@ -56,7 +56,8 @@ describe("per-session telemetry files", () => {
         headers: { "content-type": "application/json" },
       })) as unknown as typeof fetch;
     const parent = agent(home, "p1", { fetch: ok, dynamicSubagents: { model: "groq/w", tools: {} } });
-    const r = await parent.workers.spawn({ name: "r", task: "go" });
+    const launch = await parent.workers.spawn({ name: "r", task: "go" });
+    const r = await parent.workers.wait(launch.id);
     const workerSession = r.metadata.sessionId!;
     emit("tool.call_failed", workerSession);
     emit("tool.call_started", "p1");

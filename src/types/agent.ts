@@ -6,6 +6,8 @@ import type { ModelProviderInstance } from "../providers/registry.ts";
 import type { Agent } from "../agent/agent.ts";
 import type { z } from "zod";
 import type { PromptOverrides } from "../prompts/prompts.ts";
+import type { TurnTimingTrace } from "./timing.ts";
+import type { AssistantMessageEventStream } from "../streaming/event-stream.ts";
 
 // ---------------------------------------------------------------------------
 // Option types. Every option has exactly one name:
@@ -286,7 +288,26 @@ export interface AgentConfig {
    * prefix when it is in the system prompt or a tool description, so change it once, not per run.
    */
   prompts?: PromptOverrides;
+  /**
+   * Invoked synchronously when completed background sub-agent work automatically wakes an idle parent Agent.
+   * Attach stream consumers to `stream` to observe the automatic wake-up response.
+   */
+  onWake?: BackgroundWakeHandler;
 }
+
+/** Context passed to `AgentConfig.onWake` / `agent.onWake(...)` when background sub-agent completions wake an idle agent. */
+export interface BackgroundWakeInfo {
+  taskId: string;
+  workerId: string;
+  workerName: string;
+  kind: "dynamic" | "fixed";
+  status: "completed" | "failed";
+  /** Additional background task ids coalesced into this wake turn when multiple workers settled together. */
+  taskIds: string[];
+}
+
+/** Listener notified synchronously when an automatic background wake-up stream starts on an idle agent. */
+export type BackgroundWakeHandler = (stream: AssistantMessageEventStream, info: BackgroundWakeInfo) => void;
 
 /**
  * The part of an agent that an agent may edit (self-improvement): see {@link Agent.toConfig} and {@link Agent.fromConfig}.
@@ -473,6 +494,8 @@ export interface AgentTurnEvent {
   toolCalls?: Array<{ id: string; name: string }>;
   /** Tool results executed this turn, if any. */
   toolResults?: Array<{ id: string; name: string; isError?: boolean }>;
+  /** Timing breakdown for this turn (hooks, LLM phases, tools, sub-agents). */
+  timing?: TurnTimingTrace;
 }
 
 /** Optional run budgets enforced by delegation helpers. All fields default to unlimited. */

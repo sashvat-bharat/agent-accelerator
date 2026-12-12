@@ -67,6 +67,8 @@ export class SessionJournal {
   private fixed = "";
   /** Run ids whose ending is on disk. */
   private readonly endsOnDisk = new Set<string>();
+  /** Per-run map of turn number -> last turn timing reference already written to disk. */
+  private readonly timingsOnDisk = new Map<string, Map<number, unknown>>();
   /** How many of the current run's finished tool results are on disk, and the last one. */
   private toolCount = 0;
   private lastTool: unknown;
@@ -96,8 +98,25 @@ export class SessionJournal {
     for (let r = this.runCount; r < runs.length; r++)
       records.push(JSON.stringify({ t: "run", id: runs[r]!.id, i: runs[r]!.i, at: runs[r]!.at }));
     for (const mark of runs) {
-      if (mark.end && !this.endsOnDisk.has(mark.id))
-        records.push(JSON.stringify({ t: "end", id: mark.id, status: mark.end }));
+      const turns = mark.timing?.turns ?? [];
+      const sent = this.timingsOnDisk.get(mark.id);
+      for (const turn of turns) {
+        if (sent?.get(turn.turn) !== turn) {
+          records.push(JSON.stringify({ t: "timing", id: mark.id, turn }));
+        }
+      }
+    }
+    for (const mark of runs) {
+      if (mark.end && !this.endsOnDisk.has(mark.id)) {
+        records.push(
+          JSON.stringify({
+            t: "end",
+            id: mark.id,
+            status: mark.end,
+            ...(mark.timing ? { timing: mark.timing } : {}),
+          })
+        );
+      }
     }
     const tools = agent.toolRecords ?? [];
     const firstNewTool = this.toolCount > 0 && tools[this.toolCount - 1] === this.lastTool ? this.toolCount : 0; // a new run starts the list over
@@ -133,7 +152,14 @@ export class SessionJournal {
     this.fixed = fixed;
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
-    for (const mark of runs) if (mark.end) this.endsOnDisk.add(mark.id);
+    for (const mark of runs) {
+      if (mark.timing?.turns.length) {
+        const sent = new Map<number, unknown>();
+        for (const turn of mark.timing.turns) sent.set(turn.turn, turn);
+        this.timingsOnDisk.set(mark.id, sent);
+      }
+      if (mark.end) this.endsOnDisk.add(mark.id);
+    }
     this.lines += records.length;
     this.bytes += text.length;
     if (this.lines >= MAX_JOURNAL_LINES || this.bytes >= MAX_JOURNAL_BYTES) this.snapshot(agent);
@@ -171,7 +197,15 @@ export class SessionJournal {
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
     this.endsOnDisk.clear();
-    for (const mark of agent.runMarks ?? []) if (mark.end) this.endsOnDisk.add(mark.id); // the snapshot holds them
+    this.timingsOnDisk.clear();
+    for (const mark of agent.runMarks ?? []) {
+      if (mark.timing?.turns.length) {
+        const sent = new Map<number, unknown>();
+        for (const turn of mark.timing.turns) sent.set(turn.turn, turn);
+        this.timingsOnDisk.set(mark.id, sent);
+      }
+      if (mark.end) this.endsOnDisk.add(mark.id); // the snapshot holds them
+    }
     this.bytes = 0;
     this.meta = this.metaOf(agent);
   }

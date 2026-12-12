@@ -1,6 +1,6 @@
-// Fixed sub-agents: helpers you define once. Each becomes a tool the lead can call.
+// Fixed sub-agents: helpers you define once. Each launches in the background and wakes the lead when settled.
 // Run: bun run examples/04-sub-agents.ts
-import { Agent, tool } from "agent-accelerator";
+import { Agent, type AgentResponse, tool } from "agent-accelerator";
 import { z } from "zod";
 import { fail, MODEL } from "./_shared";
 
@@ -21,13 +21,13 @@ const getTopicBrief = tool({
   }),
 });
 
-// A sub-agent written as data runs on the worker model (SUB_AGENT_MODEL) unless it names a `model`.
-// For thinking, cache or structured output, pass a plain `new Agent({ ... })` instead.
+let wakeRes: AgentResponse | undefined;
+
 const lead = new Agent({
   name: "Editorial Lead",
   instructions:
-    "Call get_topic_brief, have researcher investigate, give its findings to critic, " +
-    "then write one balanced report with a comparison table.",
+    "Call get_topic_brief, launch researcher and critic in the background, reply briefly, " +
+    "and write one balanced report once their outputs arrive.",
   model: MODEL,
   tools: { get_topic_brief: getTopicBrief },
   subagents: [
@@ -42,19 +42,31 @@ const lead = new Agent({
       instructions: "Be a skeptical devil's advocate. Expose weak assumptions, bottlenecks and failure points.",
     },
   ],
+  onWake: (stream, info) => {
+    console.log(`\n\n[wake: ${info.workerName} (${info.status})]`);
+    void (async () => {
+      for await (const ev of stream) {
+        if (ev.type === "text_delta" && ev.delta) process.stdout.write(ev.delta);
+      }
+      wakeRes = await stream.result();
+    })();
+  },
 });
 
-const res = await lead
+const initial = await lead
   .run("Commercial deployment of solid-state batteries in consumer EVs over the next 3 years", {
     stream: true,
     onDelta: (d) => process.stdout.write(d),
-    onEvent: (e) => {
-      if (e.type === "subagent_complete") console.log(`\n[${e.subagent?.name} finished]\n`);
-    },
   })
   .catch(fail);
 
+await lead.waitForIdle();
+
 console.log("\n--- sub-agents ---");
-for (const s of res.subagents)
+for (const s of wakeRes?.subagents ?? []) {
   console.log(`${s.name}: ${s.usage.totalTokens} tokens, ${Math.round(s.durationMs)} ms, ${s.model}`);
-console.log(`total: ${res.usage.totalTokens} tokens, ${res.durationMs} ms`);
+}
+console.log(
+  `initial: ${initial.usage.totalTokens} tokens (${Math.round(initial.durationMs)} ms), total turns traced: ${lead.timings().length}`
+);
+lead.close();

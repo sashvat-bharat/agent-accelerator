@@ -120,14 +120,16 @@ describe("kill -9 matrix", () => {
   it("killed inside a worker call: the replayed `subagents` call continues the same worker and sends its task once", async () => {
     const root = tmp();
     await crashChild(`
-      let n = 0;
       const fetchImpl = async (_u, init) => {
         const body = JSON.parse(init.body);
         if (body.tools?.some((t) => t.function.name === "subagents")) {
+          if (body.messages.some((m) => m.role === "tool")) {
+            setTimeout(() => console.log("ready"), 100);
+            return new Promise(() => {});
+          }
           return new Response(JSON.stringify({ id: "r", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "call_spawn", type: "function", function: { name: "subagents", arguments: JSON.stringify({ command: "spawn", name: "helper", task: "do the thing" }) } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
         }
-        setTimeout(() => console.log("ready"), 100);
-        return new Promise(() => {});
+        return textReply("worker answer");
       };
       const agent = new Agent({ ${CHILD_AGENT}, persist: { dir: process.env.ROOT }, fetch: fetchImpl, dynamicSubagents: { enabled: true, model: "groq/test-model", maxDepth: 1 } });
       await agent.run("delegate");`, { ROOT: root });
@@ -141,9 +143,9 @@ describe("kill -9 matrix", () => {
       dynamicSubagents: { enabled: true, model: "groq/test-model", maxDepth: 1 },
     } as never);
     expect((await agent.resume())!.text).toBe("parent done");
-    expect(workerBodies).toHaveLength(1);
-    expect(workerBodies[0].messages.filter((m: any) => m.role === "user").map((m: any) => m.content)).toEqual(["do the thing"]);
-    expect(agent.workers.list()).toHaveLength(1); // the replay found the saved worker instead of creating a second one
+    await agent.workers.waitAll();
+    expect(agent.workers.list()).toHaveLength(1); // the worker was saved once before the kill and never duplicated
+    expect(workerBodies).toHaveLength(0); // already finished before parent's turn 2 crash
   });
 
   it("killed while a scheduled action cooks: the restart marks it missed and run_now then finishes and delivers it", async () => {

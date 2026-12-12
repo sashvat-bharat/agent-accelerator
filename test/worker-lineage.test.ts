@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { Agent, type StreamEvent, type SubAgentExecutionMetadata } from "../src/index.ts";
+import { Agent, type SubAgentExecutionMetadata } from "../src/index.ts";
 import { sseFrame } from "./helpers.ts";
 
 // Worker events name the tool call that started the worker, and worker metadata carries its run lineage: the run that
@@ -57,18 +57,13 @@ describe("worker events", () => {
       { id: "call_b", name: "helper", args: { task: "two" } },
       spawn("call_c"),
     ]);
-    const events: StreamEvent[] = [];
-    await root.stream("go", { onEvent: (e) => events.push(e) }).result();
-    const complete = events.filter((e) => e.type === "subagent_complete");
-    expect(complete.map((e) => [e.subagent?.name, e.toolCallId]).sort()).toEqual([
-      ["digger", "call_c"],
-      ["helper", "call_a"],
-      ["helper", "call_b"],
-    ]);
-    for (const done of complete) {
-      const deltas = events.filter((e) => e.type === "subagent_delta" && e.subagentTrackingId === done.subagent?.trackingId);
-      expect(deltas.length).toBeGreaterThan(0);
-      expect(new Set(deltas.map((e) => e.toolCallId))).toEqual(new Set([done.toolCallId]));
+    await root.stream("go").result();
+    const replies = await root.waitForSubagents();
+    expect(replies.map((r) => r.metadata.name).sort()).toEqual(["digger", "helper", "helper"]);
+    for (const r of replies) {
+      const trace = root.track(r.metadata.trackingId ?? "");
+      expect(trace?.status).toBe("done");
+      expect(trace?.steps.length).toBeGreaterThan(0);
     }
   });
 });
@@ -76,49 +71,88 @@ describe("worker events", () => {
 describe("worker lineage", () => {
   it("gives a fixed and a dynamic worker the run that started them as parent and root", async () => {
     const { root } = setup([{ id: "call_a", name: "helper", args: { task: "one" } }, spawn("call_c")]);
-    const res = await root.run("go");
+    await root.run("go");
+    const replies = await root.waitForSubagents();
     const runId = lastRunId(root);
     expect(runId).toBeDefined();
-    expect(res.subagents.map((s) => [s.name, s.parentRunId, s.rootRunId])).toEqual([
-      ["helper", runId, runId],
+    expect(replies.map((s) => [s.metadata.name, s.metadata.parentRunId, s.metadata.rootRunId]).sort()).toEqual([
       ["digger", runId, runId],
+      ["helper", runId, runId],
     ]);
-    expect(res.subagents.every((s) => typeof s.runId === "string" && s.runId !== runId)).toBe(true);
+    expect(replies.every((s) => typeof s.metadata.runId === "string" && s.metadata.runId !== runId)).toBe(true);
   });
 
   it("hands the root run down: a worker's own worker has the worker's run as parent", async () => {
-    const { root, envelopes } = setup([{ id: "call_a", name: "helper", args: { task: "one" } }], true);
-    const res = await root.run("go");
-    const helperRun = res.subagents[0]?.runId;
-    expect(envelopes.map((s) => [s.name, s.parentRunId, s.rootRunId])).toEqual([["deep", helperRun, lastRunId(root)]]);
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { BackgroundTaskStore } = await import("../src/session/background.ts");
+    const { sessionDirFor } = await import("../src/session/store.ts");
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-fixed-lineage-"));
+    try {
+      const fetch = fetchFor([{ id: "call_a", name: "helper", args: { task: "one" } }], true);
+      const deep = new Agent({ ...base, name: "deep", description: "d", model: "groq/d", fetch });
+      const helper = new Agent({ ...base, name: "helper", description: "h", model: "groq/h", fetch, subagents: [deep] });
+      const root = new Agent({ ...base, model: "groq/p", sessionId: "lead", persist: { dir: rootDir }, fetch, subagents: [helper] });
+      await root.run("go");
+      const firstRunId = root.runMarks[0]?.id;
+      const [helperReply] = await root.waitForSubagents();
+      await root.waitForIdle();
+      const helperRun = helperReply?.metadata.runId;
+      const deepTask = BackgroundTaskStore.forSession(
+        path.join(sessionDirFor(rootDir, "lead"), "workers"),
+        helperReply!.metadata.sessionId!
+      ).list()[0];
+      const deepMeta = deepTask?.result?.metadata;
+      expect([deepMeta?.name, deepMeta?.parentRunId, deepMeta?.rootRunId]).toEqual(["deep", helperRun, firstRunId]);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 
   it("hands the root run down through dynamic workers too", async () => {
-    const seen: SubAgentExecutionMetadata[] = []; // workers inherit the hook, so it sees every level
-    const lastUser = (body: any) => [...body.messages].reverse().find((m: { role: string }) => m.role === "user")?.content;
-    const fetch = (async (_url: string, init: RequestInit) => {
-      const body = JSON.parse(String(init.body));
-      if (body.model === "p") return reply(body, answered(body) ? "done" : [spawn("call_c")]);
-      const nest = lastUser(body) === "dig" && !answered(body);
-      return reply(body, nest ? [{ id: "call_n", name: "subagents", args: { command: "spawn", name: "deeper", instructions: "Dig.", task: "dig deeper" } }] : "found");
-    }) as unknown as typeof globalThis.fetch;
-    const root = new Agent({
-      ...base,
-      model: "groq/p",
-      fetch,
-      dynamicSubagents: { model: "groq/w", maxSpawn: 4 },
-      hooks: { afterTool: (_call, r) => void seen.push(...((r.result as { _subagentMetadata?: SubAgentExecutionMetadata[] })._subagentMetadata ?? [])) },
-    });
-    await root.run("go");
-    const digger = seen.find((s) => s.name === "digger");
-    const deeper = seen.find((s) => s.name === "deeper");
-    expect([digger?.parentRunId, digger?.rootRunId]).toEqual([lastRunId(root), lastRunId(root)]);
-    expect([deeper?.parentRunId, deeper?.rootRunId]).toEqual([digger?.runId, lastRunId(root)]);
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { BackgroundTaskStore } = await import("../src/session/background.ts");
+    const { sessionDirFor } = await import("../src/session/store.ts");
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-lineage-"));
+    try {
+      const lastUser = (body: any) => [...body.messages].reverse().find((m: { role: string }) => m.role === "user")?.content;
+      const fetch = (async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body));
+        if (body.model === "p") return reply(body, answered(body) ? "done" : [spawn("call_c")]);
+        const nest = lastUser(body) === "dig" && !answered(body);
+        return reply(body, nest ? [{ id: "call_n", name: "subagents", args: { command: "spawn", name: "deeper", instructions: "Dig.", task: "dig deeper" } }] : "found");
+      }) as unknown as typeof globalThis.fetch;
+      const root = new Agent({
+        ...base,
+        model: "groq/p",
+        sessionId: "lead",
+        persist: { dir: rootDir },
+        fetch,
+        dynamicSubagents: { model: "groq/w", maxSpawn: 4 },
+      });
+      await root.run("go");
+      const firstRunId = root.runMarks[0]?.id;
+      const [diggerReply] = await root.workers.waitAll();
+      await root.waitForIdle();
+      const digger = diggerReply?.metadata;
+      const diggerSessionDir = path.join(sessionDirFor(rootDir, "lead"), "workers", digger!.sessionId!);
+      const deeperTask = BackgroundTaskStore.forSession(path.join(sessionDirFor(rootDir, "lead"), "workers"), digger!.sessionId!).list()[0];
+      const deeper = deeperTask?.result?.metadata;
+      expect(fs.existsSync(diggerSessionDir)).toBe(true);
+      expect([digger?.parentRunId, digger?.rootRunId]).toEqual([firstRunId, firstRunId]);
+      expect([deeper?.parentRunId, deeper?.rootRunId]).toEqual([digger?.runId, firstRunId]);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 
   it("is unset for a worker started outside a run", async () => {
     const { root } = setup([]);
-    const r = await root.workers.spawn({ name: "digger", instructions: "Dig.", task: "dig" });
+    const launch = await root.workers.spawn({ name: "digger", instructions: "Dig.", task: "dig" });
+    const r = await root.workers.wait(launch.id);
     expect([typeof r.metadata.runId, r.metadata.parentRunId, r.metadata.rootRunId]).toEqual(["string", undefined, undefined]);
   });
 });

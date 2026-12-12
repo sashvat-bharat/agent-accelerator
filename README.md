@@ -27,8 +27,8 @@ console.log(res.usage); // tokens and cost
 - **One interface for every provider.** Write the model as `provider/model`. Provider differences stay inside the SDK.
 - **Tools** that the model can call, with checked arguments, retries, approval and hooks.
 - **Streaming and steering**, so you can change what a busy agent is doing.
-- **Helper agents**, either fixed ones you define or ones the model starts, plus **scheduled actions** that run later.
-- **Saved sessions** that survive a crash and continue where they stopped.
+- **Helper agents in the background**, fixed or dynamic, that stay responsive to mid-run `steer` redirects, keep prompt-cache prefixes intact, auto-wake the parent (`onWake`) when settled, and survive crashes, plus **scheduled actions** that run later.
+- **Saved sessions & full timing traces** (`<session>/background/` + `agent.timings()`) tracking setup, hooks, waits, thinking, output, tool attempts, and sub-agents across restarts.
 - **Spending control**: limits, budgets, and the cost of every run, per agent and per worker.
 - **Pictures, video, embeddings and decisions** through the same providers.
 - **Safe by default**: keys never reach another vendor, local files stay inside folders you choose, and nothing prints unless you listen.
@@ -120,7 +120,7 @@ bun run update-models   # once: downloads the model catalog cache
 bun run typecheck       # tsc over everything, then over src/ with isolatedDeclarations
 bun run lint            # Biome: 0 errors required
 bun run format          # Biome formatter
-bun test                # the whole suite, fully mocked, no network
+bun test --parallel     # the whole suite, fully mocked, no network
 bun run docs:check      # links, anchors and every docs example
 ```
 

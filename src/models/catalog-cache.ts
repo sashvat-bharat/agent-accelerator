@@ -7,6 +7,7 @@ import { getSetting, onSettingsChange } from "../config/settings.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { onHomeChange, resolveHome } from "../utils/home.ts";
 import { writeFileDurable } from "../utils/durable.ts";
+import { sdkVersion } from "../utils/headers.ts";
 import { ValidationError } from "../types/errors.ts";
 import { buildShards, isShard, CATALOG_PROVIDERS, type CatalogProvider, type SlimModel } from "./catalog-shards.ts";
 
@@ -284,7 +285,7 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
     const res = await fetch(apiUrl, {
       headers: {
         Accept: "application/json",
-        "User-Agent": "agent-accelerator/1.0",
+        "User-Agent": `agent-accelerator/${sdkVersion()}`,
       },
       signal: controller.signal,
     });

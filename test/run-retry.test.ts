@@ -105,9 +105,10 @@ describe("failed-run retry", () => {
       baseUrl: "https://example.test/v1",
       fetch: (async () => sse("worker answer")) as unknown as typeof fetch,
     });
+    const { buildAgentTools } = await import("../src/agent/delegation.ts");
     const callHelper = () =>
       json({ id: "r", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "helper", arguments: '{"task":"look it up"}' } }] } }], usage });
-    const { agent, bodies } = agentWith([callHelper, () => fail(503), () => text("done")], { subagents: [helper] });
+    const { agent, bodies } = agentWith([callHelper, () => fail(503), () => text("done")], { tools: buildAgentTools([helper]) });
     const res = await agent.run("go");
     expect(res.text).toBe("done");
     expect(bodies).toHaveLength(3);

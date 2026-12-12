@@ -71,6 +71,8 @@ const agent = new Agent({
 - The conversation is loaded and the model continues from where it stopped.
 - A tool call that already finished is never run again. Its result was saved when it finished. Only calls with no saved result run now, such as the email that was still being sent. See [Tools](tools.md#after-a-crash).
 - Sub-agent usage of a call that finished before the crash is not counted twice.
+- **Tool timing and sub-agent timing trees:** `res.timing` (`RunTimingTrace`), `AgentTurnEvent.timing` (`TurnTimingTrace`), `ToolResultRecord.timing` (`ToolCallTimingTrace`), and `agent.timings()` record monotonic durations for setup, hooks, semaphore/concurrency waits, first-byte, thinking, output generation, tool attempts (`backgroundTaskId`), and sub-agents (`SubagentTimingRef`).
+- **Crash-resilient background workers:** Wake-enabled `"running"` dynamic and fixed workers in `<sessionId>/background/<taskId>.json` automatically resume in the background after a crash (`resume: "automatic"`, or via `await agent.resume()` in explicit mode), and `"completed"`/`"failed"` undelivered tasks are queued for immediate delivery/wake on restart (`BackgroundTaskStore`).
 - Prompts that were waiting run afterwards. Steers go first, in order.
 - A resume that fails is reported on the bus (`agent.resume_failed`). It does not throw from the constructor.
 - It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits you set (`persist.loadLimits`), the constructor throws `SessionLoadError` instead of overwriting it. Media in the session must still be allowed by `fileAccess.roots`, if you set it.
@@ -93,6 +95,8 @@ An agent that saves a session takes a lock, `<session folder>/.lock`, with the p
 - Each run's start is recorded in `runs` (run id, index of its user message, time), so turns can be counted later.
 - Prompts still waiting in the steer inbox or the queue are saved in `pending`, in the journal only. Media in them becomes a file under `media/`. `loadSessionDir(dir).session.pending` shows what was waiting when the process stopped, with media paths inside the session folder, as in the messages.
 - Each tool call writes `tool-logs/<n>-<tool>.ndjson` next to the session. The session itself keeps only a `logFile` reference on the result. See [Tools](tools.md).
+- Each background sub-agent run writes `<sessionId>/background/<taskId>.json` (`BackgroundTaskStore`) with durable status, mid-run `steers`, result/error payload, and worker `RunTimingTrace`. Worker conversations live under `<sessionId>/workers/<workerSessionId>/`.
+- Per-turn timings append to `journal.ndjson` (`{ t: "timing", id, turn }`) and fold into `runs[].timing` in `session.json` so `agent.timings()` retains completed turns and settled sub-agent durations even after a crash.
 - Sub-agent traces are saved too.
 - The spending of fixed workers (`subagents: [...]`) and of the workers their copies started is saved as `fixedUsage`. The journal gets a line for it only when it changes. A fixed worker that started 1,000 workers adds about 350 KB to that line.
 - Google turns keep their raw output steps, so a resumed session replays them exactly, with thought signatures and the cache prefix intact.
