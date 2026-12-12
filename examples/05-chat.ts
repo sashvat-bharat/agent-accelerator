@@ -1,4 +1,4 @@
-// A terminal chat that keeps its session: stop it, run it again, and the conversation continues.
+// A terminal chat that keeps its session and auto-wakes on settled background sub-agents.
 // Sessions are saved under .agent-accel/sessions/<id>/ (see `setHome` to move them).
 // Run: bun run examples/05-chat.ts   (type /exit to quit)
 import * as readline from "node:readline/promises";
@@ -18,6 +18,17 @@ const agent = new Agent({
   dynamicSubagents: { model: SUB_AGENT_MODEL, maxSpawn: 4 },
   thinking: "medium",
   maxTurns: 10,
+  onWake: (stream, info) => {
+    console.log(`\n[background ${info.workerName} ${info.status}]`);
+    void (async () => {
+      for await (const ev of stream) {
+        if (ev.type === "text_delta" && ev.delta) process.stdout.write(ev.delta);
+      }
+      const res = await stream.result();
+      console.log(`\n[${res.usage.totalTokens} tokens, ${res.subagents.length} workers]`);
+      saveSessionDir(sessionsDir, agent);
+    })();
+  },
 });
 if (saved) agent.importSession(saved); // a new Agent starts a new conversation; importing the saved one continues it
 
@@ -40,4 +51,7 @@ for await (const line of rl) {
   }
   rl.prompt();
 }
+await agent.waitForIdle();
+saveSessionDir(sessionsDir, agent);
 rl.close();
+agent.close();
