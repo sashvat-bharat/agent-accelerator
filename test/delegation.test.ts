@@ -469,13 +469,16 @@ describe("parallel calls of one fixed worker", () => {
     const parent = new Agent({ model: "groq/m", apiKey: "k", baseUrl: "https://groq.test/v1", sessionId: "p1", subagents: [helper], fetch: fetchImpl, runRetries: 0 });
     const res = await parent.run("ask twice");
     expect(res.text).toBe("both done");
-    expect(res.toolResults.map((r) => String(r.result))).toEqual(["done A", "done B"]);
+    expect(res.toolResults).toHaveLength(2);
+    expect(res.toolResults.every((r) => String(r.result).includes("started in background"))).toBe(true);
+    const replies = await parent.waitForSubagents();
+    expect(replies.map((r) => r.text).sort()).toEqual(["done A", "done B"]);
     // Each copy's second turn continues its OWN first interaction (a shared session chained onto the other's).
     expect(chained.sort((x, y) => x.copy.localeCompare(y.copy))).toEqual([
       { copy: "A", previous: "v1_A" },
       { copy: "B", previous: "v1_B" },
     ]);
-    const ids = res.subagents.map((s) => s.sessionId);
+    const ids = replies.map((s) => s.metadata.sessionId);
     expect(new Set(ids).size).toBe(2);
     for (const id of ids) expect(String(id).startsWith("p1-sub-helper-")).toBe(true);
   });

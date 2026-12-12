@@ -31,7 +31,7 @@ import { resolveModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
 import { createSubagentsTool } from "./subagents-tool.ts";
-import { WorkerRegistry, savedSpend } from "./workers.ts";
+import { type WorkerReply, WorkerRegistry, savedSpend } from "./workers.ts";
 import {
   buildSubAgentConfig,
   DEFAULT_MAX_DEPTH,
@@ -563,7 +563,11 @@ export class Agent {
       this.fixedList = entries.map((entry) =>
         "agent" in entry ? { name: entry.name, worker: entry.agent } : { name: entry.name, worker: entry }
       );
-      const subagentTools = buildAgentTools(entries, { chat: this.chat, lineage: () => this.runLineage() });
+      const subagentTools = buildAgentTools(entries, {
+        chat: this.chat,
+        lineage: () => this.runLineage(),
+        workers: () => this.workers,
+      });
       for (const [toolName, toolDef] of Object.entries(subagentTools)) {
         this.tools[toolName] = toolDef;
       }
@@ -598,9 +602,14 @@ export class Agent {
     }
   }
 
-  /** The persistent sub-agent workers of this agent: `spawn`, `message`, `close`, `list`, `turns` (see `WorkerRegistry`). */
+  /** The persistent sub-agent workers of this agent: `spawn`, `message`, `steer`, `wait`, `waitAll`, `close`, `list`, `turns` (see `WorkerRegistry`). */
   get workers(): WorkerRegistry {
     return (this.workerRegistry ??= new WorkerRegistry(this));
+  }
+
+  /** Waits until all active background sub-agents (both dynamic and fixed) finish and returns their settled replies. */
+  waitForSubagents(): Promise<WorkerReply[]> {
+    return this.workerRegistry ? this.workerRegistry.waitAll() : Promise.resolve([]);
   }
 
   /** The scheduled actions of this agent's home: `create`, `list`, `update`, `run`, `skip`, `delete` (see `ScheduledActions`). */
@@ -1418,23 +1427,27 @@ export class Agent {
   }
 
   /**
-   * Isolated, stateless copy of this agent for ONE delegated call. An `Agent`
-   * runs one thing at a time (a second `stream()` while busy queues or steers
-   * into the first), so delegation tools fork per call: parallel calls to the
-   * same worker then truly run in parallel, each with its own context and
-   * session id, and never see each other's answers. The copy keeps this
-   * agent's model, instructions, tools and policies but not its persistence.
+   * Isolated copy of this agent for ONE delegated call. An `Agent` runs one
+   * thing at a time, so delegation tools fork per call: parallel calls run in
+   * separate copies with their own context and session id. Persists under
+   * `persist.dir` when provided, otherwise stateless.
    * @internal
    */
-  fork(sessionId: string, parentSessionId?: string): Agent {
+  fork(
+    sessionId: string,
+    parentSessionId?: string,
+    persist?: { dir?: string; loadLimits?: NonNullable<AgentConfig["persist"]>["loadLimits"] }
+  ): Agent {
     // A fork is a short-lived worker copy: it must not schedule, nor replace the
     // real agent in the scheduler's registry.
     const dyn = this.forkConfig.dynamicSubagents;
     const copy = new Agent({
       ...this.forkConfig,
       sessionId,
-      stateless: true,
-      persist: undefined,
+      stateless: !persist?.dir,
+      persist: persist?.dir
+        ? { dir: persist.dir, ...(persist.loadLimits ? { loadLimits: persist.loadLimits } : {}) }
+        : undefined,
       ...(dyn?.allowScheduledActions ? { dynamicSubagents: { ...dyn, allowScheduledActions: false } } : {}),
     });
     if (parentSessionId) copy.parentSessionId = parentSessionId;
@@ -1792,6 +1805,11 @@ export class Agent {
 
   /** Synchronous persistence write behind the coalesced `persistNow()` gate. */
   private doPersist(): void {
+    doPersist(this);
+  }
+
+  /** Flushes persistence synchronously to disk (used after background fixed workers settle `fixedUsage`). @internal */
+  flushPersist(): void {
     doPersist(this);
   }
 

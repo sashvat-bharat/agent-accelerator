@@ -109,10 +109,11 @@ describe("failed-run retry", () => {
       json({ id: "r", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "helper", arguments: '{"task":"look it up"}' } }] } }], usage });
     const { agent, bodies } = agentWith([callHelper, () => fail(503), () => text("done")], { subagents: [helper] });
     const res = await agent.run("go");
+    const settled = await agent.waitForSubagents();
     expect(res.text).toBe("done");
     expect(bodies).toHaveLength(3);
-    expect(res.subagents.map((s) => [s.name, s.text])).toEqual([["helper", "worker answer"]]); // attempt 1's worker is not lost
-    expect(res.usage.totalTokens).toBe(12); // tool turn (4) + worker (4) + final turn (4), nothing counted twice
+    expect(settled.map((s) => [s.metadata.name, s.text])).toEqual([["helper", "worker answer"]]); // attempt 1's background worker ran once
+    expect(agent.usageReport().total.tokens.total).toBe(12); // tool turn (4) + worker (4) + final turn (4), nothing counted twice
   });
 
   it("keeps the agent busy while it waits, so a new run() queues behind the retry", async () => {

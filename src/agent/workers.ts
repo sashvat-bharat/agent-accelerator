@@ -20,6 +20,7 @@ import { buildDynamicWorkerConfig, grantWorkerTools, sanitizeToolName } from "./
 import { endsWithStop } from "./loop.ts";
 import {
   chargeBudgetUsage,
+  createChildSessionId,
   createFixedChildSessionId,
   openWorkerTrace,
   reserveSpawn,
@@ -50,10 +51,23 @@ export interface WorkerInfo {
   name: string;
   role?: string;
   tools: string[];
+  /** Whether this entry is a multi-turn `"dynamic"` worker or an active `"fixed"` sub-agent run. */
+  kind?: "dynamic" | "fixed";
   /** A background run is in progress on this worker right now. */
   busy: boolean;
   /** Active `<session>/background/<taskId>.json` id while `busy` is true. */
   activeTaskId?: string;
+}
+
+/** Input passed by `agentToTool` to launch a fixed `subagents: [...]` worker through the shared background runner. @internal */
+export interface FixedWorkerLaunchRequest {
+  template: Agent;
+  name: string;
+  role?: string;
+  task: string;
+  callId?: string;
+  signal?: AbortSignal;
+  onSubagentEvent?: WorkerCallOptions["onSubagentEvent"];
 }
 
 /** Settled answer of one worker run (`workers.wait(id)` / `workers.waitAll()`). A failed call carries `error`; it never throws. */
@@ -117,6 +131,7 @@ interface WorkerMeta {
   id: string;
   name: string;
   role?: string;
+  kind?: "dynamic" | "fixed";
   instructions: string;
   tools: string[];
   sessionId: string;
@@ -201,6 +216,7 @@ function readSavedWorker(dir: string | undefined): {
     if (!d.isDirectory()) continue;
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(root, d.name, META_FILE), "utf8")) as WorkerMeta;
+      if (meta.kind === "fixed") continue; // fixed worker usage is saved in parent's `fixedUsage`, never double-counted here
       const inner = readSavedWorker(path.join(root, d.name));
       workers.push({
         id: meta.id,
@@ -287,6 +303,7 @@ export class WorkerRegistry {
         const meta = JSON.parse(fs.readFileSync(path.join(dir, META_FILE), "utf8")) as WorkerMeta;
         if (typeof meta.id !== "string" || typeof meta.sessionId !== "string" || !Array.isArray(meta.tools))
           throw new Error("missing fields");
+        if (meta.kind === "fixed") continue; // fixed runs are one-shot and resumed via BackgroundTaskStore
         this.entries.set(meta.id, { meta, dir, busy: false });
       } catch (err) {
         telemetryBus.emitWarning(
@@ -339,9 +356,134 @@ export class WorkerRegistry {
   async message(id: string, text: string, opts: WorkerCallOptions = {}): Promise<WorkerLaunch> {
     this.assertParentOpen();
     const entry = this.open(id);
+    if (entry.meta.kind === "fixed") {
+      throw new ValidationError(
+        `Worker "${id}" is a fixed sub-agent and cannot be messaged with "message"; call the "${entry.meta.name}" tool to start a new run or steer while running.`
+      );
+    }
     const clean = requireText("text", text);
     this.parent.chat?.check();
     return this.launch(entry, clean, this.callKey(opts.callId), opts);
+  }
+
+  /** Starts a fixed `subagents: [...]` sub-agent in the background on the shared runner and returns immediately. @internal */
+  async launchFixed(req: FixedWorkerLaunchRequest): Promise<WorkerLaunch> {
+    this.assertParentOpen();
+    const cleanTask = requireText("task", req.task);
+    this.parent.chat?.check();
+    const key = this.callKey(req.callId);
+    const slug = sanitizeToolName(req.name).slice(0, 24).replace(/-+$/, "") || "worker";
+    const workersDir = this.root();
+    const persist = workersDir
+      ? {
+          dir: workersDir,
+          ...(this.parent.persistConfig?.loadLimits ? { loadLimits: this.parent.persistConfig.loadLimits } : {}),
+        }
+      : undefined;
+
+    let id = "";
+    let entry: Entry | undefined;
+    for (let n = 0; ; n++) {
+      const seed = key ? (n === 0 ? key : `${key}#${n}`) : globalThis.crypto.randomUUID();
+      id = `${slug}-${hashSessionPart(seed)}`;
+      entry = this.entries.get(id);
+      if (!entry || (entry.meta.kind === "fixed" && this.isReplay(entry, key, cleanTask))) break;
+    }
+
+    if (entry?.busy && entry.active && this.isReplay(entry, key, cleanTask)) {
+      return {
+        id: entry.meta.id,
+        taskId: entry.active.taskId,
+        name: entry.meta.name,
+        ...(entry.meta.role ? { role: entry.meta.role } : {}),
+        sessionId: entry.meta.sessionId,
+        tools: [...entry.meta.tools],
+        status: "running",
+        text: `[worker ${entry.meta.id}] running in background (task ${entry.active.taskId}).`,
+      };
+    }
+    if (entry && this.isReplay(entry, key, cleanTask) && entry.lastReply) {
+      const prev = entry.lastReply;
+      return {
+        id: entry.meta.id,
+        taskId: prev.taskId ?? `replay-${entry.meta.id}`.slice(0, 64),
+        name: entry.meta.name,
+        ...(entry.meta.role ? { role: entry.meta.role } : {}),
+        sessionId: entry.meta.sessionId,
+        tools: [...entry.meta.tools],
+        status: prev.error ? "failed" : "completed",
+        text: prev.text,
+        ...(prev.error ? { error: prev.error } : {}),
+        metadata: prev.metadata,
+      };
+    }
+
+    const subSessionId = createChildSessionId(this.parent.sessionId, slug);
+    const worker: Agent =
+      typeof req.template.fork === "function"
+        ? req.template.fork(subSessionId, this.parent.sessionId, persist)
+        : req.template;
+    const ownsCopy = worker !== req.template;
+    if (ownsCopy && this.parent.chat) worker.chat = this.parent.chat;
+
+    const meta: WorkerMeta = {
+      id,
+      name: req.name,
+      ...(req.role?.trim() ? { role: req.role.trim() } : {}),
+      kind: "fixed",
+      instructions: worker.instructions ?? "",
+      tools: Object.keys(worker.tools ?? {}),
+      sessionId: subSessionId,
+      status: "open",
+      createdAt: Date.now(),
+      ...(key ? { last: { key, text: hashSessionPart(cleanTask), marks: 0 } } : {}),
+    };
+    const fixedEntry: Entry = {
+      meta,
+      ...(workersDir ? { dir: path.join(workersDir, subSessionId) } : {}),
+      agent: worker,
+      busy: false,
+    };
+    this.entries.set(id, fixedEntry);
+    this.save(fixedEntry);
+
+    return this.startExecution({
+      entry: fixedEntry,
+      agent: worker,
+      kind: "fixed",
+      text: cleanTask,
+      callId: req.callId,
+      onSubagentEvent: req.onSubagentEvent,
+      signal: req.signal,
+      replayed: false,
+      onSettle: async () => {
+        if (ownsCopy) {
+          try {
+            await worker.waitForSubagents();
+          } catch {
+            // why: nested waits should not block absorbing spent usage before teardown.
+          }
+          try {
+            req.template.absorbUsage(worker.usageTotals);
+            req.template.absorbWorkers(worker.startedWorkerNodes());
+            req.template.absorbImageUsage(worker);
+            this.parent.flushPersist();
+          } catch {
+            // why: bookkeeping must never fail settlement.
+          }
+          try {
+            if (!fixedEntry.dir) worker.reset();
+            worker.close();
+          } catch {
+            // why: releasing worker folder locks on completion is best-effort.
+          }
+        }
+        fixedEntry.agent = undefined;
+        fixedEntry.meta.status = "closed";
+        fixedEntry.meta.closedAt = Date.now();
+        this.save(fixedEntry);
+      },
+    });
   }
 
   /** Steers a currently running worker mid-turn, persisting the redirect and injecting it into its next turn. */
@@ -411,6 +553,9 @@ export class WorkerRegistry {
   /** Closes an idle worker: it can no longer be messaged, its session stays on disk (and in `usageReport`). */
   close(id: string): WorkerInfo {
     const entry = this.open(id);
+    if (entry.meta.kind === "fixed") {
+      throw new ValidationError(`Worker "${id}" is a fixed sub-agent and closes automatically when its run finishes.`);
+    }
     if (entry.busy)
       throw new ValidationError(`Worker "${id}" is busy with a run; steer, cancel, or wait for it before closing it.`);
     entry.meta.status = "closed";
@@ -434,18 +579,28 @@ export class WorkerRegistry {
     }
     const agent = entry.agent;
     if (!agent) return;
-    entry.kept = {
-      model: modelName(agent.modelStringOrSpec),
-      totals: readUsage(agent.usageTotals),
-      workers: [...agent.workers.usageNodes(), ...agent.imageUsageNodes()],
-    };
-    agent.close();
+    if (entry.meta.kind !== "fixed") {
+      entry.kept = {
+        model: modelName(agent.modelStringOrSpec),
+        totals: readUsage(agent.usageTotals),
+        workers: [...agent.workers.usageNodes(), ...agent.imageUsageNodes()],
+      };
+    }
+    if (typeof (agent as { close?: unknown }).close === "function" && !agent.isClosed) {
+      try {
+        agent.close();
+      } catch {
+        // why: closing a forked or already-closed worker during shutdown is best-effort.
+      }
+    }
     entry.agent = undefined;
   }
 
-  /** The open workers. */
+  /** The open dynamic workers plus any currently active fixed sub-agents. */
   list(): WorkerInfo[] {
-    return [...this.entries.values()].filter((e) => e.meta.status === "open").map((e) => this.info(e));
+    return [...this.entries.values()]
+      .filter((e) => e.meta.status === "open" && (e.meta.kind !== "fixed" || e.busy))
+      .map((e) => this.info(e));
   }
 
   /** The parent's finished turns, the numbers `spawn` accepts for `history`. */
@@ -453,21 +608,23 @@ export class WorkerRegistry {
     return finishedTurns(this.parent.context.messages, this.parent.runMarks);
   }
 
-  /** Every worker (open and closed) as a usage tree: live ones from memory, the rest from their saved sessions (read once: only the worker's own agent changes them, and a worker that runs again is live), nested workers included. */
+  /** Every dynamic worker (open and closed) as a usage tree (fixed workers live on `fixedWorkerNodes`, never here). */
   usageNodes(): UsageNode[] {
-    return [...this.entries.values()].map((entry) => {
-      const { id, name, role, status } = entry.meta;
-      const base = { id, name, ...(role ? { role } : {}), status };
-      if (entry.agent)
-        return {
-          ...base,
-          model: modelName(entry.agent.modelStringOrSpec),
-          totals: entry.agent.usageTotals,
-          workers: [...entry.agent.workers.usageNodes(), ...entry.agent.imageUsageNodes()],
-        };
-      entry.kept ??= readSavedWorker(entry.dir);
-      return { ...base, ...entry.kept };
-    });
+    return [...this.entries.values()]
+      .filter((entry) => entry.meta.kind !== "fixed")
+      .map((entry) => {
+        const { id, name, role, status } = entry.meta;
+        const base = { id, name, ...(role ? { role } : {}), status };
+        if (entry.agent)
+          return {
+            ...base,
+            model: modelName(entry.agent.modelStringOrSpec),
+            totals: entry.agent.usageTotals,
+            workers: [...entry.agent.workers.usageNodes(), ...entry.agent.imageUsageNodes()],
+          };
+        entry.kept ??= readSavedWorker(entry.dir);
+        return { ...base, ...entry.kept };
+      });
   }
 
   // Throws once the parent is closed: no worker starts again; in: spawn, message and steer, out: ValidationError.
@@ -489,11 +646,12 @@ export class WorkerRegistry {
 
   // The public view of one worker; in: an entry, out: list and close.
   private info(entry: Entry): WorkerInfo {
-    const { id, name, role, tools } = entry.meta;
+    const { id, name, role, tools, kind } = entry.meta;
     return {
       id,
       name,
       ...(role ? { role } : {}),
+      ...(kind ? { kind } : {}),
       tools: [...tools],
       busy: entry.busy,
       ...(entry.active ? { activeTaskId: entry.active.taskId } : {}),
@@ -526,10 +684,11 @@ export class WorkerRegistry {
       );
     }
     const maxOpen = parent.dynamicSubagents?.maxSpawn ?? Infinity;
-    if (this.list().length >= maxOpen) {
+    const openDynamic = [...this.entries.values()].filter((e) => e.meta.status === "open" && e.meta.kind !== "fixed");
+    if (openDynamic.length >= maxOpen) {
       throw new ValidationError(
-        `Too many open workers (${maxOpen} is the limit). Close one first; open workers: ${this.list()
-          .map((w) => w.id)
+        `Too many open workers (${maxOpen} is the limit). Close one first; open workers: ${openDynamic
+          .map((w) => w.meta.id)
           .join(", ")}.`
       );
     }
@@ -715,17 +874,55 @@ export class WorkerRegistry {
       this.save(entry);
     }
 
+    return this.startExecution({
+      entry,
+      agent,
+      kind: "dynamic",
+      text,
+      callId: opts.callId,
+      onSubagentEvent: opts.onSubagentEvent,
+      signal: opts.signal,
+      replayed: Boolean(replayed),
+    });
+  }
+
+  // Shared non-blocking background execution core for both dynamic workers and fixed sub-agents; in: launch/launchFixed, out: WorkerLaunch.
+  private startExecution(params: {
+    entry: Entry;
+    agent: Agent;
+    kind: "dynamic" | "fixed";
+    text: string;
+    callId?: string;
+    onSubagentEvent?: WorkerCallOptions["onSubagentEvent"];
+    signal?: AbortSignal;
+    replayed: boolean;
+    onSettle?: () => Promise<void>;
+  }): WorkerLaunch {
+    const { entry, agent, kind, text, onSettle } = params;
+    const { meta } = entry;
+    const runIds = this.parent.runLineage();
+    const lineageBase = {
+      name: meta.name,
+      sessionId: meta.sessionId,
+      parentSessionId: this.parent.sessionId,
+      role: meta.role,
+      task: text,
+      runId: newRunId(),
+      turnId: newTurnId(),
+      ...runIds,
+    };
+
     const taskId = newBackgroundTaskId(meta.id);
     const startTime = nowMs();
     const store = this.backgroundStore();
     const startedAt = Date.now();
     store?.create({
       id: taskId,
-      kind: "dynamic",
+      kind,
       workerId: meta.id,
       workerName: meta.name,
       workerSessionId: meta.sessionId,
-      callId: opts.callId,
+      callId: params.callId,
       parentRunId: lineageBase.parentRunId,
       task: text,
       instructions: meta.instructions,
@@ -740,7 +937,7 @@ export class WorkerRegistry {
       task: text,
       role: meta.role,
       parent: this.parent,
-      emit: opts.onSubagentEvent,
+      emit: params.onSubagentEvent,
     });
     const lineage = { ...lineageBase, displayId: live.displayId };
     agent.workerLineage = { runId: lineage.runId, rootRunId: runIds.rootRunId }; // for the workers it starts
@@ -753,15 +950,15 @@ export class WorkerRegistry {
       }
     };
     const onExternalAbort = (): void => {
-      abortController.abort(opts.signal?.reason);
+      abortController.abort(params.signal?.reason);
     };
     const onControllerAbort = (): void => {
       onAbort(abortController.signal.reason);
     };
     abortController.signal.addEventListener("abort", onControllerAbort, { once: true });
-    if (opts.signal) {
-      if (opts.signal.aborted) abortController.abort(opts.signal.reason);
-      else opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+    if (params.signal) {
+      if (params.signal.aborted) abortController.abort(params.signal.reason);
+      else params.signal.addEventListener("abort", onExternalAbort, { once: true });
     }
 
     entry.busy = true;
@@ -773,10 +970,10 @@ export class WorkerRegistry {
     };
     entry.active = active;
 
-    // Start non-replay streams synchronously so `agent.isBusy` is live before `launch()` returns, allowing instant `steer()`.
+    // Start non-replay streams synchronously so `agent.isBusy` is live before returning, allowing instant `steer()`.
     let streamDetach: (() => void) | undefined;
     let streamResultPromise: Promise<WorkerRunResult> | undefined;
-    if (!replayed && !abortController.signal.aborted && !opts.signal?.aborted) {
+    if (!params.replayed && !abortController.signal.aborted && !params.signal?.aborted) {
       const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
       streamDetach = live.attachToStream(stream);
       streamResultPromise = stream.result();
@@ -787,7 +984,7 @@ export class WorkerRegistry {
       let settledReply: WorkerReply;
       let cancelled = false;
       try {
-        if (abortController.signal.aborted || opts.signal?.aborted) {
+        if (abortController.signal.aborted || params.signal?.aborted) {
           throw new Error("aborted before the worker started");
         }
         let resolved: WorkerRunResult | undefined;
@@ -806,6 +1003,7 @@ export class WorkerRegistry {
           resolved = (await resumed) ?? savedAnswer(agent.context.messages);
           if (!resolved) throw new Error("the worker had nothing to resume");
         }
+        if (onSettle) await onSettle();
         const finalResult = resolved;
         const reply = finalResult.text.trim()
           ? finalResult.text
@@ -823,6 +1021,13 @@ export class WorkerRegistry {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         cancelled = Boolean(active.cancelled);
+        if (onSettle) {
+          try {
+            await onSettle();
+          } catch {
+            // why: teardown/absorption errors never override the worker failure itself.
+          }
+        }
         live.fail(message);
         const errorText = `Error in worker ${meta.id}: ${message}`;
         const metadata = workerMetadata({
@@ -838,7 +1043,7 @@ export class WorkerRegistry {
           : store?.markFailed(taskId, message, { result: { text: errorText, metadata } });
         settledReply = { id: meta.id, taskId, text: errorText, error: message, metadata };
       } finally {
-        opts.signal?.removeEventListener("abort", onExternalAbort);
+        params.signal?.removeEventListener("abort", onExternalAbort);
         abortController.signal.removeEventListener("abort", onControllerAbort);
         entry.busy = false;
         if (entry.active === active) entry.active = undefined;

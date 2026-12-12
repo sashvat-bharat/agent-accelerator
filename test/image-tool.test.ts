@@ -237,6 +237,7 @@ describe("imageTool: the pictures are the agent's spending", () => {
     }) as unknown as typeof fetch;
     const lead = new Agent({ model: "groq/p", apiKey: "k", baseUrl: "https://lead.test/v1", fetch: leadFetch, subagents: [helper], sessionId: "lead", persist: { dir: root }, runRetries: 0 });
     await lead.run("ask the artist");
+    await lead.waitForSubagents();
     const artist = lead.usageReport().workers.find((w) => w.name === "artist")!;
     expect(artist.workers.find((w) => w.role === "image")!.cost.totalUsd).toBeCloseTo(0.25, 6);
     expect(lead.usageReport().total.cost.totalUsd).toBeCloseTo(0.25, 6); // the chat models are unpriced

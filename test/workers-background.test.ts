@@ -221,4 +221,122 @@ describe("non-blocking dynamic workers and mid-run steer", () => {
     expect(rec?.status).toBe("cancelled");
     expect(() => agent.workers.steer(launch.id, "late")).toThrow(ValidationError);
   });
+
+  it("runs fixed subagents non-blocking by default, persists under workers/ + background/, and supports mid-run steering via <worker>({ id, task }), subagents steer, and workers.steer", async () => {
+    const root = makeTempDir();
+    let releaseFixedTool!: () => void;
+    const fixedGate = new Promise<void>((r) => (releaseFixedTool = r));
+    let fixedToolEntered!: () => void;
+    const fixedEntered = new Promise<void>((r) => (fixedToolEntered = r));
+    const fixedBodies: Array<Record<string, unknown>> = [];
+    let fixedWorkerId = "";
+
+    const holdStep = tool({
+      description: "Hold step",
+      input: z.object({}),
+      execute: async () => {
+        fixedToolEntered();
+        await fixedGate;
+        return "step-done";
+      },
+    });
+
+    const fetchMock = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      if (body.model === "f") {
+        fixedBodies.push(body);
+        const msgs = body.messages as Array<{ role: string; content: unknown }>;
+        if (!msgs.some((m) => m.role === "tool")) {
+          return toolReply(body, [{ id: "ft_1", name: "hold_step", args: {} }]);
+        }
+        return reply(body, `fixed-final:${lastUser(body)}`);
+      }
+      const prompt = lastUser(body);
+      const msgs = body.messages as Array<{ role: string; content: unknown }>;
+      if (prompt === "Start fixed worker") {
+        const last = msgs[msgs.length - 1];
+        if (last?.role === "tool") {
+          const match = /\[worker (\S+)\]/.exec(String(last.content));
+          fixedWorkerId = match?.[1] ?? "";
+          return reply(body, `Dispatched ${fixedWorkerId}.`);
+        }
+        return toolReply(body, [{ id: "p_f1", name: "analyst", args: { task: "Analyze A" } }]);
+      }
+      if (prompt === "Steer fixed via own tool") {
+        const last = msgs[msgs.length - 1];
+        if (last?.role === "tool") return reply(body, String(last.content));
+        return toolReply(body, [{ id: "p_f2", name: "analyst", args: { id: fixedWorkerId, task: "Pivot to B" } }]);
+      }
+      if (prompt === "Steer fixed via subagents tool") {
+        const last = msgs[msgs.length - 1];
+        if (last?.role === "tool") return reply(body, String(last.content));
+        return toolReply(body, [{ id: "p_f3", name: "subagents", args: { command: "steer", id: fixedWorkerId, task: "Also check C" } }]);
+      }
+      return reply(body, `User said: ${prompt}`);
+    }) as unknown as typeof fetch;
+
+    const analyst = new Agent({
+      name: "analyst",
+      description: "Analyzes data",
+      instructions: "Analyze concisely.",
+      model: "groq/f",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      tools: { hold_step: holdStep },
+      fetch: fetchMock,
+    });
+
+    const lead = new Agent({
+      model: "groq/p",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      sessionId: "lead-fixed",
+      persist: { dir: root },
+      subagents: [analyst],
+      dynamicSubagents: { model: "groq/w", enabled: true },
+      fetch: fetchMock,
+    });
+
+    const r1 = await lead.run("Start fixed worker");
+    expect(r1.text).toContain("Dispatched analyst-");
+    expect(fixedWorkerId).toMatch(/^analyst-/);
+    await fixedEntered;
+
+    // Visible in active list while running, and free conversation continues uninterrupted.
+    const activeInfo = lead.workers.list().find((w) => w.id === fixedWorkerId);
+    expect(activeInfo?.kind).toBe("fixed");
+    expect(activeInfo?.busy).toBe(true);
+    const taskId = activeInfo!.activeTaskId!;
+    expect((await lead.run("How is it going?")).text).toBe("User said: How is it going?");
+
+    // Steer all 3 ways: fixed `<worker>({ id, task })`, `subagents({ command: "steer" })`, and `workers.steer(...)`.
+    expect((await lead.run("Steer fixed via own tool")).text).toContain("steered mid-run");
+    expect((await lead.run("Steer fixed via subagents tool")).text).toContain("steered mid-run");
+    expect(lead.workers.steer(fixedWorkerId, "Programmatic steer D").status).toBe("steered");
+
+    const store = BackgroundTaskStore.forSession(root, "lead-fixed");
+    const midRec = store.get(taskId);
+    expect(midRec?.kind).toBe("fixed");
+    expect(midRec?.status).toBe("running");
+    expect(midRec?.steers.map((s) => s.text)).toEqual(["Pivot to B", "Also check C", "Programmatic steer D"]);
+    // Persisted session exists under `<parentSession>/workers/<workerSessionId>/`.
+    const workerSessionDir = path.join(root, "lead-fixed", "workers", midRec!.workerSessionId);
+    expect(fs.existsSync(path.join(workerSessionDir, "worker.json"))).toBe(true);
+
+    releaseFixedTool();
+    const replies = await lead.waitForSubagents();
+    const fixedReply = replies.find((r) => r.id === fixedWorkerId);
+    expect(fixedReply?.text).toContain("fixed-final:");
+    expect(fixedBodies).toHaveLength(2);
+    expect(JSON.stringify(fixedBodies[1]?.messages)).toContain("step-done");
+    expect(JSON.stringify(fixedBodies[1]?.messages)).toContain("Programmatic steer D");
+
+    // Once settled, fixed worker leaves `workers.list()`, unlocks its folder, and reports usage once under `fixedWorkerNodes` (never double-counted).
+    expect(lead.workers.list().some((w) => w.id === fixedWorkerId)).toBe(false);
+    expect(fs.existsSync(path.join(workerSessionDir, ".lock"))).toBe(false);
+    expect(store.get(taskId)?.status).toBe("completed");
+    const report = lead.usageReport();
+    expect(report.workers.map((w) => [w.id, w.status, w.turns])).toEqual([["analyst", "fixed", 2]]);
+    expect(report.total.turns).toBe(9); // 7 lead turns + 2 fixed worker turns, counted once
+  });
 });

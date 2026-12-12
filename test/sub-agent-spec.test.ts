@@ -66,8 +66,10 @@ describe("a sub-agent written as data: the model", () => {
     const parent = new Agent({ ...lead, dynamicSubagents: { enabled: false, model: "groq/w" }, subagents: [researcher], fetch: fn });
     expect(parent.tools.researcher!.description).toBe("Finds facts.");
     const res = await parent.run("go");
+    const replies = await parent.waitForSubagents();
     expect(res.text).toBe("done");
-    expect(seen.map((s) => s.model)).toEqual(["p", "w", "p"]);
+    expect(replies.map((r) => r.text)).toEqual(["found it"]);
+    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "w"]);
   });
 
   it("runs on the saved or default worker model (sub_agent_model), not the main model, when nothing else is set", async () => {
@@ -75,7 +77,8 @@ describe("a sub-agent written as data: the model", () => {
     const { fn, seen } = scripted("researcher");
     const parent = new Agent({ ...lead, subagents: [researcher], fetch: fn });
     await parent.run("go");
-    expect(seen.map((s) => s.model)).toEqual(["p", "w", "p"]);
+    await parent.waitForSubagents();
+    expect(seen.map((s) => s.model).sort()).toEqual(["p", "p", "w"]);
   });
 
   it("uses its own model when it names one", async () => {
@@ -188,11 +191,12 @@ describe("a sub-agent written as data: reports", () => {
     const { fn } = scripted("researcher");
     const parent = new Agent({ ...lead, dynamicSubagents: { enabled: false, model: "groq/w" }, subagents: [researcher], fetch: fn });
     const res = await parent.run("go");
-    expect(res.usage.totalTokens).toBe(3 * 15);
+    await parent.waitForSubagents();
+    expect(res.usage.totalTokens).toBe(2 * 15);
     const report = parent.usageReport();
     expect(report.workers.map((w) => [w.id, w.status, w.turns])).toEqual([["researcher", "fixed", 1]]);
     expect(report.total.turns).toBe(3);
-    expect(res.subagents.map((s) => s.name)).toEqual(["researcher"]);
+    expect(report.total.tokens.total).toBe(3 * 15);
   });
 
   it("keeps working when its parent is itself a fixed worker (each call forks the parent and reuses the built sub-agent)", async () => {
@@ -215,8 +219,9 @@ describe("a sub-agent written as data: reports", () => {
     });
     const top = new Agent({ ...common, model: "groq/p", subagents: [middle] });
     const res = await top.run("go");
+    await top.waitForSubagents();
     expect(res.text).toBe("done");
-    expect(models).toEqual(["p", "m", "w", "m", "p"]);
+    expect(models.sort()).toEqual(["m", "m", "p", "p", "w"]);
     const report = top.usageReport();
     expect(report.workers.map((w) => [w.id, w.status])).toEqual([["middle", "fixed"]]);
     expect(report.workers[0]!.workers.map((w) => [w.id, w.status, w.turns])).toEqual([["researcher", "fixed", 1]]);

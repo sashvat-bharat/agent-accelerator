@@ -48,7 +48,8 @@ for (const mode of ["run", "stream"] as const) {
           : reply(body.stream === true, call("helper", { task: "dig" }), "tool_calls");
       };
       const helper = new Agent({ name: "helper", description: "d", model: "groq/w", apiKey: "k", baseUrl: "https://x.test/v1", fetch: fetchOf(handler) });
-      const err = await failure(start(agentWith(handler, { subagents: [helper], limits: { maxTotalTokens: 500 } }), "go"));
+      const { buildAgentTools } = await import("../src/agent/delegation.ts");
+      const err = await failure(start(agentWith(handler, { tools: buildAgentTools([helper]), limits: { maxTotalTokens: 500 } }), "go"));
       expect(String(err?.message)).toContain("limits.maxTotalTokens");
       expect(parentTurns).toBe(1); // no second parent turn was paid for
     });
