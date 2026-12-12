@@ -99,11 +99,15 @@ describe("usageLimit: one cap for the whole chat", () => {
       },
       { usageLimit: { maxTotalTokens: 12 }, dynamicSubagents: { model: "groq/w" } }
     );
-    // parent turn 4 + worker 6 = 10 < 12: the parent's second turn (4) reaches 14 >= 12 and stops the run right after it.
+    // parent turn 4 + background worker 6 = 10 < 12; parent turn 2 (4) reaches 14 >= 12 and stops the run.
     await expect(agent.run("delegate")).rejects.toThrow(/Usage limit reached/);
+    await agent.workers.waitAll();
     expect(bodies.filter((b) => b.model === "w").length).toBe(1);
     const before = bodies.length;
-    const spawned = String(await agent.tools["subagents"]!.execute({ command: "spawn", name: "again", task: "x" }, ctx));
+    const spawned = await agent.tools["subagents"]!.execute({ command: "spawn", name: "again", task: "x" }, ctx).then(
+      String,
+      (e: Error) => e.message
+    );
     expect(spawned).toContain("Usage limit reached");
     expect(bodies.length).toBe(before); // the worker never reached the provider
   });

@@ -250,6 +250,7 @@ describe("imageTool: the pictures are the agent's spending", () => {
     const config = { model: "groq/p", apiKey: "k", baseUrl: "https://chat.test/v1", fetch: batchChat([{ prompt: "a" }]), sessionId: "boss", persist: { dir: root }, runRetries: 0, dynamicSubagents: { model: "groq/w", tools: { make_image: make } } };
     const boss = new Agent(config);
     const info = await boss.workers.spawn({ name: "painter", instructions: "Paint.", task: "paint", tools: ["make_image"] });
+    await boss.workers.wait(info.id);
     const pictures = (agent: Agent) => agent.usageReport().workers.find((w) => w.name === "painter")!.workers.find((w) => w.role === "image");
     expect(pictures(boss)!.cost.totalUsd).toBeCloseTo(0.25, 6);
     boss.workers.close(info.id);

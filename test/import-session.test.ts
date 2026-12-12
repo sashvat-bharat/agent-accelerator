@@ -87,7 +87,10 @@ describe("importSession", () => {
     const spec = (name: string) => ({ name, role: "r", instructions: "i", task: "t" });
     const one = withWorkers("p1");
     await one.workers.spawn(spec("one"));
-    await withWorkers("p2").workers.spawn(spec("two"));
+    await one.workers.waitAll();
+    const two = withWorkers("p2");
+    await two.workers.spawn(spec("two"));
+    await two.workers.waitAll();
     expect(one.workers.list().map((w) => w.name)).toEqual(["one"]);
     one.importSession({ sessionId: "p2", messages: [] } as never);
     expect(one.workers.list().map((w) => w.name)).toEqual(["two"]);

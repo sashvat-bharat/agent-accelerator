@@ -162,8 +162,11 @@ describe("agent.usageReport()", () => {
     const parent = mk((body) => reply("ok", body));
     await parent.run("hello"); // parent: 1 call
     const a = await parent.workers.spawn({ name: "a", task: "x" }); // worker a: 1 call
+    await parent.workers.wait(a.id);
     await parent.workers.message(a.id, "again"); // worker a: 2 calls
+    await parent.workers.wait(a.id);
     const b = await parent.workers.spawn({ name: "b", task: "y" }); // worker b: 1 call
+    await parent.workers.wait(b.id);
     parent.workers.close(b.id);
 
     const report = parent.usageReport();
@@ -189,6 +192,7 @@ describe("agent.usageReport()", () => {
     };
     const before = mk(handler, { persist: { dir: root } });
     const top = await before.workers.spawn({ name: "top", instructions: "You are L1.", task: "start" });
+    await before.workers.waitAll();
     const live = before.usageReport();
     expect(live.workers[0]!.turns).toBe(2); // L1: the tool call and the final answer
     expect(live.workers[0]!.workers).toHaveLength(1);
@@ -211,6 +215,7 @@ describe("agent.usageReport()", () => {
     const before = mk(handler, { persist: { dir: root } });
     const a = await before.workers.spawn({ name: "a", instructions: "You are A.", task: "go" });
     const b = await before.workers.spawn({ name: "b", instructions: "You are B.", task: "go" });
+    await before.workers.waitAll();
     before.workers.close(a.id);
     const after = mk(handler, { persist: { dir: root } }); // a new process: nothing is in memory
     const spy = spyOn(fs, "readFileSync");
@@ -228,6 +233,7 @@ describe("agent.usageReport()", () => {
     const turnsById = (r: ReturnType<Agent["usageReport"]>) => Object.fromEntries(r.workers.map((w) => [w.id, w.turns]));
     expect(turnsById(first)).toEqual({ [a.id]: 1, [b.id]: 1 });
     await after.workers.message(b.id, "again");
+    await after.workers.wait(b.id);
     expect(turnsById(after.usageReport())).toEqual({ [a.id]: 1, [b.id]: 2 });
     after.workers.close(b.id); // closing keeps its live numbers, not the ones read before it ran again
     expect(turnsById(after.usageReport())).toEqual({ [a.id]: 1, [b.id]: 2 });
@@ -265,10 +271,11 @@ describe("agent.usageReport()", () => {
       return hasTool(body) ? reply("all done", body) : callTool("subagents", { command: "spawn", name: "r", task: "go" }, body);
     });
     const res = await parent.run("delegate");
+    await parent.workers.waitAll();
     const report = parent.usageReport();
     expect([report.agent.turns, report.workers[0]!.turns]).toEqual([2, 1]);
-    expect(report.total.tokens.total).toBe(res.usage.totalTokens);
-    expect(report.total.cost.totalUsd).toBeCloseTo(res.usage.cost!.totalCost!, 9);
+    expect(report.total.tokens.total).toBe(res.usage.totalTokens + 1200);
+    expect(report.total.cost.totalUsd).toBeCloseTo(3 * 0.004455, 9);
   });
 });
 
@@ -315,8 +322,9 @@ describe("workers started below a fixed worker", () => {
 
     const report = lead.usageReport();
     expect(report.total.turns).toBe(5); // lead 2, the fixed worker 2, the worker the fixed worker started 1
-    expect(report.total.tokens.total).toBe(res.usage.totalTokens);
-    expect(report.total.cost.totalUsd).toBeCloseTo(res.usage.cost!.totalCost!, 9);
+    expect(report.total.tokens.total).toBe(5 * 1200);
+    expect(res.usage.totalTokens).toBe(4 * 1200); // lead 2 + fixed worker 2 (inner ran in background)
+    expect(report.total.cost.totalUsd).toBeCloseTo(5 * 0.004455, 9);
     const line = report.workers[0]!;
     expect([line.id, line.status, line.turns, line.workers.length]).toEqual(["researcher", "fixed", 2, 1]);
     expect(line.workers[0]).toMatchObject({ turns: 1, model: "groq/w" });
@@ -339,8 +347,9 @@ describe("workers started below a fixed worker", () => {
 
     const report = lead.usageReport();
     expect(report.total.turns).toBe(2 + 2 * 2 + 2); // lead 2, two copies of 2, two workers of 1
-    expect(report.total.tokens.total).toBe(res.usage.totalTokens);
-    expect(report.total.cost.totalUsd).toBeCloseTo(res.usage.cost!.totalCost!, 9);
+    expect(report.total.tokens.total).toBe(8 * 1200);
+    expect(res.usage.totalTokens).toBe(6 * 1200);
+    expect(report.total.cost.totalUsd).toBeCloseTo(8 * 0.004455, 9);
     expect(report.workers).toHaveLength(1);
     expect(report.workers[0]!.turns).toBe(4);
     expect(report.workers[0]!.workers.map((w) => w.turns)).toEqual([1, 1]);
@@ -365,7 +374,8 @@ describe("workers started below a fixed worker", () => {
 
     const report = lead.usageReport();
     expect(report.total.turns).toBe(7); // lead 2, alpha 2, beta 2, the worker 1
-    expect(report.total.tokens.total).toBe(res.usage.totalTokens);
+    expect(report.total.tokens.total).toBe(7 * 1200);
+    expect(res.usage.totalTokens).toBe(6 * 1200);
     const a = report.workers[0]!;
     const b = a.workers[0]!;
     expect([a.id, a.turns, b.id, b.turns, b.workers.length, b.workers[0]!.turns]).toEqual(["alpha", 2, "beta", 2, 1, 1]);
@@ -427,8 +437,9 @@ describe("fixed workers across a restart", () => {
     after.importSession(loadSessionDir(sessionDirFor(root, "lead"))!.session);
     const restored = after.usageReport();
     expect(restored.total.turns).toBe(5);
-    expect(restored.total.tokens.total).toBe(res.usage.totalTokens);
-    expect(restored.total.cost.totalUsd).toBeCloseTo(res.usage.cost!.totalCost!, 9);
+    expect(restored.total.tokens.total).toBe(5 * 1200);
+    expect(res.usage.totalTokens).toBe(4 * 1200);
+    expect(restored.total.cost.totalUsd).toBeCloseTo(live.total.cost.totalUsd!, 9);
     expect(restored.workers).toEqual(live.workers);
   });
 

@@ -1,25 +1,32 @@
 /**
- * The model-facing `subagents` tool: one flat tool with a `command` field (`spawn | message | close | list`), a thin
- * wrapper over `agent.workers`. The tool manual lives in `src/prompts/subagents-tool.md`, not in code. Results are plain text with one
- * header line naming the worker; the branded envelope under them carries usage and lineage to the loop.
+ * The model-facing `subagents` tool: one flat tool with a `command` field (`spawn | message | steer | close | list`),
+ * a thin wrapper over `agent.workers`. Workers launch asynchronously in the background and return immediately.
  */
 import { z } from "zod";
 import type { Agent } from "./agent.ts";
 import { tool } from "../tools/tool.ts";
 import { makeSubagentResult } from "../tools/subagent-result.ts";
-import { ValidationError } from "../types/errors.ts";
+import { ValidationError, abortErrorFor } from "../types/errors.ts";
 import type { ToolDefinition } from "../types/tool.ts";
-import type { WorkerReply } from "./workers.ts";
+import type { WorkerLaunch } from "./workers.ts";
 import { fillPrompt, type Prompts } from "../prompts/prompts.ts";
 
-const COMMANDS = ["spawn", "message", "close", "list"] as const;
+const COMMANDS = ["spawn", "message", "steer", "close", "list"] as const;
 
-// One worker reply as the model sees it: a header line naming the worker, then its text; in: a WorkerReply, out: the branded result.
-function asResult(reply: WorkerReply, prompts: Prompts): ReturnType<typeof makeSubagentResult> {
-  const text = reply.error
-    ? fillPrompt(prompts.workerFailed, { id: reply.id, reason: reply.error })
-    : fillPrompt(prompts.workerReplied, { id: reply.id, text: reply.text });
-  return makeSubagentResult(text, [reply.metadata]);
+// Turns a background launch or finished crash-replay into tool output; in: WorkerLaunch + prompts, out: branded result.
+function asLaunchResult(launch: WorkerLaunch, prompts: Prompts): ReturnType<typeof makeSubagentResult> {
+  if (launch.status === "completed") {
+    const text = fillPrompt(prompts.workerReplied, { id: launch.id, text: launch.text });
+    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : []);
+  }
+  if (launch.status === "failed") {
+    const text = fillPrompt(prompts.workerFailed, { id: launch.id, reason: launch.error ?? launch.text });
+    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : []);
+  }
+  return makeSubagentResult(
+    `[worker ${launch.id}] started in background (task ${launch.taskId}). Reply to the user now; the result will be delivered when ready, or use command "steer" to redirect it mid-run.`,
+    []
+  );
 }
 
 /** Builds the `subagents` tool for `agent`; its description is the manual with the worker pool and the open-worker limit filled in. */
@@ -37,11 +44,14 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
     replay: "safe", // the worker registry makes a replayed call exactly-once (call key + `meta.last`)
     input: z.object({
       command: z.enum(COMMANDS),
-      id: z.string().optional().describe("The worker's full id (message, close)."),
+      id: z.string().optional().describe("The worker's full id (message, steer, close)."),
       name: z.string().optional().describe('Short label for a new worker, e.g. "researcher" (spawn).'),
       role: z.string().optional().describe("Short persona for the worker (spawn)."),
       instructions: z.string().optional().describe("The worker's own system prompt (spawn)."),
-      task: z.string().optional().describe("The assignment (spawn) or the next message to the worker (message)."),
+      task: z
+        .string()
+        .optional()
+        .describe("The assignment (spawn), next prompt when idle (message), or mid-run redirect (steer)."),
       tools: z
         .array(z.string())
         .optional()
@@ -56,14 +66,16 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
         ),
     }),
     execute: async (a, ctx) => {
-      const opts = { signal: ctx.signal, callId: ctx.toolCallId, onSubagentEvent: ctx.onSubagentEvent };
+      if (ctx.signal?.aborted) throw abortErrorFor(ctx.signal, "Subagent call aborted");
+      // Do not bind the background task's lifetime to the parent turn's abort signal; `agent.close()` cancels live workers.
+      const opts = { callId: ctx.toolCallId, onSubagentEvent: ctx.onSubagentEvent };
       const need = (field: "id" | "name" | "task"): string => {
         const value = a[field];
         if (!value?.trim()) {
           const example =
             a.command === "spawn"
               ? { command: "spawn", name: "researcher", task: "Do the work." }
-              : { command: a.command, id: "researcher-1a2b3c4d", task: "Next question." };
+              : { command: a.command, id: "researcher-1a2b3c4d", task: "Next step." };
           throw new ValidationError(`${a.command} needs "${field}". Example: ${JSON.stringify(example)}`);
         }
         return value;
@@ -71,7 +83,7 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
       try {
         switch (a.command) {
           case "spawn":
-            return asResult(
+            return asLaunchResult(
               await agent.workers.spawn(
                 {
                   name: need("name"),
@@ -86,7 +98,11 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
               agent.prompts
             );
           case "message":
-            return asResult(await agent.workers.message(need("id"), need("task"), opts), agent.prompts);
+            return asLaunchResult(await agent.workers.message(need("id"), need("task"), opts), agent.prompts);
+          case "steer": {
+            const steered = agent.workers.steer(need("id"), need("task"));
+            return `[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`;
+          }
           case "close":
             return `Worker ${agent.workers.close(need("id")).id} closed.`;
           case "list":
@@ -110,10 +126,10 @@ function describeWorkers(agent: Agent): string {
     workers.length === 0
       ? "none"
       : workers
-          .map(
-            (w) =>
-              `- ${w.id} (${w.name}${w.role ? `, ${w.role}` : ""}) tools: ${w.tools.join(", ") || "none"}${w.busy ? " [busy]" : ""}`
-          )
+          .map((w) => {
+            const state = w.busy ? (w.activeTaskId ? ` [running ${w.activeTaskId}]` : " [busy]") : "";
+            return `- ${w.id} (${w.name}${w.role ? `, ${w.role}` : ""}) tools: ${w.tools.join(", ") || "none"}${state}`;
+          })
           .join("\n");
   const copyable = turns.length === 0 ? "none yet" : turns.map((t) => `${t.n}. ${t.prompt}`).join("\n");
   return `Open workers:\n${open}\n\nFinished turns of this conversation (history: N copies turns 1 to N):\n${copyable}`;

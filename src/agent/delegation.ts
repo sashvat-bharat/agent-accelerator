@@ -3,6 +3,7 @@ import { noop } from "../utils/noop.ts";
 import { tool } from "../tools/tool.ts";
 import type { ToolDefinition } from "../types/tool.ts";
 import type { AgentResponse, SubAgentExecutionMetadata, SubAgentStep } from "../types/response.ts";
+import type { RunTimingTrace } from "../types/timing.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { ToolCallRecord } from "../types/tool.ts";
 import type { ProviderRawData } from "../types/model.ts";
@@ -277,6 +278,7 @@ export interface WorkerRunResult {
   thinking?: string;
   toolCalls?: ToolCallRecord[];
   raw?: ProviderRawData;
+  timing?: RunTimingTrace;
 }
 
 /** Live handle of one worker run: its trace plus the hooks that feed it and the closers that finalize it. */
@@ -659,6 +661,7 @@ export function agentToTool(
         let response: AgentResponse;
         try {
           response = await workerStream.result();
+          await worker.workers.waitAll();
         } finally {
           try {
             detachWorkerListeners();

@@ -296,15 +296,22 @@ describe("budgets, limits and worker inheritance are enforced", () => {
           dynamicSubagents: { model: GOOGLE_MODEL },
           ...(budget ? { budget } : {}),
         });
-      // 3 (parent) + 3 (worker) + 3 (parent turn 2) = 9 total.
-      const ok = await make({ maxTotalTokens: 100 }).run("delegate");
-      expect(ok.subagents).toHaveLength(1);
-      expect(ok.subagents[0]!.usage.totalTokens).toBe(3);
+      // 3 (parent turn 1) + 3 (parent turn 2) + 3 (background worker) = 9 total across parent + worker.
+      const agent = make({ maxTotalTokens: 100 });
+      await agent.run("delegate");
+      const [workerReply] = await agent.workers.waitAll();
+      expect(workerReply?.metadata.usage.totalTokens).toBe(3);
+      expect(agent.usageReport().total.tokens.total).toBe(9);
       expect(calls).toHaveLength(3); // every request, parent AND worker, went through the injected fetch
       clearInteractionChains();
       calls.length = 0;
-      const err: any = await make({ maxTotalTokens: 8 }).run("delegate").then(() => null, (e) => e);
-      expect(err?.code).toBe("budget_exceeded"); // only trips if the worker's 3 tokens were counted
+      const err: any = await make({ maxTotalTokens: 5 })
+        .run("delegate")
+        .then(
+          () => null,
+          (e) => e
+        );
+      expect(err?.code).toBe("budget_exceeded"); // 3 + 3 = 6 > 5 trips the parent's token budget
     } finally {
       globalThis.fetch = realFetch;
     }

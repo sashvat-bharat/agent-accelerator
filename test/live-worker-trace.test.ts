@@ -37,7 +37,8 @@ const parent = () =>
 describe("a worker's live trace", () => {
   it("keeps each turn in its own step, finished and cut to 2,000 characters", async () => {
     const lead = parent();
-    const r = await lead.workers.spawn({ name: "R", instructions: "i", task: "find x", tools: ["lookup"] });
+    const launch = await lead.workers.spawn({ name: "R", instructions: "i", task: "find x", tools: ["lookup"] });
+    const r = await lead.workers.wait(launch.id);
     expect(r.error).toBeUndefined();
     const steps = lead.track(r.metadata.trackingId ?? "")?.steps ?? [];
     expect(steps.map((s) => [s.turn, s.type, s.partial ?? false])).toEqual([
@@ -57,6 +58,7 @@ describe("a worker's live trace", () => {
       { name: "R", instructions: "i", task: "find x", tools: ["lookup"] },
       { onSubagentEvent: (e) => seen.push({ partialText: e.partialText, partialThinking: e.partialThinking }) }
     );
+    await lead.workers.waitAll();
     expect(seen).toEqual([
       { partialText: undefined, partialThinking: "plan" },
       { partialText: "looking", partialThinking: "plan" },
