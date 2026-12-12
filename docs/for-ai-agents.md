@@ -134,15 +134,16 @@ Do not generate code for these.
 - `steer`, `queue` and `interrupt` only make sense while `agent.isBusy`.
 
 **Workers and scheduling**
-- Fixed: `new Agent({ subagents: [{ name, description, instructions }, agentB] })`; data entries run on the worker model unless they name one, and take only `name`, `description`, `instructions`, `model` and `tools`. Dynamic: `dynamicSubagents: { model, tools, maxSpawn }`, and the model gets the `subagents` tool. Scheduling: `dynamicSubagents.allowScheduledActions: true` and a worker model, or you get `SubAgentModelError`.
+- Fixed: `new Agent({ subagents: [{ name, description, instructions }, agentB], onWake })`; data entries run on the worker model unless they name one, and take only `name`, `description`, `instructions`, `model` and `tools`. Both fixed tools (`<worker>({ task, id? })`) and dynamic `subagents` start workers in the background immediately, accept mid-run `steer` redirects, inject completions into `steerInbox` when busy, and auto-wake idle parents via `onWake`. Scheduling: `dynamicSubagents.allowScheduledActions: true` and a worker model, or you get `SubAgentModelError`.
 - `agent.scheduled.create(input)` throws one `ValidationError` that lists every problem. `scheduled_action.id` must be lowercase kebab-case, at most 48 characters. `timeToDeliver` has `HH` from 01 to 12.
-- Workers that keep a conversation: `agent.workers.spawn`, `message`, `close` and `list`. Pass `callId` for exactly-once after a crash. They need a worker model, and `persist: { dir }` on the parent to survive a restart.
-- Track workers with `track`, `listTrackedSubAgents` and `subscribeToSubAgent`. Do not poll files.
+- Workers that keep a conversation: `agent.workers.spawn`, `message`, `steer`, `wait`, `waitAll`, `cancel`, `close` and `list` (`spawn` and `message` return `WorkerLaunch` immediately; pass `{ callId }` for crash-replay idempotency and `{ wake: true }` for programmatic auto-wake). They need a worker model, and `persist: { dir }` on the parent to survive a restart under `<session>/workers/` and `<session>/background/`.
+- Track workers with `track`, `listTrackedSubAgents`, `subscribeToSubAgent`, `onWake`, `waitForIdle()`, and `BackgroundTaskStore.forSession(dir, sessionId)`. Do not poll raw files.
 - Scheduled action files: read each `<id>/task.json` and the run files as plain JSON. Never write `state`, `current`, `next*`, `lastRun` or `delivery.json`. To change an action, call `agent.scheduled.update`, not the file. A run's cost is in its header. `costUsd` is `unknown` (never 0) when no price is known, so check `unpricedTurns` before you treat it as exact.
 
 **Sessions, media and cost**
 - One agent per request in a server: call `agent.close()` when the request is done. It releases the folder lock, open workers and per-session provider state; a closed agent throws `ValidationError` on new work.
-- Crash recovery: `persist: { dir }` and the same `sessionId`. Use `resume: "automatic"` or `"explicit"`, `agent.interrupted()` and `agent.resume()`. To continue a finished chat by hand: `findLatestSessionDir`, then `loadSessionDir`, then `agent.importSession(saved.session)`.
+- Crash recovery: `persist: { dir }` and the same `sessionId`. Use `resume: "automatic"` or `"explicit"`, `agent.interrupted()`, `agent.resume()`, and `agent.waitForIdle()`. Wake-enabled background workers and undelivered results recover automatically on restart. To continue a finished chat by hand: `findLatestSessionDir`, then `loadSessionDir`, then `agent.importSession(saved.session)`.
+- Timing traces: inspect `res.timing`, `AgentTurnEvent.timing`, `ToolResultRecord.timing`, and `agent.timings()` (`RunTimingTrace`, `TurnTimingTrace`, `ToolCallTimingTrace`, `SubagentTimingRef`).
 - A prompt is `string | ContentPart[]`. Part keys are `image`, `audio`, `video` and `file`, plus `filename` and `mimeType`.
 - Cost may be `undefined`. Handle it. Use `SessionTelemetry` for running totals.
 - Older models (gemini-2, gpt-4, claude-4 and so on) are not in the catalog.
