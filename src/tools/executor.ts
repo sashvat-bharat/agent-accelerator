@@ -1,4 +1,6 @@
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, ToolExecutionContext } from "../types/tool.ts";
+import type { ToolAttemptTiming, ToolCallStatus, ToolCallTimingTrace } from "../types/timing.ts";
+import { elapsedSince, monotonicNowMs, roundDurationMs } from "../session/timing.ts";
 import { noop } from "../utils/noop.ts";
 import { makeMediaPart, mediaValueOf } from "../utils/media-part.ts";
 import { setOwn, toJsonSafe } from "../utils/serialization.ts";
@@ -299,12 +301,22 @@ export function makeRepeatBlockedResult(
   template: string = DEFAULT_PROMPTS.toolRepeatBlocked
 ): ToolResultRecord {
   const message = fillPrompt(template, { tool: call.name });
+  const now = nowMs();
   return {
     id: call.id,
     name: call.name,
     result: { message, errorCode: "repeat_blocked" },
     isError: true,
     durationMs: 1,
+    timing: {
+      id: call.id,
+      name: call.name,
+      startedAt: now,
+      endedAt: now,
+      durationMs: 0,
+      attempts: [],
+      status: "blocked",
+    },
   };
 }
 
@@ -656,8 +668,27 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
 
   const scope = { agentName, sessionId };
   const hookCtx = { agentName, sessionId, signal };
-  const runSingle = async (call: ToolCallRecord, log: ToolLogWriter | undefined): Promise<ToolResultRecord> => {
+  const runSingle = async (
+    call: ToolCallRecord,
+    log: ToolLogWriter | undefined,
+    callStartMono: number
+  ): Promise<ToolResultRecord> => {
     const startTime = nowMs();
+    let beforeToolHookMs: number | undefined;
+    let concurrencyWaitMs: number | undefined;
+    const attemptTimings: ToolAttemptTiming[] = [];
+    let resolvedName = call.name;
+    const buildTiming = (status: ToolCallStatus): ToolCallTimingTrace => ({
+      id: call.id,
+      name: resolvedName,
+      startedAt: startTime,
+      endedAt: nowMs(),
+      durationMs: elapsedSince(callStartMono),
+      ...(beforeToolHookMs !== undefined ? { beforeToolHookMs } : {}),
+      ...(concurrencyWaitMs !== undefined ? { concurrencyWaitMs: roundDurationMs(concurrencyWaitMs) } : {}),
+      attempts: attemptTimings,
+      status,
+    });
     // Every lifecycle step goes to the telemetry bus AND this call's log file.
     const trace = (phase: string, level: "info" | "warn" | "error", data: Record<string, unknown> = {}): void => {
       traceToolEvent(phase, level, call, scope, data);
@@ -682,6 +713,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         result: fillPrompt(prompts.toolTruncatedArguments, { tool: call.name }),
         isError: true,
         durationMs: elapsedMs(startTime),
+        timing: buildTiming("blocked"),
       };
     }
 
@@ -697,8 +729,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         result: fillPrompt(prompts.toolNotFound, { tool: call.name, suggestion }),
         isError: true,
         durationMs: elapsedMs(startTime),
+        timing: buildTiming("blocked"),
       };
     }
+    resolvedName = resolved.name;
 
     let releaseGlobal: (() => void) | undefined;
     let releaseSlot: (() => void) | undefined; // a `maxConcurrency` slot not yet handed to a running attempt
@@ -714,6 +748,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         isError: false,
         stopped: true,
         durationMs: elapsedMs(executionStartTime),
+        timing: buildTiming("stopped"),
       };
     };
 
@@ -724,6 +759,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
 
       // `beforeTool`: may refuse the call or change its arguments; it fails closed (a throwing hook blocks) and runs before a concurrency slot is taken, so a slow approval holds none.
       if (hooks?.beforeTool) {
+        const beforeStartMono = monotonicNowMs();
         let decision: Awaited<ReturnType<NonNullable<typeof hooks.beforeTool>>>;
         try {
           decision = await raceAbort(
@@ -731,11 +767,15 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             signal
           );
         } catch (hookError) {
-          if (signal?.aborted) throw hookError;
+          if (signal?.aborted) {
+            beforeToolHookMs = elapsedSince(beforeStartMono);
+            throw hookError;
+          }
           decision = {
             block: `the beforeTool hook failed: ${sanitizeErrorMessage(String((hookError as Error)?.message ?? hookError))}`,
           };
         }
+        beforeToolHookMs = elapsedSince(beforeStartMono);
         if (decision && "block" in decision) {
           const reason = String(decision.block || "refused by a hook");
           trace("call_blocked", "warn", { reason: "hook_blocked", detail: reason });
@@ -745,6 +785,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             result: `Blocked: ${reason}`,
             isError: true,
             durationMs: elapsedMs(startTime),
+            timing: buildTiming("blocked"),
           };
         }
         if (decision && "arguments" in decision) {
@@ -756,6 +797,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
               result: "Blocked: the beforeTool hook returned arguments that are not an object.",
               isError: true,
               durationMs: elapsedMs(startTime),
+              timing: buildTiming("blocked"),
             };
           }
           callArguments = decision.arguments;
@@ -763,7 +805,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         }
       }
 
+      const globalWaitStart = monotonicNowMs();
       releaseGlobal = await globalSemaphore.acquire(signal);
+      concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - globalWaitStart);
 
       const context: ToolExecutionContext = {
         toolCallId: call.id,
@@ -802,6 +846,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             result: fillPrompt(prompts.toolSchemaError, { tool: call.name, detail, keys: receivedKeys, expected }),
             isError: true,
             durationMs: elapsedMs(startTime),
+            timing: buildTiming("blocked"),
           };
         }
         parsedInput = parseRes.data;
@@ -821,7 +866,11 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       // `maxConcurrency`: a slot shared by every agent of the process, taken only by a call that will run (a schema
       // error never waits for one) and held until the tool's own work ends.
       const slots = toolSlotsOf(toolDef);
-      releaseSlot = await slots?.acquire(signal);
+      if (slots) {
+        const slotWaitStart = monotonicNowMs();
+        releaseSlot = await slots.acquire(signal);
+        concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - slotWaitStart);
+      }
       // Telemetry starts when the tool body is about to run, excluding queue
       // wait and schema validation. Retries/backoff remain part of this call.
       executionStartTime = nowMs();
@@ -832,15 +881,41 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         attempt++;
         attempts = attempt;
         trace("attempt_started", "info", { attempt, maxAttempts });
+        if (!releaseSlot && slots) {
+          const retrySlotStart = monotonicNowMs();
+          releaseSlot = await slots.acquire(signal); // a retry waits for a free slot again
+          concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - retrySlotStart);
+        }
+        const attemptStartWall = nowMs();
+        const attemptStartMono = monotonicNowMs();
         try {
-          releaseSlot ??= await slots?.acquire(signal); // a retry waits for a free slot again
           const settled = releaseSlot;
           releaseSlot = undefined; // from here the attempt frees it when the tool's own work ends
           rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled);
+          attemptTimings.push({
+            attempt,
+            startedAt: attemptStartWall,
+            durationMs: elapsedSince(attemptStartMono),
+            status: stopReason !== undefined ? "stopped" : "ok",
+          });
           break;
         } catch (caught) {
           const err = caught as ThrownError | undefined;
-          if (signal?.aborted) throw new Error("Tool execution aborted");
+          const attemptAborted = signal?.aborted === true;
+          const attemptStatus: ToolAttemptTiming["status"] = attemptAborted
+            ? "aborted"
+            : stopReason !== undefined
+              ? "stopped"
+              : err?.toolTimeout === true
+                ? "timeout"
+                : "error";
+          attemptTimings.push({
+            attempt,
+            startedAt: attemptStartWall,
+            durationMs: elapsedSince(attemptStartMono),
+            status: attemptStatus,
+          });
+          if (attemptAborted) throw new Error("Tool execution aborted");
           if (stopReason !== undefined) throw err; // ctx.stop: not a failure, never retried
           timedOut = err?.toolTimeout === true;
           const willRetry =
@@ -889,6 +964,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           ...(parts.length > 0 ? { parts } : {}),
           isError: false,
           durationMs: elapsedMs(executionStartTime),
+          timing: buildTiming("succeeded"),
         };
       }
       if (rawResult === undefined) {
@@ -899,6 +975,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           result: "null",
           isError: false,
           durationMs: elapsedMs(executionStartTime),
+          timing: buildTiming("succeeded"),
         };
       }
       // Branded delegation envelopes pass through untouched: JSON-safing would
@@ -911,6 +988,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           result: rawResult,
           isError: rawResult.isError === true,
           durationMs: elapsedMs(executionStartTime),
+          timing: buildTiming("succeeded"),
         };
       }
       // Nested error stacks / absolute paths never reach model context.
@@ -932,6 +1010,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         result: safeResult,
         isError: false,
         durationMs: elapsedMs(executionStartTime),
+        timing: buildTiming("succeeded"),
       };
     } catch (caught) {
       const err = caught as ThrownError | undefined;
@@ -985,6 +1064,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         result: `Error executing ${call.name}: ${message}\n${JSON.stringify(details)}`,
         isError: true,
         durationMs: elapsedMs(executionStartTime),
+        timing: buildTiming(aborted ? "aborted" : timedOut ? "timed_out" : "failed"),
       };
     } finally {
       releaseSlot?.();
@@ -994,6 +1074,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
 
   // Runs one call and reports its result at once; a throwing observer must not fail the run.
   const runAndReport = async (call: ToolCallRecord): Promise<ToolResultRecord> => {
+    const callStartMono = monotonicNowMs();
     let log: ToolLogWriter | undefined;
     try {
       log = openToolLog?.(call, sessionId);
@@ -1002,12 +1083,24 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     }
     let result: ToolResultRecord;
     try {
-      result = await runSingle(call, log);
+      result = await runSingle(call, log, callStartMono);
     } finally {
       log?.close();
     }
     if (log) result.logFile = log.file;
-    if (hooks?.afterTool) result = await applyAfterTool(hooks.afterTool, call, result, hookCtx);
+    if (hooks?.afterTool) {
+      const afterStartMono = monotonicNowMs();
+      result = await applyAfterTool(hooks.afterTool, call, result, hookCtx);
+      const afterToolHookMs = elapsedSince(afterStartMono);
+      if (result.timing) {
+        result.timing = {
+          ...result.timing,
+          afterToolHookMs,
+          endedAt: nowMs(),
+          durationMs: elapsedSince(callStartMono),
+        };
+      }
+    }
     try {
       onResult?.(result);
     } catch {
