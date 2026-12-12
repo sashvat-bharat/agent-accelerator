@@ -940,6 +940,11 @@ export function sessionDirFor(rootDir: string, sessionId: string): string {
   return dir;
 }
 
+/** `<rootDir>/<sessionId>/background` — durable background task folder for one session. */
+export function backgroundDirFor(rootDir: string, sessionId: string): string {
+  return path.join(sessionDirFor(rootDir, sessionId), "background");
+}
+
 /**
  * Saves a session as a folder: `session.json` plus `media/*` for embedded bytes. Returns the session folder. Re-saving the same
  * session id rewrites it without leaving orphans. The order is crash-safe: media files first (unchanged ones are not rewritten),

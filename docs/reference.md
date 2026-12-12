@@ -241,6 +241,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `session.local_media_paths` | An imported session points at local files and `fileAccess.roots` is not set. |
 | `session.media_write_failed` | `saveSessionDir` could not write a media file. The media stays inside the session file. |
 | `session.journal_corrupt` | `journal.ndjson` is damaged before its last line. Replay stopped there and kept what came before. |
+| `session.background_corrupt` | A saved `background/<taskId>.json` record is damaged; restored from `.bak` or moved aside as `*.corrupt-<ts>`. |
 
 ### Tools
 
