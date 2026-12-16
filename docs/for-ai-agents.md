@@ -143,7 +143,7 @@ Do not generate code for these.
 **Sessions, media and cost**
 - One agent per request in a server: call `agent.close()` when the request is done. It releases the folder lock, open workers and per-session provider state; a closed agent throws `ValidationError` on new work.
 - Crash recovery: `persist: { dir }` and the same `sessionId`. Use `resume: "automatic"` or `"explicit"`, `agent.interrupted()`, `agent.resume()`, and `agent.waitForIdle()`. Wake-enabled background workers and undelivered results recover automatically on restart. To continue a finished chat by hand: `findLatestSessionDir`, then `loadSessionDir`, then `agent.importSession(saved.session)`.
-- Timing traces: inspect `res.timing`, `AgentTurnEvent.timing`, `ToolResultRecord.timing`, and `agent.timings()` (`RunTimingTrace`, `TurnTimingTrace`, `ToolCallTimingTrace`, `SubagentTimingRef`).
+- Timing traces: inspect `res.timing`, `AgentTurnEvent.timing`, `ToolResultRecord.timing`, and `agent.timings()` (`RunTimingTrace`, `TurnTimingTrace`, `ToolCallTimingTrace`, `SubagentTimingRef`). Show `res.timing.work.durationMs` (`WorkTimingTrace`) as "worked for": `res.timing.durationMs` is one run only, and the run that writes the answer after background sub-agents worked is short.
 - A prompt is `string | ContentPart[]`. Part keys are `image`, `audio`, `video` and `file`, plus `filename` and `mimeType`.
 - Cost may be `undefined`. Handle it. Use `SessionTelemetry` for running totals.
 - Older models (gemini-2, gpt-4, claude-4 and so on) are not in the catalog.

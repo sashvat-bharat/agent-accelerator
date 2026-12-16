@@ -132,6 +132,7 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
   );
   agent.restoreUsage(data.usage, data.fixedUsage);
   agent.restoreWaitingWork(data);
+  agent.restoreWork(); // after the waiting prompts: they keep unfinished work open
   agent.context.systemPrompt = agent.getFullInstructions(); // every run sets it from the instructions, so a saved one is never used
   // Importing a snapshot invalidates prior provider chaining/routing
   // for both the previous and the restored session.

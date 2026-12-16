@@ -2,6 +2,14 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.6.0
+
+1.6.0 reports the whole time a task took on its final answer. When an agent hands work to background sub-agents, the run that writes the answer is short, so its `timing.durationMs` hid the minutes the sub-agents worked. It is an additive release under `1.x` semantic versioning ([Versioning](versioning.md)): nothing was removed or renamed, and nothing changes for code that does not read the new field.
+
+- **The whole time of a task: `res.timing.work`.** When an agent hands work to background sub-agents, `res.timing.durationMs` of the run that writes the final answer covers that run only (30 seconds for a task that took 10 minutes 40 seconds). `RunTimingTrace` has a new optional field `work` (`WorkTimingTrace`, a new exported type): the wall-clock time from the first prompt to the run that ends the task, `durationMs`, split into `activeMs` (inside runs) and `waitingMs` (waiting for sub-agents). The clock keeps going after a run that ends with `stop` while a sub-agent that will report back is still running, or a prompt is waiting, and stops on the run that ends with neither, or when nothing is left and no run will come (the sub-agents were cancelled, the waiting prompt was dropped, the agent was closed). An open task is saved, so it survives a crash or restart (the time the program was down counts as waiting). Nothing about `durationMs` changed. See [Worked for](guides/usage-and-cost.md#worked-for-the-whole-time-of-a-task).
+- **It is saved with the session.** `session.json` carries it in `runs[].timing.work`, and `journal.ndjson` gets a line `{ t: "work", id, w }` for an earlier run whose task ended later. A session saved by an older `1.x` loads as before, with no `work` on its runs. A session saved by 1.6.0 also loads in 1.5.x, which ignores what it does not know.
+- **A run that was retried keeps its timing.** The response of a run that succeeded after `runRetries` had no `timing` at all. It now carries the timing of the attempt that succeeded.
+
 ## Upgrading to 1.5.0
 
 1.5.0 is an additive feature release under `1.x` semantic versioning ([Versioning](versioning.md)). No options or public names were removed, while sub-agent orchestration and session diagnostics gained two major capabilities:

@@ -155,6 +155,8 @@ interface ActiveTask {
   promise: Promise<WorkerReply>;
   abortController: AbortController;
   cancelled?: boolean;
+  /** Whether its result wakes (or is injected into) the parent when it settles. */
+  wake?: boolean;
   pendingSteers: string[];
 }
 
@@ -668,6 +670,16 @@ export class WorkerRegistry {
     throw new ValidationError(`Worker "${id}" has no active or completed task to wait for.`);
   }
 
+  /** How many running background tasks will hand their result to the parent when they settle (a cancelled one is not counted); 1 while a restart is still recovering tasks. Used to tell whether a piece of work is still going on. @internal */
+  awaitingWake(): number {
+    if (this.recoveryPromise) return 1;
+    let count = 0;
+    for (const e of this.entries.values()) {
+      if (e.active?.wake === true && !e.active.cancelled) count++;
+    }
+    return count;
+  }
+
   // True when recovery is binding or any worker on this registry (or a nested child tree) is still running; in: waitAll, out: wait condition.
   private hasActive(): boolean {
     if (this.recoveryPromise) return true;
@@ -1128,6 +1140,7 @@ export class WorkerRegistry {
       taskId,
       promise: Promise.resolve({} as WorkerReply),
       abortController,
+      ...(params.wake !== undefined ? { wake: params.wake } : {}),
       pendingSteers,
     };
     entry.active = active;

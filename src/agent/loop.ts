@@ -45,7 +45,7 @@ import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
 import { isTimerDelay } from "../utils/timer.ts";
-import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace } from "../types/timing.ts";
+import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace, WorkTimingTrace } from "../types/timing.ts";
 import {
   beginTurnTiming,
   createRunTiming,
@@ -134,6 +134,8 @@ interface AgentLoopConfig {
   onHistoryReplaced?: (old: Message[], next: Message[]) => void;
   /** Called once at the end of each turn with its finalized {@link TurnTimingTrace}. */
   onTurnTiming?: (turn: TurnTimingTrace) => void;
+  /** Called when the run's timing is finalized (also for a failed or aborted run): returns the `work` the run belongs to (see {@link WorkTimingTrace}) so the response, the stream's `done` event and a failure's `partial` all carry it. Must be pure: a retried run calls it again. */
+  workTiming?: (run: RunTimingTrace) => WorkTimingTrace | undefined;
   /** The SDK prompts for this run (`AgentConfig.prompts` resolved); the shipped ones when unset. */
   prompts?: Prompts;
   /** The agent's hooks (`AgentConfig.hooks`): `beforeTool`/`afterTool` reach the executor, `beforeRequest` and `onYield` are called here. */
@@ -752,6 +754,18 @@ function commitTurnTiming(
     // why: timing observer is best-effort and must never fail the run.
   }
   return trace;
+}
+
+// Finalizes the run timing and adds the `work` the Agent says the run belongs to; in: both loops at every place a run ends (done, failed, aborted), out: RunTimingTrace.
+function finishRunTiming(runTiming: RunTimingCollector, config: Pick<AgentLoopConfig, "workTiming">): RunTimingTrace {
+  const timing = finalizeRunTiming(runTiming);
+  try {
+    const work = config.workTiming?.(timing);
+    return work ? { ...timing, work } : timing;
+  } catch {
+    // why: the work figure is bookkeeping and must never fail a run or hide its own error.
+    return timing;
+  }
 }
 
 // Asks `beforeRequest` what to send this turn. A returned `history` first replaces the saved conversation: its tool calls and results are paired again, the Agent moves its run marks, and it is saved; in: both loops before each model call, out: the system prompt, messages, and optional hook timing.
@@ -1421,7 +1435,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
           }
         : canonicalFinishReason(finalResult?.finishReason, truncatedByMaxTurns)),
       durationMs: Date.now() - startTime,
-      timing: finalizeRunTiming(runTiming),
+      timing: finishRunTiming(runTiming, config),
       raw: applyCaptureRaw(finalResult?.raw, config.captureRaw) as ProviderRawData,
       turns,
     });
@@ -1449,7 +1463,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       allToolResults,
       allSubagents,
       finalResult?.text,
-      finalizeRunTiming(runTiming)
+      finishRunTiming(runTiming, config)
     );
     if (isAbort) throw abortWithProgress(err, partial);
     attachPartial(err, partial);
@@ -1941,7 +1955,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
               allToolResults,
               allSubagents,
               lastResponse?.text,
-              finalizeRunTiming(runTiming)
+              finishRunTiming(runTiming, config)
             )
           );
           outerStream.fail(raw);
@@ -1964,7 +1978,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         // Canonical finish reason + raw vendor passthrough.
         ...truncatedFinish,
         durationMs: Date.now() - startTime,
-        timing: finalizeRunTiming(runTiming),
+        timing: finishRunTiming(runTiming, config),
         raw: applyCaptureRaw(lastResponse?.raw, config.captureRaw) as ProviderRawData,
         turns,
       });
@@ -2007,7 +2021,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         allToolResults,
         allSubagents,
         lastResponse?.text,
-        finalizeRunTiming(runTiming)
+        finishRunTiming(runTiming, config)
       );
       // Aborts always surface as AbortError, with all of the run's progress. The abort's own reason wins over the
       // cancelled provider stream's generic "Stream aborted", as in run().

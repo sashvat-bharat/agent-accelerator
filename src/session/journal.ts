@@ -69,6 +69,8 @@ export class SessionJournal {
   private readonly endsOnDisk = new Set<string>();
   /** Per-run map of turn number -> last turn timing reference already written to disk. */
   private readonly timingsOnDisk = new Map<string, Map<number, unknown>>();
+  /** Run id -> the `work` of its timing as last written (JSON): a piece of work that ends later changes the `work` of its earlier runs. */
+  private readonly workOnDisk = new Map<string, string>();
   /** How many of the current run's finished tool results are on disk, and the last one. */
   private toolCount = 0;
   private lastTool: unknown;
@@ -104,6 +106,12 @@ export class SessionJournal {
         if (sent?.get(turn.turn) !== turn) {
           records.push(JSON.stringify({ t: "timing", id: mark.id, turn }));
         }
+      }
+    }
+    for (const mark of runs) {
+      const work = mark.timing?.work;
+      if (work && this.endsOnDisk.has(mark.id) && this.workOnDisk.get(mark.id) !== JSON.stringify(work)) {
+        records.push(JSON.stringify({ t: "work", id: mark.id, w: work })); // the end line has the older figure
       }
     }
     for (const mark of runs) {
@@ -159,6 +167,7 @@ export class SessionJournal {
         this.timingsOnDisk.set(mark.id, sent);
       }
       if (mark.end) this.endsOnDisk.add(mark.id);
+      if (mark.timing?.work) this.workOnDisk.set(mark.id, JSON.stringify(mark.timing.work));
     }
     this.lines += records.length;
     this.bytes += text.length;
@@ -198,6 +207,7 @@ export class SessionJournal {
     this.lastTool = tools[tools.length - 1];
     this.endsOnDisk.clear();
     this.timingsOnDisk.clear();
+    this.workOnDisk.clear();
     for (const mark of agent.runMarks ?? []) {
       if (mark.timing?.turns.length) {
         const sent = new Map<number, unknown>();
@@ -205,6 +215,7 @@ export class SessionJournal {
         this.timingsOnDisk.set(mark.id, sent);
       }
       if (mark.end) this.endsOnDisk.add(mark.id); // the snapshot holds them
+      if (mark.timing?.work) this.workOnDisk.set(mark.id, JSON.stringify(mark.timing.work));
     }
     this.bytes = 0;
     this.meta = this.metaOf(agent);

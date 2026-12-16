@@ -114,7 +114,53 @@ Every run also captures monotonic timing (`RunTimingTrace`) across setup, per-tu
 
 - `res.timing`: top-level `RunTimingTrace` (`durationMs`, `setupMs`, `totalLlmMs`, `totalConcurrencyWaitMs`, `totalFirstByteMs`, `totalThinkingMs`, `totalOutputMs`, `totalToolsMs`, `totalSubagentsMs`, `totalHookMs`, `totalPersistMs`, and `turns: TurnTimingTrace[]`).
 - `TurnTimingTrace`: per-turn hooks (`beforeRequestHookMs`, `onYieldHookMs`), concurrency wait, first byte, thinking/output windows, `tools: ToolCallTimingTrace[]` (with `beforeToolHookMs`, semaphore `concurrencyWaitMs`, per-attempt status/durations, `afterToolHookMs`, `backgroundTaskId`), and `subagents: SubagentTimingRef[]` (updated cleanly once settled).
+- `res.timing.work`: the whole time of the task this run belongs to, from the first prompt to the final answer. [Worked for](#worked-for-the-whole-time-of-a-task) explains it.
 - `agent.timings()`: reads all saved `RunTimingTrace` entries for the session (survives crashes via `journal.ndjson`).
+
+## Worked for: the whole time of a task
+
+`res.timing.durationMs` is the time of one run. When an agent hands work to background sub-agents, that is not what the user waited. The first run only starts the sub-agents and answers at once (10 seconds), the sub-agents work for ten minutes, and a later run writes the final answer (30 seconds). Showing `30 s` under that answer would be wrong. `res.timing.work` (`WorkTimingTrace`) is the whole time, from the prompt to the final answer: 10 minutes 40 seconds.
+
+```ts
+import { Agent } from "agent-accelerator";
+
+const agent = new Agent({
+  model: "google/gemini-4-hydrogen",
+  dynamicSubagents: { model: "google/gemini-4-hydrogen" },
+  onWake: async (stream) => {
+    const res = await stream.result(); // the final answer, written when the sub-agents are done
+    const seconds = Math.round((res.timing?.work?.durationMs ?? res.durationMs) / 1000);
+    console.log(`Worked for ${seconds} s`); // the whole task, not only this run
+  },
+});
+
+const first = await agent.run("Research the market for e-bikes.");
+console.log(first.timing?.work?.endedAt === undefined ? "still working" : "done"); // the acknowledgement run
+await agent.waitForIdle();
+```
+
+| Field | Meaning |
+|---|---|
+| `durationMs` | Elapsed time from the first prompt to the end of the run that finished the task: the figure to show as "worked for". Set only when the task has ended. |
+| `activeMs` | Time spent inside runs. |
+| `waitingMs` | Time no run was going: the agent was waiting for background sub-agents. Set when the task has ended. |
+| `runs` | How many runs the task took. |
+| `startedAt`, `endedAt` | Wall-clock times in milliseconds. `endedAt` is unset while the task goes on. |
+| `id` | The id of the first run. Every run of the task carries the same `id`. |
+
+When does the clock run?
+
+- **It starts** when the agent leaves idle: the moment a prompt arrives, not when its model call begins.
+- **It keeps going** after a run that ends with `stop` while a background sub-agent that will report back is still running, or its report has not reached the agent yet, or a prompt is waiting (in the queue, or a steer the run had no turn left to read). The wake turn that writes the answer, and a prompt you send meanwhile, belong to the same task.
+- **It stops** on the run that ends with none of that. That run's `res.timing.work` has `endedAt`, `durationMs` and `waitingMs`. A run that fails or is aborted ends it the same way, so `err.partial.timing.work` carries the time of a failed task.
+- **It also stops when no run is left to end it**, at the moment that happens: the background sub-agents were cancelled (`agent.workers.cancel`), a waiting prompt was dropped (`clearQueue()`) or refused before it started, a wake turn could not start, or the agent was closed (`close()`). Cancelling a sub-agent while a run is busy leaves the decision to that run.
+- **Earlier runs** of the task show the final figure in `agent.timings()` once it is known. A response you already hold is not changed: the acknowledgement run's `work` stays open.
+- **A prompt after the end starts a new task.**
+- A sub-agent you start from code without `wake: true` does not keep the task open, since you wait for it yourself.
+
+**A task survives a crash or restart.** An open task is saved with its runs, and the final figure of an earlier run is written when the task ends. When the agent starts again on the same session folder, a cut-off run, waiting prompts or a background sub-agent that is resumed keep the task going, and the time the program was down counts as waiting. If nothing is left that could continue it, the task ended where its last run ended.
+
+The figures are wall-clock time, so a change of the computer's clock during a task skews them. A run in a named session (`run(prompt, { sessionId })`) has no `work`.
 
 ## Tips
 

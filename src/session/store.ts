@@ -33,7 +33,7 @@ import { SecurityPolicyError, SessionLoadError, ValidationError } from "../types
 import { createSessionId } from "../utils/session.ts";
 import { writeFileDurable, readWithBackup } from "../utils/durable.ts";
 import { readFixedUsage, type UsageNode, type UsageTotals } from "./usage.ts";
-import { readRunTiming, readTurnTiming, summarizeRunTiming } from "./timing.ts";
+import { readRunTiming, readTurnTiming, readWorkTiming, summarizeRunTiming } from "./timing.ts";
 import type { RunTimingTrace } from "../types/timing.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
 import { isRecord } from "../utils/guards.ts";
@@ -1010,6 +1010,7 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
       status?: unknown;
       turn?: unknown;
       timing?: unknown;
+      w?: unknown;
       call?: unknown;
       name?: unknown;
       result?: unknown;
@@ -1063,8 +1064,16 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
           endedAt: Math.max(mark.timing?.endedAt ?? mark.at, turn.endedAt),
           durationMs: Math.max(mark.timing?.durationMs ?? 0, turn.endedAt - (mark.timing?.startedAt ?? mark.at)),
           ...(mark.timing?.setupMs !== undefined ? { setupMs: mark.timing.setupMs } : {}),
+          ...(mark.timing?.work ? { work: mark.timing.work } : {}),
         });
         session.runs = marks.map((r) => (r === mark ? { ...r, timing: nextTiming } : r));
+      }
+    } else if (rec.t === "work" && typeof rec.id === "string") {
+      const work = readWorkTiming(rec.w);
+      const marks = session.runs;
+      const mark = marks?.find((r) => r.id === rec.id);
+      if (marks && mark?.timing && work) {
+        session.runs = marks.map((r) => (r === mark && r.timing ? { ...r, timing: { ...r.timing, work } } : r));
       }
     } else if (rec.t === "end" && typeof rec.id === "string" && typeof rec.status === "string") {
       const marks = session.runs;

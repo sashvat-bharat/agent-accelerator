@@ -37,6 +37,8 @@ export interface QueuedPrompt {
 /** What the run control needs from its Agent. */
 interface RunHost {
   persistNow(): void;
+  /** Called when no run is active and no prompt waits to start one (the agent is idle). */
+  onIdle(): void;
   startNonStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): Promise<AgentResponse>;
   startStreamingRun(prompt: string | ContentPart[], options?: AgentRunOptions): AssistantMessageEventStream;
   readonly midSessionConfig: Required<Pick<MidSessionConfig, "whenBusy">> & MidSessionConfig;
@@ -199,7 +201,10 @@ export class RunControl {
   pumpQueue(): void {
     if (this.current !== null) return;
     const next = this.queue.shift();
-    if (!next) return;
+    if (!next) {
+      this.host.onIdle();
+      return;
+    }
     this.host.persistNow();
     // Reject queued items whose signal aborted before start.
     try {
