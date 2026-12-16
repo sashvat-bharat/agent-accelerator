@@ -331,23 +331,30 @@ describe("the work span of an agent", () => {
     }
   });
 
-  it("work whose sub-agent was cancelled is over: the next prompt starts new work", async () => {
+  it("work whose sub-agent was cancelled is over at once, and the next prompt starts new work", async () => {
     const gate = deferred();
     const { agent, wakes } = makeAgent({ workerGate: () => gate.promise });
     try {
       const ack = await agent.run("research the market");
       expect(workOf(ack).endedAt).toBeUndefined();
+      await sleep(120); // the sub-agent works for a while
       const [worker] = agent.workers.list();
+      const cancelledAt = Date.now();
       await agent.workers.cancel(must(worker).id);
+      // Nothing is left to answer, and no run will come: the work ended when the sub-agent was cancelled.
+      const old = must(agent.timings()[0]?.work);
+      expect(old.endedAt).toBeDefined();
+      expect(must(old.endedAt)).toBeGreaterThanOrEqual(cancelledAt);
+      expect(must(old.durationMs)).toBeGreaterThanOrEqual(120);
+      expect(must(old.waitingMs)).toBeGreaterThanOrEqual(100);
+      expect(old.runs).toBe(1);
+
       await sleep(50);
       const next = await agent.run("something else");
       expect(workOf(next).id).not.toBe(workOf(ack).id);
       expect(workOf(next).runs).toBe(1);
       expect(workOf(next).endedAt).toBeDefined();
-      // The old work was ended where it last was: the end of the acknowledgement run.
-      const old = must(agent.timings()[0]?.work);
-      expect(old.endedAt).toBeDefined();
-      expect(old.runs).toBe(1);
+      expect(workOf(next).startedAt).toBeGreaterThan(must(old.endedAt)); // not stretched over the gap
       expect(wakes).toHaveLength(0);
       gate.resolve();
     } finally {
@@ -493,6 +500,117 @@ describe("the work span of an agent", () => {
       expect(must(last.timing?.work).runs).toBe(2);
       // The work starts when the first prompt arrived (the run mark), not when the loop got going.
       expect(must(last.timing?.work).startedAt).toBe(must(loaded.session.runs?.[0]).at);
+    } finally {
+      agent.close();
+    }
+  });
+});
+
+describe("work that no run is left to end", () => {
+  it("closing the agent ends the work it still held open", async () => {
+    const gate = deferred();
+    const { agent } = makeAgent({ workerGate: () => gate.promise });
+    await agent.run("research the market");
+    expect(must(agent.timings()[0]?.work).endedAt).toBeUndefined();
+    await sleep(60);
+    agent.close();
+    const work = must(agent.timings()[0]?.work);
+    expect(work.endedAt).toBeDefined();
+    expect(must(work.durationMs)).toBeGreaterThanOrEqual(60);
+    gate.resolve();
+  });
+
+  it("a sub-agent cancelled while the user is chatting: the chat run ends the work, and every run shows the same figure", async () => {
+    const gate = deferred();
+    const { agent } = makeAgent({ workerGate: () => gate.promise, slowMs: 150 });
+    try {
+      const ack = await agent.run("research the market");
+      const chat = agent.run("how are you?");
+      await sleep(40);
+      const [worker] = agent.workers.list();
+      await agent.workers.cancel(must(worker).id); // while the chat run is busy
+      expect(must(agent.timings()[0]?.work).endedAt).toBeUndefined(); // that run decides, not the cancel
+      const res = await chat;
+      const work = workOf(res);
+      expect(work.id).toBe(workOf(ack).id);
+      expect(work.runs).toBe(2);
+      expect(work.endedAt).toBeDefined();
+      expect(agent.timings().map((t) => t.work)).toEqual([work, work]);
+      gate.resolve();
+    } finally {
+      agent.close();
+    }
+  });
+
+  it("a waiting prompt that is dropped before it runs ends the work it held open", async () => {
+    const { agent } = makeAgent({ slowMs: 40 });
+    try {
+      const first = agent.run("one");
+      const second = agent.queue("two").catch((e: unknown) => e);
+      const firstRes = await first;
+      expect(workOf(firstRes).endedAt).toBeUndefined(); // "two" is waiting
+      agent.clearQueue(); // runs before the queue pump: "two" never starts
+      expect(((await second) as Error).message).toContain("Queue cleared");
+      await sleep(20);
+      const work = must(agent.timings()[0]?.work);
+      expect(work.endedAt).toBeDefined();
+      expect(work.runs).toBe(1);
+    } finally {
+      agent.close();
+    }
+  });
+
+  it("a waiting prompt that fails before its run begins ends the work too", async () => {
+    const { agent } = makeAgent({ slowMs: 40 });
+    try {
+      const first = agent.run("one");
+      const second = agent.queue("two", { thinking: "nonsense" as never }).catch((e: unknown) => e);
+      await first;
+      expect(await second).toBeInstanceOf(Error); // refused before it started: no run, no timing
+      await sleep(20);
+      const work = must(agent.timings()[0]?.work);
+      expect(work.endedAt).toBeDefined();
+    } finally {
+      agent.close();
+    }
+  });
+
+  it("a wake turn that cannot start ends the work its delivery held open", async () => {
+    const gate = deferred();
+    const { agent, wakes } = makeAgent({ workerGate: () => gate.promise });
+    try {
+      await agent.run("research the market");
+      (agent as unknown as { modelStringOrSpec: string }).modelStringOrSpec = ""; // the wake turn will fail to resolve its model
+      gate.resolve();
+      for (let i = 0; i < 100 && agent.workers.awaitingWake() > 0; i++) await sleep(10);
+      await sleep(30);
+      expect(wakes).toHaveLength(0);
+      const work = must(agent.timings()[0]?.work);
+      expect(work.endedAt).toBeDefined();
+    } finally {
+      agent.close();
+    }
+  });
+
+  it("work left open by something that no longer exists ends where it last was when the next prompt comes", async () => {
+    const { agent } = makeAgent({});
+    try {
+      // The only way to be here without the cases above is work restored from disk after a restart: make one by hand.
+      const first = await agent.run("hello");
+      const mark = must(agent.runMarks[0]);
+      const stale: WorkTimingTrace = { id: mark.id, startedAt: workOf(first).startedAt, activeMs: 5_000, runs: 1 };
+      mark.timing = { ...must(mark.timing), work: stale };
+      const internals = agent as unknown as { workSpan?: WorkTimingTrace; workLastAt?: number };
+      internals.workSpan = stale;
+      internals.workLastAt = stale.startedAt + 8_000;
+
+      const res = await agent.run("again");
+      expect(workOf(res).id).not.toBe(stale.id); // it did not join the stale work
+      expect(workOf(res).runs).toBe(1);
+      const old = must(agent.timings()[0]?.work);
+      expect(old.endedAt).toBe(stale.startedAt + 8_000); // ended where the work last was, not now
+      expect(old.durationMs).toBe(8_000);
+      expect(old.waitingMs).toBe(3_000);
     } finally {
       agent.close();
     }

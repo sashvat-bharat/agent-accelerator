@@ -496,6 +496,7 @@ export class Agent {
     const self = this;
     this.rc = new RunControl({
       persistNow: () => this.persistNow(),
+      onIdle: () => this.settleIdleWork(),
       startNonStreamingRun: (prompt, options) => this.startNonStreamingRun(prompt, options),
       startStreamingRun: (prompt, options) => this.startStreamingRun(prompt, options),
       get midSessionConfig() {
@@ -646,6 +647,7 @@ export class Agent {
       reg.onCompletion((event) => {
         this.recordWorkerTimingCompletion(event);
         this.wakeController.handleWorkerCompletion(event);
+        this.settleIdleWork(); // a cancelled sub-agent hands nothing back: the work it held open may be over
       });
       this.workerRegistry = reg;
     }
@@ -739,6 +741,7 @@ export class Agent {
     if (this.closed) return;
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
+    if (this.workSpan) this.endWork(closeWorkTiming(this.workSpan, Date.now())); // nothing will run any more
     this.wakeController.cancelPending();
     this.rc.closeAll(abortError("Agent closed"));
     this.workerRegistry?.closeLive();
@@ -1899,6 +1902,9 @@ export class Agent {
     let stream: AssistantMessageEventStream;
     try {
       stream = this.startStreamingRun(prompt, undefined, metadata);
+    } catch (err) {
+      queueMicrotask(() => this.settleIdleWork()); // nothing will answer this delivery: the work it held open is over
+      throw err;
     } finally {
       this.startingWakeRun = false;
     }
@@ -2188,6 +2194,13 @@ export class Agent {
     if (isWake || this.workHeld === "queue" || this.hasBackgroundWork()) return open;
     this.endWork(closeWorkTiming(open, this.workLastAt ?? open.startedAt + open.activeMs));
     return undefined;
+  }
+
+  // Ends open work that nothing holds open any more and that no run is left to end (a sub-agent was cancelled, a waiting prompt was dropped, a wake turn could not start): it ends now; in: the registry's completion listener, the queue pump when it finds nothing to run, a failed wake start; out: workSpan and the marks' `work`.
+  private settleIdleWork(): void {
+    const open = this.workSpan;
+    if (!open || this.rc.current !== null || this.rc.queue.length > 0 || this.hasBackgroundWork()) return;
+    this.endWork(closeWorkTiming(open, Date.now()));
   }
 
   // True while a wake-enabled background sub-agent runs or its result waits to reach this agent; in: joinOpenWork and workFor, out: boolean.
