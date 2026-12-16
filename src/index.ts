@@ -306,6 +306,7 @@ export type {
   ToolAttemptTiming,
   ToolCallStatus,
   SubagentTimingRef,
+  WorkTimingTrace,
 } from "./types/timing.ts";
 
 // Minimalist core: harness modules (RLM/RSI, OTel, CLI doctor,

@@ -2,6 +2,13 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.6.0
+
+1.6.0 is an additive release under `1.x` semantic versioning ([Versioning](versioning.md)). Nothing was removed or renamed.
+
+- **The whole time of a task: `res.timing.work`.** When an agent hands work to background sub-agents, `res.timing.durationMs` of the run that writes the final answer covers that run only (30 seconds for a task that took 10 minutes 40 seconds). `RunTimingTrace` has a new optional field `work` (`WorkTimingTrace`, a new exported type): the wall-clock time from the first prompt to the run that ends the task, `durationMs`, split into `activeMs` (inside runs) and `waitingMs` (waiting for sub-agents). The clock keeps going after a run that ends with `stop` while a sub-agent that will report back is still running, or a prompt is waiting, and stops on the run that ends with neither. Nothing about `durationMs` changed. See [Worked for](guides/usage-and-cost.md#worked-for-the-whole-time-of-a-task).
+- **A run that was retried keeps its timing.** The response of a run that succeeded after `runRetries` had no `timing` at all. It now carries the timing of the attempt that succeeded.
+
 ## Upgrading to 1.5.0
 
 1.5.0 is an additive feature release under `1.x` semantic versioning ([Versioning](versioning.md)). No options or public names were removed, while sub-agent orchestration and session diagnostics gained two major capabilities:

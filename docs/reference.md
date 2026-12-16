@@ -100,7 +100,7 @@ Used by `agent.run(prompt, options)`, `agent.stream(prompt, options)` and `agent
 
 ## Response
 
-An `AgentResponse` has: `text`, `parsed` (structured output), `thinking`, `thoughtSignature`, `toolCalls`, `toolResults`, `subagents`, `usage`, `responseId`, `model`, `provider`, `finishReason`, `rawFinishReason`, `durationMs`, `timing` (`RunTimingTrace`), `raw` (according to `captureRaw`) and `turns`. A failed run attaches the same shape as `err.partial`. `agent.timings()` returns saved `RunTimingTrace` records for the session and `BackgroundTaskStore` reads `<session>/background/<taskId>.json` (`BackgroundTaskRecord`).
+An `AgentResponse` has: `text`, `parsed` (structured output), `thinking`, `thoughtSignature`, `toolCalls`, `toolResults`, `subagents`, `usage`, `responseId`, `model`, `provider`, `finishReason`, `rawFinishReason`, `durationMs`, `timing` (`RunTimingTrace`, whose `work` is [the whole time of the task](guides/usage-and-cost.md#worked-for-the-whole-time-of-a-task)), `raw` (according to `captureRaw`) and `turns`. A failed run attaches the same shape as `err.partial`. `agent.timings()` returns saved `RunTimingTrace` records for the session and `BackgroundTaskStore` reads `<session>/background/<taskId>.json` (`BackgroundTaskRecord`).
 
 `finishReason` is one of `stop`, `tool_calls`, `length`, `content_filter`, `refusal`, `max_turns`, `stopped` (a tool called `ctx.stop`) or `error`. A finish reason the SDK does not know becomes `error`, and the original stays in `rawFinishReason`.
 

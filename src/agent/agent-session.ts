@@ -130,6 +130,7 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
         return { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}), ...(timing ? { timing } : {}) };
       })
   );
+  agent.restoreWork();
   agent.restoreUsage(data.usage, data.fixedUsage);
   agent.restoreWaitingWork(data);
   agent.context.systemPrompt = agent.getFullInstructions(); // every run sets it from the instructions, so a saved one is never used

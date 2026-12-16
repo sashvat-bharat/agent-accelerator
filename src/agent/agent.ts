@@ -25,8 +25,8 @@ import {
 } from "../types/core.ts";
 import type { ContentPart, Message } from "../types/message.ts";
 import { AgentResponse, type StreamEvent, type SubAgentExecutionMetadata } from "../types/response.ts";
-import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace } from "../types/timing.ts";
-import { roundDurationMs, summarizeRunTiming } from "../session/timing.ts";
+import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace, WorkTimingTrace } from "../types/timing.ts";
+import { closeWorkTiming, extendWorkTiming, roundDurationMs, summarizeRunTiming } from "../session/timing.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext, deepCloneValue } from "./context.ts";
 import { resolveModel } from "../providers/registry.ts";
@@ -308,6 +308,17 @@ export class Agent {
   readonly usageTotals: UsageTotals = emptyUsage();
   /** The run in flight (its mark has no ending yet, but it is not "interrupted"). */
   private activeMark?: SessionRunMark;
+  /** The piece of work still going on after the last run ended (background sub-agents running, or prompts waiting), if any; the next run joins it. */
+  private workSpan?: WorkTimingTrace;
+  /** Why `workSpan` is still open: a background sub-agent (running or about to wake the agent) or a waiting prompt. */
+  private workHeld?: "background" | "queue";
+  /** When the last run of `workSpan` ended (wall clock): where the work ends if nothing is left to hold it. */
+  private workLastAt?: number;
+  /** The work each run was joined to when it started (unset = it started new work), and what held it open when it ended. */
+  private readonly workBefore = new WeakMap<SessionRunMark, WorkTimingTrace | undefined>();
+  private readonly workHold = new WeakMap<SessionRunMark, "background" | "queue" | undefined>();
+  /** True while a wake turn is being started, so its run joins the open work instead of judging it. */
+  private startingWakeRun = false;
   /** What to do with a cut-off run at construction (see `AgentConfig.resume`). */
   private readonly resumeMode: "automatic" | "explicit";
   /** How often a failed run is tried again (see `AgentConfig.runRetries`). */
@@ -1185,6 +1196,7 @@ export class Agent {
         });
       }
     }
+    if (timing) this.commitWork(mark, mark.timing ?? timing);
     if (this.activeMark === mark) this.activeMark = undefined;
     this.doPersist();
   }
@@ -1222,6 +1234,7 @@ export class Agent {
     this.context.thoughtSignatures = [];
     this.context.systemPrompt = this.getFullInstructions();
     this.runMarks.length = 0;
+    this.restoreWork();
     this.toolRecords.length = 0; // a cleared conversation has no run to resume, so its finished tool results go too
     this.activeMark = undefined;
     // Reset also drops session-scoped provider chaining/routing.
@@ -1730,6 +1743,7 @@ export class Agent {
         ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
         onProgress: () => this.persistNow(),
         onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
+        workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
         onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
         onToolResult: (r: ToolResultRecord) => this.recordTool(r),
         openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
@@ -1881,7 +1895,13 @@ export class Agent {
     metadata: SubAgentExecutionMetadata[],
     info: BackgroundWakeInfo
   ): AssistantMessageEventStream {
-    const stream = this.startStreamingRun(prompt, undefined, metadata);
+    this.startingWakeRun = true;
+    let stream: AssistantMessageEventStream;
+    try {
+      stream = this.startStreamingRun(prompt, undefined, metadata);
+    } finally {
+      this.startingWakeRun = false;
+    }
     for (const listener of [...this.wakeListeners]) {
       try {
         listener(stream, info);
@@ -1932,6 +1952,7 @@ export class Agent {
       ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
       onProgress: () => this.persistNow(),
       onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
+      workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
       onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
       onToolResult: (r: ToolResultRecord) => this.recordTool(r),
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
@@ -2156,7 +2177,69 @@ export class Agent {
     const mark: SessionRunMark = { id: newRunId(), i: ctx.messages.length, at: Date.now() };
     this.runMarks.push(mark);
     this.activeMark = mark;
+    this.workBefore.set(mark, this.joinOpenWork(this.startingWakeRun));
     return mark;
+  }
+
+  // Tells which open work a run that is starting belongs to: a wake turn always joins it, a queued follow-up joins work held by a waiting prompt, any other run joins it only while background work still goes on; otherwise the work is stale (its sub-agents were cancelled, say) and ends where it last was; in: markRunStart, out: the work to join, or undefined for new work.
+  private joinOpenWork(isWake: boolean): WorkTimingTrace | undefined {
+    const open = this.workSpan;
+    if (!open) return undefined;
+    if (isWake || this.workHeld === "queue" || this.hasBackgroundWork()) return open;
+    this.endWork(closeWorkTiming(open, this.workLastAt ?? open.startedAt + open.activeMs));
+    return undefined;
+  }
+
+  // True while a wake-enabled background sub-agent runs or its result waits to reach this agent; in: joinOpenWork and workFor, out: boolean.
+  private hasBackgroundWork(): boolean {
+    return (this.workerRegistry?.awaitingWake() ?? 0) > 0 || this.wakeController.hasQueuedDelivery();
+  }
+
+  // Works out the `work` a finishing run belongs to: the work it joined plus this run, ended when nothing holds it open (no background sub-agent going, no prompt waiting); pure apart from remembering what held it, so a retried run is worked out again from the same start; in: the loop's `workTiming` hook, out: the run timing's `work`.
+  private workFor(
+    mark: SessionRunMark | undefined,
+    run: RunTimingTrace,
+    inbox: readonly unknown[]
+  ): WorkTimingTrace | undefined {
+    if (!mark) return undefined; // a named session has no run mark and no work
+    const hold = this.hasBackgroundWork()
+      ? "background"
+      : inbox.length > 0 || this.rc.queue.length > 0
+        ? "queue"
+        : undefined;
+    this.workHold.set(mark, hold);
+    const before = this.workBefore.has(mark) ? this.workBefore.get(mark) : this.workSpan;
+    return extendWorkTiming(before, { id: mark.id, startedAt: mark.at, endedAt: run.endedAt }, hold === undefined);
+  }
+
+  // Remembers where a run left the work: still open (held by something) or ended, in which case every earlier run of it gets the final figure too; in: endRun with the run's timing, out: workSpan and the marks' `work`.
+  private commitWork(mark: SessionRunMark, timing: RunTimingTrace): void {
+    const work = timing.work;
+    if (!work) return;
+    if (work.endedAt !== undefined) {
+      this.endWork(work);
+      return;
+    }
+    this.workSpan = work;
+    this.workHeld = this.workHold.get(mark);
+    this.workLastAt = timing.endedAt;
+  }
+
+  /** Picks the open work up again from the run marks now in place (a session was imported or reset): the open work of the earlier conversation is dropped, a saved one is not restored yet. @internal */
+  restoreWork(): void {
+    this.workSpan = undefined;
+    this.workHeld = undefined;
+    this.workLastAt = undefined;
+  }
+
+  // Ends the open work: forgets it and gives every run that belongs to it the final figure (a run that ended earlier saw it still open); in: commitWork and joinOpenWork, out: runMarks timing.
+  private endWork(work: WorkTimingTrace): void {
+    this.workSpan = undefined;
+    this.workHeld = undefined;
+    this.workLastAt = undefined;
+    for (const m of this.runMarks) {
+      if (m.timing?.work?.id === work.id && m.timing.work.endedAt === undefined) m.timing = { ...m.timing, work };
+    }
   }
 
   /** Prompts still waiting (steers not yet injected, queued follow-ups), as the session journal saves them. @internal */
@@ -2449,6 +2532,7 @@ function withFailedAttempts(res: AgentResponse, failed: FailedAttempt[]): AgentR
     finishReason: res.finishReason,
     rawFinishReason: res.rawFinishReason,
     durationMs: res.durationMs,
+    ...(res.timing ? { timing: res.timing } : {}),
     raw: res.raw,
     turns: res.turns + failed.reduce((n, f) => n + (typeof f.turns === "number" ? f.turns : 0), 0),
     providerSteps: res.providerSteps,

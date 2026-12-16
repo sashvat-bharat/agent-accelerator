@@ -59,6 +59,11 @@ export class BackgroundWakeController {
     return this.pending.length > 0 || this.wakeScheduled || this.activeWakePromise !== undefined;
   }
 
+  /** True while settled deliveries wait to be injected or to start a wake turn (not counting a wake turn that already runs). */
+  hasQueuedDelivery(): boolean {
+    return this.pending.length > 0 || this.wakeScheduled;
+  }
+
   /** Cancels queued undelivered wakes (used by `close()` and `importSession()`). */
   cancelPending(): void {
     this.pending.length = 0;
