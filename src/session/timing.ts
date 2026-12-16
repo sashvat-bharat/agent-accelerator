@@ -6,6 +6,7 @@ import type {
   ToolCallStatus,
   ToolCallTimingTrace,
   TurnTimingTrace,
+  WorkTimingTrace,
 } from "../types/timing.ts";
 import { isRecord } from "../utils/guards.ts";
 
@@ -197,7 +198,7 @@ export function finalizeRunTiming(
   };
 }
 
-// Recomputes run aggregates from a list of finalized turns without changing wall-clock bounds; in: turns + base trace, out: RunTimingTrace.
+// Recomputes run aggregates from a list of finalized turns without changing wall-clock bounds (the run's `work` is carried over as it is); in: turns + base trace, out: RunTimingTrace.
 export function summarizeRunTiming(
   turns: TurnTimingTrace[],
   base: {
@@ -207,6 +208,7 @@ export function summarizeRunTiming(
     endedAt: number;
     durationMs: number;
     setupMs?: number;
+    work?: WorkTimingTrace;
   }
 ): RunTimingTrace {
   const collector = createRunTiming({
@@ -217,7 +219,50 @@ export function summarizeRunTiming(
     startedMonoMs: 0,
   });
   for (const t of turns) collector.turns.push(t);
-  return finalizeRunTiming(collector, { wallMs: base.endedAt, monoMs: base.durationMs });
+  const timing = finalizeRunTiming(collector, { wallMs: base.endedAt, monoMs: base.durationMs });
+  return base.work ? { ...timing, work: base.work } : timing;
+}
+
+/** The wall-clock bounds of one run, as a piece of work sees it (`startedAt` is when its prompt arrived). */
+export interface WorkRun {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+}
+
+/**
+ * Adds one run to a piece of work and, when `closes`, ends the work at the run's end. `prev` is the work BEFORE this
+ * run (unset, or already ended, when the run starts new work), never changed, so the same run can be worked out again
+ * (a retried run) from the same `prev`; in: the run's own bounds from the Agent, out: the `work` that run's timing carries.
+ */
+export function extendWorkTiming(prev: WorkTimingTrace | undefined, run: WorkRun, closes: boolean): WorkTimingTrace {
+  const open = prev && prev.endedAt === undefined ? prev : undefined;
+  const work: WorkTimingTrace = {
+    id: open?.id ?? run.id,
+    startedAt: open?.startedAt ?? run.startedAt,
+    activeMs: roundDurationMs((open?.activeMs ?? 0) + Math.max(0, run.endedAt - run.startedAt)),
+    runs: (open?.runs ?? 0) + 1,
+  };
+  return closes ? closeWorkTiming(work, run.endedAt) : work;
+}
+
+/** Ends a piece of work at `endedAt` (never before it started), fixing `durationMs` and `waitingMs`; one that already ended comes back as it is. */
+export function closeWorkTiming(work: WorkTimingTrace, endedAt: number): WorkTimingTrace {
+  if (work.endedAt !== undefined) return work;
+  const end = Math.max(endedAt, work.startedAt);
+  const durationMs = roundDurationMs(end - work.startedAt);
+  return { ...work, endedAt: end, durationMs, waitingMs: roundDurationMs(durationMs - work.activeMs) };
+}
+
+/** Defensively parses a persisted {@link WorkTimingTrace}: an ended one gets its `durationMs` and `waitingMs` worked out again, so a hand-edited file cannot contradict itself; undefined when invalid. */
+export function readWorkTiming(raw: unknown): WorkTimingTrace | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string" || raw.id === "") return undefined;
+  const startedAt = optMs(raw.startedAt);
+  if (startedAt === undefined) return undefined;
+  const runs = typeof raw.runs === "number" && Number.isFinite(raw.runs) ? Math.max(1, Math.floor(raw.runs)) : 1;
+  const work: WorkTimingTrace = { id: raw.id, startedAt, activeMs: reqMs(raw.activeMs), runs };
+  const endedAt = optMs(raw.endedAt);
+  return endedAt === undefined ? work : closeWorkTiming(work, endedAt);
 }
 
 // Reads one persisted tool attempt safely; in: raw entry, out: ToolAttemptTiming or undefined.
@@ -339,6 +384,7 @@ export function readRunTiming(raw: unknown): RunTimingTrace | undefined {
     if (parsed) turns.push(parsed);
   }
   const setupMs = optMs(raw.setupMs);
+  const work = readWorkTiming(raw.work);
   return summarizeRunTiming(turns, {
     ...(typeof raw.runId === "string" ? { runId: raw.runId } : {}),
     ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
@@ -346,5 +392,6 @@ export function readRunTiming(raw: unknown): RunTimingTrace | undefined {
     endedAt: reqMs(raw.endedAt),
     durationMs: reqMs(raw.durationMs),
     ...(setupMs !== undefined ? { setupMs } : {}),
+    ...(work ? { work } : {}),
   });
 }

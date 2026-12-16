@@ -1063,6 +1063,7 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
           endedAt: Math.max(mark.timing?.endedAt ?? mark.at, turn.endedAt),
           durationMs: Math.max(mark.timing?.durationMs ?? 0, turn.endedAt - (mark.timing?.startedAt ?? mark.at)),
           ...(mark.timing?.setupMs !== undefined ? { setupMs: mark.timing.setupMs } : {}),
+          ...(mark.timing?.work ? { work: mark.timing.work } : {}),
         });
         session.runs = marks.map((r) => (r === mark ? { ...r, timing: nextTiming } : r));
       }

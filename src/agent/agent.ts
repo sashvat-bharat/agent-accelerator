@@ -1095,6 +1095,7 @@ export class Agent {
       endedAt: Math.max(mark.timing?.endedAt ?? mark.at, turn.endedAt),
       durationMs: Math.max(mark.timing?.durationMs ?? 0, turn.endedAt - (mark.timing?.startedAt ?? mark.at)),
       ...(mark.timing?.setupMs !== undefined ? { setupMs: mark.timing.setupMs } : {}),
+      ...(mark.timing?.work ? { work: mark.timing.work } : {}),
     });
     this.persistNow();
   }
@@ -1146,6 +1147,7 @@ export class Agent {
         endedAt: runTiming.endedAt,
         durationMs: runTiming.durationMs,
         ...(runTiming.setupMs !== undefined ? { setupMs: runTiming.setupMs } : {}),
+        ...(runTiming.work ? { work: runTiming.work } : {}),
       });
       this.persistNow();
       return;
@@ -1179,6 +1181,7 @@ export class Agent {
           endedAt: timing.endedAt,
           durationMs: timing.durationMs,
           ...(timing.setupMs !== undefined ? { setupMs: timing.setupMs } : {}),
+          ...(timing.work ? { work: timing.work } : {}),
         });
       }
     }
