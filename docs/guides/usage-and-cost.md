@@ -158,7 +158,9 @@ When does the clock run?
 - **A prompt after the end starts a new task.**
 - A sub-agent you start from code without `wake: true` does not keep the task open, since you wait for it yourself.
 
-The figures are wall-clock time, so a change of the computer's clock during a task skews them. After a restart the open task is not picked up again: the first run after it starts a new one. A run in a named session (`run(prompt, { sessionId })`) has no `work`.
+**A task survives a crash or restart.** An open task is saved with its runs, and the final figure of an earlier run is written when the task ends. When the agent starts again on the same session folder, a cut-off run, waiting prompts or a background sub-agent that is resumed keep the task going, and the time the program was down counts as waiting. If nothing is left that could continue it, the task ended where its last run ended.
+
+The figures are wall-clock time, so a change of the computer's clock during a task skews them. A run in a named session (`run(prompt, { sessionId })`) has no `work`.
 
 ## Tips
 

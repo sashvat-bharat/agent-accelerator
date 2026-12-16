@@ -348,6 +348,10 @@ describe("the work span of an agent", () => {
       expect(must(old.durationMs)).toBeGreaterThanOrEqual(120);
       expect(must(old.waitingMs)).toBeGreaterThanOrEqual(100);
       expect(old.runs).toBe(1);
+      // ...and the end is saved, not only in memory.
+      await sleep(10);
+      const dir = sessionDirFor(must(agent.persistConfig?.dir), agent.sessionId);
+      expect(must(loadSessionDir(dir)?.session.runs?.[0]?.timing?.work).endedAt).toBeDefined();
 
       await sleep(50);
       const next = await agent.run("something else");
@@ -498,6 +502,8 @@ describe("the work span of an agent", () => {
       const last = must(loaded.session.runs?.[1]);
       expect(must(last.timing?.work).endedAt).toBeDefined();
       expect(must(last.timing?.work).runs).toBe(2);
+      // The acknowledgement run ended while the work was open; the final figure was written for it afterwards.
+      expect(loaded.session.runs?.[0]?.timing?.work).toEqual(last.timing?.work);
       // The work starts when the first prompt arrived (the run mark), not when the loop got going.
       expect(must(last.timing?.work).startedAt).toBe(must(loaded.session.runs?.[0]).at);
     } finally {
@@ -517,6 +523,9 @@ describe("work that no run is left to end", () => {
     const work = must(agent.timings()[0]?.work);
     expect(work.endedAt).toBeDefined();
     expect(must(work.durationMs)).toBeGreaterThanOrEqual(60);
+    // The end was saved before the agent let go of its folder.
+    const dir = sessionDirFor(must(agent.persistConfig?.dir), agent.sessionId);
+    expect(must(loadSessionDir(dir)?.session.runs?.[0]?.timing?.work)).toEqual(work);
     gate.resolve();
   });
 
@@ -555,6 +564,9 @@ describe("work that no run is left to end", () => {
       const work = must(agent.timings()[0]?.work);
       expect(work.endedAt).toBeDefined();
       expect(work.runs).toBe(1);
+      // The end was written to the journal, though no run was there to save it.
+      const dir = sessionDirFor(must(agent.persistConfig?.dir), agent.sessionId);
+      expect(must(loadSessionDir(dir)?.session.runs?.[0]?.timing?.work)).toEqual(work);
     } finally {
       agent.close();
     }

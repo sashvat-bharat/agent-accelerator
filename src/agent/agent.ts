@@ -739,9 +739,12 @@ export class Agent {
    */
   close(): void {
     if (this.closed) return;
+    if (this.workSpan) {
+      this.endWork(closeWorkTiming(this.workSpan, Date.now())); // nothing will run any more
+      this.persistNow();
+    }
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
-    if (this.workSpan) this.endWork(closeWorkTiming(this.workSpan, Date.now())); // nothing will run any more
     this.wakeController.cancelPending();
     this.rc.closeAll(abortError("Agent closed"));
     this.workerRegistry?.closeLive();
@@ -811,13 +814,10 @@ export class Agent {
     this.restoreUsage(session.usage, session.fixedUsage);
     if (session.subagents) this.subagentTraces = deepCloneValue(session.subagents) as Record<string, SubAgentTrace>;
     this.restoreWaitingWork(session);
+    this.restoreWork();
     if (!cfg.dir) return false; // a single file keeps no tool results or waiting prompts: nothing runs by itself
     const waiting = (session.pending?.steer.length ?? 0) + (session.pending?.queue.length ?? 0);
-    const bgStore = this.backgroundTaskStore();
-    const bgPending = bgStore
-      ? bgStore.listActive().some((r) => r.wake === true) || bgStore.listUndelivered().some((r) => r.wake === true)
-      : false;
-    return (session.runs ?? []).some((r) => !r.end) || waiting > 0 || bgPending;
+    return (session.runs ?? []).some((r) => !r.end) || waiting > 0 || this.hasWakeTasksOnDisk();
   }
 
   // Puts saved spending back after a restart or import (zeros when the file has none): this agent's own totals and what its fixed workers spent; in: a loaded session's `usage` and `fixedUsage`, out: this.usageTotals and the fixed workers' copied spending.
@@ -1055,8 +1055,8 @@ export class Agent {
     if (!mark || (nothingOpen && (last?.role === "assistant" || endsWithStop(this.context.messages)))) {
       // The answer was complete (or a tool had ended the run); only the note that it ended was lost.
       if (mark) this.endRun(mark, endsWithStop(this.context.messages) ? "stopped" : "done");
+      this.recoverBackgroundWork(); // before the pump: an agent with nothing queued would look idle, and end the work its saved sub-agents still hold open
       this.rc.pumpQueue();
-      this.recoverBackgroundWork();
       return Promise.resolve(undefined);
     }
     telemetryBus.emit({
@@ -2200,7 +2200,9 @@ export class Agent {
   private settleIdleWork(): void {
     const open = this.workSpan;
     if (!open || this.rc.current !== null || this.rc.queue.length > 0 || this.hasBackgroundWork()) return;
+    if (this.interrupted().length > 0) return; // a cut-off run or waiting prompts of a restart still wait for resume()
     this.endWork(closeWorkTiming(open, Date.now()));
+    this.persistNow();
   }
 
   // True while a wake-enabled background sub-agent runs or its result waits to reach this agent; in: joinOpenWork and workFor, out: boolean.
@@ -2238,11 +2240,33 @@ export class Agent {
     this.workLastAt = timing.endedAt;
   }
 
-  /** Picks the open work up again from the run marks now in place (a session was imported or reset): the open work of the earlier conversation is dropped, a saved one is not restored yet. @internal */
+  /** Picks the open work up again from the run marks now in place (after a restart, a session import or `reset()`): the newest saved run that belongs to work still open keeps it open when something can go on (a cut-off run, waiting prompts, a background sub-agent that will report back); otherwise it ended where it last was. @internal */
   restoreWork(): void {
     this.workSpan = undefined;
     this.workHeld = undefined;
     this.workLastAt = undefined;
+    for (let i = this.runMarks.length - 1; i >= 0; i--) {
+      const timing = this.runMarks[i]?.timing;
+      const work = timing?.work;
+      if (!timing || !work) continue; // a cut-off run has none yet: look at the one before
+      if (work.endedAt !== undefined) return; // the newest work ended: nothing is open
+      const resumable = this.runMarks.some((m) => !m.end) || this.rc.held.length > 0 || this.hasWakeTasksOnDisk();
+      if (!resumable) {
+        this.endWork(closeWorkTiming(work, timing.endedAt)); // nothing will go on: it ended where it last was
+        return;
+      }
+      this.workSpan = work;
+      this.workLastAt = timing.endedAt;
+      this.workHeld = this.rc.held.length > 0 ? "queue" : "background";
+      return;
+    }
+  }
+
+  // True when the saved background task records hold a wake-enabled task that still runs or whose result was never delivered; in: restoreWork and recoverSession, out: boolean.
+  private hasWakeTasksOnDisk(): boolean {
+    const store = this.backgroundTaskStore();
+    if (!store) return false;
+    return store.listActive().some((r) => r.wake === true) || store.listUndelivered().some((r) => r.wake === true);
   }
 
   // Ends the open work: forgets it and gives every run that belongs to it the final figure (a run that ended earlier saw it still open); in: commitWork and joinOpenWork, out: runMarks timing.
