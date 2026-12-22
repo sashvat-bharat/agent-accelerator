@@ -4,7 +4,14 @@
 
 ## Upgrading to 1.7.0
 
-1.7.0 fixes bugs. Nothing was removed or renamed; `onWake` info and saved background tasks gain a `sessionId` field.
+1.7.0 fixes bugs, most of them about money, lost or repeated work, and data crossing between sessions. No name was removed or renamed; `onWake` info and saved background tasks gain a `sessionId` field, and saved `fixedUsage` entries a `runs` list.
+
+A few fixes change what a program sees. Check these before you upgrade:
+
+- `base_urls` in `configs.json` is read only when `setConfigs` lists it in `editable` (a security fix).
+- A cancelled stream rejects once its run has stopped, not the instant you call `cancel()`.
+- `budget` now holds for background sub-agents, and fixed `subagents` count toward `maxTotalSubagents`.
+- A sub-agent that starts its own sub-agents reads their answers, which adds at least one model turn.
 
 - **Tool results of one session stay in that session.** When one `Agent` served several `sessionId`s, a finished tool call of a named session was also saved with the Agent's own session, and could later answer a call with the same id there. A named session's results now stay with its own run and are not saved.
 - **Waiting prompts of another session are no longer saved.** A queued prompt or a waiting steer of a named session was saved without its `sessionId`, so after a restart `resume()` ran it in the Agent's own session. Only the Agent's own session's waiting prompts are saved now.
