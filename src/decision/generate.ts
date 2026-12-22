@@ -133,7 +133,9 @@ export async function generateDecision(opts: DecisionOptions): Promise<DecisionR
   const input = await Promise.all(request.input.map((p) => readInputPart(p, opts.fileAccess, download)));
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const providerOptions = providerOptionsFrom(opts, timeoutMs);
-  const signal = opts.signal ?? new AbortController().signal;
+  // The caller's signal plus "this call has failed", so a request the deadline gave up on is cancelled and not retried.
+  const stop = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
   if (signal.aborted) throw abortErrorFor(signal, "Decision aborted");
 
   const body: ProviderDecisionRequest = { input, questions: request.questions };
@@ -148,7 +150,10 @@ export async function generateDecision(opts: DecisionOptions): Promise<DecisionR
         aborted: "Decision aborted",
       }
     )
-  );
+  ).catch((err: unknown) => {
+    stop.abort();
+    throw err;
+  });
   const answers = checkAnswers(request.questions, res, def.model, def.provider);
   // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).
   let usage = res.usage;
