@@ -99,6 +99,7 @@ import {
   type UsageNode,
   type UsageReport,
   type UsageTotals,
+  MAX_COUNTED_RUNS,
 } from "../session/usage.ts";
 import {
   sessionDirFor,
@@ -340,6 +341,8 @@ export class Agent {
   private readonly copiedWorkers: UsageNode[] = [];
   /** What the per-call copies of this agent (as a fixed worker) spent; kept apart from its own calls, so a restored session never doubles them. */
   private readonly copiedUsage: UsageTotals = emptyUsage();
+  /** The runs already added to `copiedUsage` (their worker ids), newest last. */
+  private readonly countedRuns: string[] = [];
   /** Saved fixed-worker spending whose worker is no longer in `subagents` (renamed or removed); kept so the total stays exact. */
   private readonly orphanFixed: UsageNode[] = [];
   /** What this agent's `imageTool`s spent, one node per tool name (saved in the fixed tree as role "image"). */
@@ -858,6 +861,17 @@ export class Agent {
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), priced?.breakdown.totalMicroUSD ?? 0);
   }
 
+  /** True when the run of this fixed worker with this id is already in its spending. @internal */
+  hasCountedRun(id: string): boolean {
+    return this.countedRuns.includes(id);
+  }
+
+  /** Remembers that a run is in this fixed worker's spending; saved together with it. @internal */
+  countRun(id: string): void {
+    this.countedRuns.push(id);
+    if (this.countedRuns.length > MAX_COUNTED_RUNS) this.countedRuns.shift();
+  }
+
   /** Adds the spending of one per-call copy of this agent (as a fixed worker) to what its copies spent. @internal */
   absorbUsage(other: UsageTotals): void {
     mergeUsage(this.copiedUsage, other);
@@ -988,6 +1002,7 @@ export class Agent {
         status: "fixed",
         totals: worker.copiedUsage,
         workers: below,
+        ...(worker.countedRuns.length > 0 ? { runs: [...worker.countedRuns] } : {}),
       });
     }
     const pictures = this.imageUsageNodes().filter((node) => node.totals.turns > 0);
@@ -1001,6 +1016,7 @@ export class Agent {
     for (const { worker } of this.fixedEntries()) {
       Object.assign(worker.copiedUsage, emptyUsage());
       worker.copiedWorkers.length = 0;
+      worker.countedRuns.length = 0;
       worker.clearFixed();
     }
   }
@@ -1020,6 +1036,7 @@ export class Agent {
         continue;
       }
       Object.assign(found.worker.copiedUsage, node.totals);
+      found.worker.countedRuns.push(...(node.runs ?? []));
       found.worker.copiedWorkers.push(...node.workers.filter((w) => w.status !== "fixed"));
       found.worker.placeFixed(node.workers.filter((w) => w.status === "fixed"));
     }
@@ -1670,6 +1687,12 @@ export class Agent {
     return new Agent(applyEditable(editable, base));
   }
 
+  /** Checks the chat cap for work a sub-agent is about to do, taking the saved total first when nothing has run yet. @internal */
+  checkChatCap(): void {
+    this.beginChat();
+    this.chat?.check();
+  }
+
   // Takes the chat total's starting point (what the saved sessions of this agent and its workers already spent) once, before the first turn of the chat's root agent; in: the run starters, out: this.chat.
   private beginChat(): void {
     if (!this.ownsChat) return;
@@ -1941,6 +1964,7 @@ export class Agent {
     }
     const active = store.listActive().filter((r) => r.wake === true && this.isOwnTask(r));
     if (active.length > 0) {
+      this.beginChat(); // before they spend: the cap must know what the chat already has
       this.workers.recoverBackgroundTasks(active);
     }
   }

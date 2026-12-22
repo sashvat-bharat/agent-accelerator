@@ -211,6 +211,15 @@ function unappliedSteers(worker: Agent, record: BackgroundTaskRecord): string[] 
   return record.steers.map((s) => s.text).filter((t) => !known.has(t));
 }
 
+// The ids of the fixed-worker runs a saved tree already holds, at any depth; in: readSavedWorker, out: the folders not to add again.
+function countedRuns(nodes: UsageNode[], into: Set<string> = new Set()): Set<string> {
+  for (const node of nodes) {
+    for (const id of node.runs ?? []) into.add(id);
+    countedRuns(node.workers, into);
+  }
+  return into;
+}
+
 // Reads a worker that is not in memory from its folder: its saved spending, model, and the workers saved inside it; in: a worker's session folder, out: usageNodes.
 function readSavedWorker(dir: string | undefined): {
   model: string;
@@ -225,6 +234,7 @@ function readSavedWorker(dir: string | undefined): {
     session = null; // a session over the load limits: its spending is unknown here
   }
   const workers: UsageNode[] = [];
+  const counted = countedRuns(readFixedUsage(session?.session.fixedUsage));
   const root = path.join(dir, "workers");
   let names: fs.Dirent[] = [];
   try {
@@ -236,7 +246,8 @@ function readSavedWorker(dir: string | undefined): {
     if (!d.isDirectory()) continue;
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(root, d.name, META_FILE), "utf8")) as WorkerMeta;
-      if (meta.kind === "fixed") continue; // fixed worker usage is saved in parent's `fixedUsage`, never double-counted here
+      // An ended fixed worker is in the parent's `fixedUsage`; one still open at a crash is only in its own folder.
+      if (meta.kind === "fixed" && (meta.status === "closed" || counted.has(meta.id))) continue;
       const inner = readSavedWorker(path.join(root, d.name));
       workers.push({
         id: meta.id,
@@ -359,7 +370,7 @@ export class WorkerRegistry {
     this.assertParentOpen();
     const name = requireText("name", spec?.name);
     const task = requireText("task", spec?.task);
-    this.parent.chat?.check();
+    this.parent.checkChatCap();
     const key = this.callKey(opts.callId);
     const slug = sanitizeToolName(name).slice(0, 24).replace(/-+$/, "") || "worker";
     let id = "";
@@ -383,7 +394,7 @@ export class WorkerRegistry {
       );
     }
     const clean = requireText("text", text);
-    this.parent.chat?.check();
+    this.parent.checkChatCap();
     return this.launch(entry, clean, this.callKey(opts.callId), opts);
   }
 
@@ -391,7 +402,7 @@ export class WorkerRegistry {
   async launchFixed(req: FixedWorkerLaunchRequest): Promise<WorkerLaunch> {
     this.assertParentOpen();
     const cleanTask = requireText("task", req.task);
-    this.parent.chat?.check();
+    this.parent.checkChatCap();
     const key = this.callKey(req.callId);
     const slug = sanitizeToolName(req.name).slice(0, 24).replace(/-+$/, "") || "worker";
     const workersDir = this.root();
@@ -499,10 +510,14 @@ export class WorkerRegistry {
           // why: nested waits should not block absorbing spent usage before teardown.
         }
         try {
-          template.absorbUsage(worker.usageTotals);
-          template.absorbWorkers(worker.startedWorkerNodes());
-          template.absorbImageUsage(worker);
-          this.parent.flushPersist();
+          // Counted once: after a crash the same run can end again, and its totals hold everything it spent.
+          if (!template.hasCountedRun(fixedEntry.meta.id)) {
+            template.absorbUsage(worker.usageTotals);
+            template.absorbWorkers(worker.startedWorkerNodes());
+            template.absorbImageUsage(worker);
+            template.countRun(fixedEntry.meta.id); // saved in the same write as what it adds
+            this.parent.flushPersist();
+          }
         } catch {
           // why: bookkeeping must never fail settlement.
         }
