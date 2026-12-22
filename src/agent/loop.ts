@@ -97,7 +97,7 @@ interface AgentLoopConfig {
    * - `"keep"`: never restore it.
    */
   onFailure?: "auto" | "rollback" | "keep";
-  /** Set by a caller that retries a failed run, shared by its attempts: only the last failure applies `onFailure`. */
+  /** What the Agent knows about this run beyond this one loop entry, shared by its retries: only the last failure applies `onFailure`. */
   attempts?: RunAttempts;
   /** Run and network limits (see `AgentConfig.limits`); unset keys take their defaults. */
   limits?: AgentRunLimits;
@@ -209,17 +209,17 @@ function emitTurn(
 
 /**
  * Per-turn `toolChoice`. `"none"` and `"validated"` (which forces nothing) hold for the whole run; a forced choice
- * (`"required"` or a pinned function) applies to the FIRST model turn only:
- * forcing a tool call on every turn would keep the model calling tools until
- * `maxTurns`, so the run could never produce a final answer.
+ * (`"required"` or a pinned function) applies to the FIRST model turn only, and not at all to a run that already
+ * called a tool (a retry or a resume): forcing it again would repeat the action, and forcing every turn would keep
+ * the model calling tools until `maxTurns`, so the run could never produce a final answer.
  */
 function toolChoiceForTurn(
   choice: ProviderRequestOptions["toolChoice"],
-  turn: number
+  mayForce: boolean
 ): ProviderRequestOptions["toolChoice"] {
   if (choice === undefined || choice === "auto") return undefined;
   if (choice === "none" || choice === "validated") return choice;
-  return turn === 1 ? choice : undefined;
+  return mayForce ? choice : undefined;
 }
 
 /** Whether a failed run should restore its pre-run checkpoint (see `AgentLoopConfig.onFailure`). */
@@ -234,11 +234,11 @@ function shouldRollbackOnFailure(
   return !toolsExecuted;
 }
 
-/** What the attempts of one retried run share. */
+/** What the attempts of one run share: its retries, and the part before a crash when it was resumed. */
 export interface RunAttempts {
   /** The history from before the first attempt: what a final rollback restores. */
   checkpoint: ReturnType<AgentContext["checkpoint"]>;
-  /** A tool ran in an earlier attempt, so `"auto"` keeps the history. */
+  /** A tool ran earlier in this run, so `"auto"` keeps the history and a forced `toolChoice` is over. */
   toolsExecuted: boolean;
   /** True when the caller is going to retry after this error. */
   willRetry: (error: unknown) => boolean;
@@ -716,7 +716,7 @@ function buildTurnOptions(
   config: AgentLoopConfig,
   standardTools: StandardToolDeclaration[],
   signal: AbortSignal | undefined,
-  turn: number,
+  mayForce: boolean,
   outputSpec: import("../types/model.ts").StructuredOutputSpec | undefined,
   requestTimeoutMs: number
 ): ProviderRequestOptions {
@@ -727,7 +727,7 @@ function buildTurnOptions(
     cache: options?.cache,
     tools: standardTools.length > 0 ? standardTools : undefined,
     signal,
-    toolChoice: toolChoiceForTurn(options?.toolChoice, turn),
+    toolChoice: toolChoiceForTurn(options?.toolChoice, mayForce),
     ...(outputSpec ? { output: outputSpec } : {}),
   };
   // Per-request timeout pass-through (providers honor timeoutMs).
@@ -1238,7 +1238,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         config,
         standardTools,
         runOptions?.signal,
-        turns,
+        turns === 1 && !toolsExecuted,
         loopOutput.spec,
         limits.requestTimeoutMs
       );
@@ -1645,7 +1645,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           config,
           standardTools,
           linked.signal,
-          turns,
+          turns === 1 && !toolsExecuted,
           streamOutputSpec,
           streamLimits.requestTimeoutMs
         );

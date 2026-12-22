@@ -14,6 +14,7 @@
 - **`image.edit()` with another provider's model no longer reuses the first call's key.** The `apiKey`, `baseUrl` and `headers` of the call that made the picture were sent to the new provider. They now carry over only to a model of the same provider; pass `apiKey` for the other one if it is not in the environment.
 - **A tagged model of your own server is no longer sent to OpenRouter.** `ollama/qwen2.5:7b`, or any `prefix/model:tag` with your `baseUrl`, went to OpenRouter unless a `base_urls` entry or `<PREFIX>_API_KEY` existed, which sent your OpenRouter key to your server, or your prompt and another key to OpenRouter. It now goes to your server. A local runtime with no address is now a setup error. If you meant OpenRouter, write `openrouter/vendor/model:variant`.
 - **A retried run no longer repeats tools or loses steered messages.** `onFailure` was applied before each retry. With `"rollback"` a tool that had run was forgotten and called again, and with `"auto"` a message added by `steer()` or `onYield` vanished while its promise still resolved. The history is now kept between attempts, and `onFailure` applies once, after the last one has failed.
+- **A forced `toolChoice` is not forced again on a retry or a resume.** `"required"` and `{ tool }` were applied to the first turn of every retried or resumed run, so a tool that had already run was called again. Once the run has called a tool, the model now decides.
 
 ## Upgrading to 1.6.0
 

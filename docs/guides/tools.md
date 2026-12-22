@@ -106,7 +106,7 @@ const chart = tool({
 | `{ tool: "name" }` | The model must call that tool. First turn only. |
 | `"validated"` | Google only. The model still decides, but every call it makes is kept valid against the schema. Other providers ignore it with one warning. |
 
-`required` and `{ tool }` apply only to the first turn. Otherwise a run could never finish.
+`required` and `{ tool }` apply only to the first turn. Otherwise a run could never finish. A run that already called a tool is not forced again when it is retried (`runRetries`) or resumed, so the action is not repeated.
 
 ## Ask for permission
 

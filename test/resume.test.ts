@@ -94,6 +94,24 @@ describe("resume after a cut-off run", () => {
     expect(runs.map((r) => r.end)).toEqual(["done"]);
   });
 
+  it("does not force a tool again when the cut-off run had already called it, and still does when it had not", async () => {
+    const tools = { send: tool({ description: "s", input: z.object({}), execute: async () => "sent" }) };
+    for (const calledBeforeCrash of [true, false]) {
+      const root = tmp();
+      let asked = 0;
+      mk(root, async () => (calledBeforeCrash && ++asked === 1 ? callsReply(["send"]) : never()), {
+        tools,
+        toolChoice: "required",
+        resume: "explicit",
+      }).run("send it"); // hangs after the tool, or before the first answer: the process 'dies' there
+      await settle();
+      const seen: any[] = [];
+      const agent = mk(root, async (body) => (seen.push(body), textReply("done")), { tools, toolChoice: "required", resume: "explicit" });
+      await agent.resume();
+      expect(seen[0].tool_choice ?? "auto").toBe(calledBeforeCrash ? "auto" : "required");
+    }
+  });
+
   it("finishes only the tool calls that have no saved result", async () => {
     const root = tmp();
     const runs = { a: 0, b: 0 };

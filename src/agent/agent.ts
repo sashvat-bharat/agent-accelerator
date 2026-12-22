@@ -1743,13 +1743,18 @@ export class Agent {
       let attempt = 0;
       const willRetry = (err: unknown): boolean =>
         attempt < this.runRetries && !runOptions.signal?.aborted && isRetryableRun(err);
-      const attempts =
-        this.runRetries > 0 ? { checkpoint: targetContext.checkpoint(), toolsExecuted: false, willRetry } : undefined;
+      // A resumed run may have called a tool before it was cut off.
+      const calledTool =
+        !!resumeMark &&
+        targetContext.messages
+          .slice(resumeMark.i)
+          .some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === "tool_call"));
+      const attempts = { checkpoint: targetContext.checkpoint(), toolsExecuted: calledTool, willRetry };
 
       const loopConfig = {
         agentName: this.name,
         ...(mark ? { runId: mark.id } : {}),
-        ...(attempts ? { attempts } : {}),
+        attempts,
         provider: resolved.provider,
         modelId: resolved.modelId,
         context: targetContext,

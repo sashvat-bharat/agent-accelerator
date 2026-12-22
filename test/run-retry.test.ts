@@ -210,19 +210,46 @@ describe("failed-run retry", () => {
     expect(roles(agent)).toEqual(["user", "assistant"]);
   });
 
+  // The same tool call as `toolCall`, as a stream.
+  const streamedCall = () => {
+    const call = { index: 0, id: "call_1", type: "function", function: { name: "send", arguments: "{}" } };
+    const chunk = { id: "r", choices: [{ delta: { tool_calls: [call] }, finish_reason: "tool_calls" }], usage };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+
   it('stream(), which never retries, applies onFailure "rollback" at its first failure', async () => {
-    const chunk = {
-      id: "r",
-      choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "send", arguments: "{}" } }] }, finish_reason: "tool_calls" }],
-      usage,
-    };
-    const streamedCall = () =>
-      new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
     const { state, tools } = sender();
     const { agent } = agentWith([streamedCall, () => fail(503)], { tools, onFailure: "rollback" });
     await expect(agent.stream("go").result()).rejects.toThrow(/503/);
     expect(state.sent).toBe(1);
     expect(roles(agent)).toEqual(["user"]);
+  });
+
+  it("a forced tool choice is not forced again once the run has called a tool", async () => {
+    fastRetries();
+    for (const toolChoice of ["required", { tool: "send" }]) {
+      const { state, tools } = sender();
+      const { agent, bodies } = agentWith([() => toolCall("send"), () => fail(503), () => text("done")], { tools, toolChoice });
+      await agent.run("go");
+      expect(state.sent).toBe(1);
+      expect(bodies[0].tool_choice).not.toBe("auto");
+      expect(bodies[2].tool_choice ?? "auto").toBe("auto");
+    }
+  });
+
+  it("a retry still forces the tool when no model turn got through", async () => {
+    fastRetries();
+    const { tools } = sender();
+    const { agent, bodies } = agentWith([() => fail(503), () => toolCall("send"), () => text("done")], { tools, toolChoice: "required" });
+    await agent.run("go");
+    expect(bodies[1].tool_choice).toBe("required");
+  });
+
+  it("stream() forces a tool on its first turn only", async () => {
+    const { tools } = sender();
+    const { agent, bodies } = agentWith([streamedCall, () => fail(503)], { tools, toolChoice: "required" });
+    await expect(agent.stream("go").result()).rejects.toThrow(/503/);
+    expect(bodies.map((b) => b.tool_choice ?? "auto")).toEqual(["required", "auto"]);
   });
 
   it("does not apply to stream()", async () => {
