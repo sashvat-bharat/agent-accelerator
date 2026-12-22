@@ -16,7 +16,7 @@ import type { Message } from "./types/message.ts";
 import type { EmbeddingTask } from "./types/embedding.ts";
 import { zodToJsonSchema } from "./tools/schema.ts";
 import { ValidationError } from "./types/errors.ts";
-import { TRUNCATED_ARGS_KEY } from "./types/tool.ts";
+import { TRUNCATED_ARGS_KEY, isTruncatedArguments } from "./types/tool.ts";
 import { telemetryBus } from "./telemetry.ts";
 import { DEFAULT_PROMPTS, fillPrompt } from "./prompts/prompts.ts";
 
@@ -386,6 +386,21 @@ export function parseStreamedToolArguments(startText: string, deltaText: string)
     }
   }
   return { [TRUNCATED_ARGS_KEY]: startText + deltaText };
+}
+
+/** True for a finish reason that says the reply was cut off (output limit, refusal, content filter). */
+export function isCutOff(finishReason: string): boolean {
+  return finishReason === "length" || finishReason === "refusal" || finishReason === "content_filter";
+}
+
+/** The arguments of one tool call of a reply. When the reply was cut off and they had not `arrived`, an empty `{}` is not the model asking for no arguments: the call is marked truncated, so it never runs. */
+export function argumentsUnlessCut(
+  args: Record<string, unknown>,
+  arrived: boolean,
+  finishReason: string
+): Record<string, unknown> {
+  if (arrived || !isCutOff(finishReason) || isTruncatedArguments(args)) return args;
+  return { [TRUNCATED_ARGS_KEY]: "{}" };
 }
 
 /**

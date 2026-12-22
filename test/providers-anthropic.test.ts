@@ -301,6 +301,13 @@ describe("Anthropic generate: response", () => {
     expect(res.toolCalls![0]!.arguments).toEqual({ __truncated_raw: "{}" }); // never executed
   });
 
+  it("replays a cut tool call with an empty input, not the half one the reply held", async () => {
+    const content = [thinkingBlock("Check the weather."), { type: "tool_use", id: "toolu_01cut", name: "get_weather", input: { city: "Par" } }];
+    const api = anthropicApi([jsonReply(messageObject({ content, stop_reason: "max_tokens" }))]);
+    const res = await provider.generate(MODEL, hi, { apiKey: API_KEY, fetch: api.fn, tools: [weather] });
+    expect((res.providerSteps!.steps as Array<{ input?: unknown }>)[1]!.input).toEqual({});
+  });
+
   it("maps thinking text and stores the raw blocks (signature, redacted_thinking) as providerSteps", async () => {
     const t1 = thinkingBlock("The user greets me; answer briefly.");
     const content = [t1, { type: "redacted_thinking", data: "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP" }, { type: "text", text: "Hello!", citations: null }];

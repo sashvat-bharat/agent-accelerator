@@ -104,6 +104,7 @@ import {
   emitProviderWarning,
   noteProviderTurn,
   parseStreamedToolArguments,
+  argumentsUnlessCut,
   selectRawArguments,
   mapOutputToCompatChat,
   mapGenerationParamsToChat,
@@ -648,8 +649,10 @@ function parseResponse(
   // Thinking, display-only here (never resent): `reasoning_details` blocks, else `reasoning_content`, else `reasoning`, as the stream reads it.
   const thinkingParts = reasoningParts(message);
   const toolCalls: ToolCallRecord[] = [];
+  const wireReason = choice?.finish_reason ?? undefined;
   for (const tc of message?.tool_calls ?? []) {
-    const args = parseArguments(tc.function?.arguments);
+    const sent: unknown = tc.function?.arguments;
+    const args = argumentsUnlessCut(parseArguments(sent), !!sent, wireReason ?? "");
     const sig = extractSignature(tc);
     toolCalls.push({
       id: tc.id && !tc.id.includes("|") && tc.id.length <= 40 ? tc.id : clampToolCallId(tc.id || newToolCallId()),
@@ -663,7 +666,6 @@ function parseResponse(
     } as ToolCallRecord);
   }
 
-  const wireReason = choice?.finish_reason ?? undefined;
   if (wireReason === "error") throw finishReasonError(prefix, modelId, raw.request.url, "The reply");
   const finishReason = toolCalls.length > 0 ? "tool_calls" : refusal ? "refusal" : wireReason || "stop";
   return {
@@ -1203,7 +1205,8 @@ export class OpenAICompatibleChatProvider implements Provider {
 
         const toolCalls: ToolCallRecord[] = [];
         for (const [index, c] of calls) {
-          const args = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const parsed = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const args = argumentsUnlessCut(parsed, !!(c.startArgs + c.deltaArgs).trim(), finishReason);
           const sig = signatures.get(index);
           const record: ToolCallRecord = {
             id: c.id && !c.id.includes("|") && c.id.length <= 40 ? c.id : clampToolCallId(c.id || newToolCallId()),

@@ -99,6 +99,7 @@ import {
   mapToolChoiceToOpenRouterChat,
   noteProviderTurn,
   parseStreamedToolArguments,
+  argumentsUnlessCut,
   selectRawArguments,
   mapOutputToOpenRouterChat,
   mapGenerationParamsToChat,
@@ -1070,7 +1071,8 @@ export class OpenRouterChatCompletionsProvider implements Provider {
 
         const toolCalls: ToolCallRecord[] = [];
         for (const c of calls.values()) {
-          const args = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const parsed = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const args = argumentsUnlessCut(parsed, !!(c.startArgs + c.deltaArgs).trim(), finishReason);
           const record: ToolCallRecord = {
             id: clampToolCallId(c.id || newToolCallId()), // the id the history sends back, so the stored id and the wire id are one
             name: c.name,

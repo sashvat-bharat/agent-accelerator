@@ -103,6 +103,7 @@ import {
   lastProviderFor,
   noteProviderTurn,
   parseStreamedToolArguments,
+  argumentsUnlessCut,
   selectRawArguments,
   mapOutputToGoogle,
   mapGenerationParamsToGoogle,
@@ -931,12 +932,14 @@ function parseInteraction(
       // Object args as-is; a JSON string is parsed (unparseable text becomes the
       // truncated marker); absent args mean a zero-argument call.
       const rawArgs: unknown = step.arguments;
-      const args =
+      const given =
         rawArgs && typeof rawArgs === "object" ? rawArgs : typeof rawArgs === "string" ? parseArguments(rawArgs) : {};
+      const cut = mapFinishReason(interaction.status);
+      const args = argumentsUnlessCut(given as Record<string, unknown>, !!rawArgs, cut);
       toolCalls.push({
         id: step.id || newToolCallId(),
         name: step.name || "unknown",
-        arguments: args as Record<string, unknown>,
+        arguments: args,
         rawArguments: JSON.stringify(args),
       });
     }
@@ -1629,7 +1632,9 @@ export class GoogleInteractionsProvider implements Provider {
 
         const toolCalls: ToolCallRecord[] = [];
         for (const [index, c] of calls) {
-          const args = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          // A call may open with `{}`, so in a cut reply only its `step.stop` says the arguments are all there.
+          const parsed = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const args = argumentsUnlessCut(parsed, stopped.has(index), finishReason);
           const step = steps.get(index);
           // A call cut mid-JSON is replayed as `{}`: the internal truncation marker is never sent to Google.
           if (step) step["arguments"] = hasTruncatedToolArguments(args) ? {} : args;
