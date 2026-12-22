@@ -2017,27 +2017,10 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           }
         : canonicalFinishReason(lastResponse?.finishReason, truncatedByMaxTurns);
 
+      // An answer that does not parse fails the run through the catch below, as in runAgentLoop (`onFailure`, partial).
       let streamParsed: unknown | undefined;
       if (streamOutputRaw !== undefined && !truncatedByMaxTurns && !stoppedByTool) {
-        try {
-          streamParsed = parseFinalStructuredOutput(lastResponse?.text || "", streamOutputRaw, streamOutputSpec);
-        } catch (err) {
-          const raw = err instanceof Error ? err : new Error(String(err));
-          attachPartial(
-            raw,
-            partialProgress(
-              accumulatedUsage,
-              turns,
-              allToolCalls,
-              allToolResults,
-              allSubagents,
-              lastResponse?.text,
-              finishRunTiming(runTiming, config)
-            )
-          );
-          outerStream.fail(raw);
-          return;
-        }
+        streamParsed = parseFinalStructuredOutput(lastResponse?.text || "", streamOutputRaw, streamOutputSpec);
       }
 
       const finalAgentResponse = new AgentResponse({

@@ -265,3 +265,30 @@ describe("failed-run retry", () => {
     }
   });
 });
+
+describe("a structured answer that does not parse", () => {
+  const output = { type: "object", properties: { a: { type: "string" } }, required: ["a"] };
+  // A chat reply, streamed when the request asks for it.
+  const reply = (content: string, stream: boolean) =>
+    stream
+      ? new Response(
+          `data: ${JSON.stringify({ id: "r", choices: [{ delta: { content }, finish_reason: "stop" }], usage })}\n\ndata: [DONE]\n\n`,
+          { status: 200, headers: { "content-type": "text/event-stream" } }
+        )
+      : text(content);
+
+  for (const mode of ["run", "stream"] as const) {
+    it(`${mode}(): fails and is rolled back out of the history, unless onFailure is "keep"`, async () => {
+      for (const [onFailure, history] of [
+        ["auto", ["user"]],
+        ["rollback", ["user"]],
+        ["keep", ["user", "assistant"]],
+      ] as const) {
+        const { agent } = agentWith([() => reply("not json", mode === "stream")], { output, onFailure, runRetries: 0 });
+        const run = mode === "run" ? agent.run("q") : agent.stream("q").result();
+        await expect(run).rejects.toMatchObject({ name: "ValidationError", partial: { text: "not json" } });
+        expect(agent.context.messages.map((m) => m.role)).toEqual([...history]);
+      }
+    });
+  }
+});
