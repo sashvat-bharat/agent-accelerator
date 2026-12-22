@@ -4,6 +4,7 @@
  * is above the model's per-request maximum, each under the concurrency limit), and returns an `ImageResult`. A call that
  * yields no picture always throws, so `result.image` exists whenever it returns.
  */
+import { adapterModelId } from "../utils/provider-name.ts";
 import { getImageModel, unsupportedImageModelReason } from "../models/image-models.ts";
 import { assertModelAllowed } from "../config/models.ts";
 import { getProvider } from "../providers/registry.ts";
@@ -144,10 +145,15 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
       ...(request.thinking ? { thinking: request.thinking } : {}),
     };
     const res = await withProviderSlot(def.provider, signal, () =>
-      bounded(() => provider.generateImage!(def.id, body, { ...providerOptions, signal }), timeoutMs, signal, {
-        timeout: "Image request",
-        aborted: "Image generation aborted",
-      })
+      bounded(
+        () => provider.generateImage!(adapterModelId(def.provider, def.id), body, { ...providerOptions, signal }),
+        timeoutMs,
+        signal,
+        {
+          timeout: "Image request",
+          aborted: "Image generation aborted",
+        }
+      )
     );
     // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).
     if (res.usage.cost?.totalCost === undefined) {

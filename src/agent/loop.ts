@@ -5,6 +5,7 @@ import type {
   ModelSpec,
   ProviderRawData,
 } from "../types/model.ts";
+import { adapterModelId } from "../utils/provider-name.ts";
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, StandardToolDeclaration } from "../types/tool.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { AgentHooks, AgentRunLimits, AgentRunOptions } from "../types/agent.ts";
@@ -1182,6 +1183,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     runOptions,
     maxTurns: rawMaxTurns = Infinity,
   } = config;
+  const wireModel = adapterModelId(provider.id, modelId);
   const fallbackMaxTurns = normalizeMaxTurns(rawMaxTurns);
   const limits = resolveLoopLimits(config, fallbackMaxTurns);
   const maxTurns = limits.maxTurns;
@@ -1255,7 +1257,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       );
 
       // A long-running call (e.g. Google long decode) times each HTTP request itself: no whole-call race.
-      const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
+      const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
       const wire = await requestWire(config, runOptions?.signal, turns);
       if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
@@ -1266,7 +1268,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         const res = await generateWithTimeout(
           () =>
             provider.generate(
-              modelId,
+              wireModel,
               {
                 systemPrompt: wire.systemPrompt,
                 messages: wire.messages,
@@ -1614,6 +1616,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         }
       }
       const { agentName, provider, modelId, context, tools, options, runOptions } = config;
+      const wireModel = adapterModelId(provider.id, modelId);
       const maxTurns = streamLimits.maxTurns;
 
       const standardTools = toStandardToolDeclarations(tools);
@@ -1661,7 +1664,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           streamLimits.requestTimeoutMs
         );
 
-        const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
+        const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
         // The provider slot is held from the request until the stream ends, fails or is cancelled; first-byte and idle timers start after it is held.
         const wire = await requestWire(config, linked.signal, turns);
         if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
@@ -1673,7 +1676,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           let firstThinkingAt: number | undefined;
           let firstOutputAt: number | undefined;
           const innerStream = provider.stream(
-            modelId,
+            wireModel,
             {
               systemPrompt: wire.systemPrompt,
               messages: wire.messages,

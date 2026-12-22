@@ -61,6 +61,11 @@ export function ensureCustomProvider(
   opts?: { baseUrl?: string; apiKey?: string; name?: string }
 ): Provider {
   const id = normalizeProviderPrefix(prefix) as ProviderId;
+  if (!id || id.includes("/")) {
+    throw new ConfigError(
+      `[Agent Accelerator] "${prefix.slice(0, 80)}" is not a provider prefix: it must be a name with no "/", such as "groq".`
+    );
+  }
   if (FIRST_CLASS.has(id.toLowerCase())) {
     if (opts?.baseUrl !== undefined || opts?.apiKey !== undefined) {
       throw new ConfigError(
@@ -191,6 +196,11 @@ export function resolveModelUnchecked(model: string | ModelSpec, own: OwnConnect
     const parts = modelStr.split("/");
     const providerPrefix = canonicalProvider(parts[0] ?? ""); // `Gemini/x` and `OpenAI/x` route like `google/x` and `openai/x`
     const remainingModel = parts.slice(1).join("/");
+    if (!providerPrefix || !remainingModel) {
+      throw new ConfigError(
+        `[Agent Accelerator] "${modelStr.slice(0, 80)}" is not a model name: write "provider/model", with both parts.`
+      );
+    }
 
     // 1. A first-class prefix always routes to its own adapter.
     if (NATIVE.has(providerPrefix)) {

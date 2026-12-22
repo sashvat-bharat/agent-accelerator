@@ -5,6 +5,7 @@
  * and returns an `EmbeddingResult` with one vector per input item, in order. The SDK only makes vectors: storing and searching them is
  * a vector database's job.
  */
+import { adapterModelId } from "../utils/provider-name.ts";
 import { getEmbeddingModel, unsupportedEmbeddingModelReason } from "../models/embedding-models.ts";
 import { ensureOpenRouterEmbeddingModels } from "../models/openrouter-embeddings.ts";
 import { assertModelAllowed } from "../config/models.ts";
@@ -130,10 +131,15 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
       ...(request.title ? { title: request.title } : {}),
     };
     const res = await withProviderSlot(def.provider, signal, () =>
-      bounded(() => provider.embed!(def.id, body, { ...providerOptions, signal }), timeoutMs, signal, {
-        timeout: "Embedding request",
-        aborted: "Embedding aborted",
-      })
+      bounded(
+        () => provider.embed!(adapterModelId(def.provider, def.id), body, { ...providerOptions, signal }),
+        timeoutMs,
+        signal,
+        {
+          timeout: "Embedding request",
+          aborted: "Embedding aborted",
+        }
+      )
     );
     checkVectors(res, chunk.length, def.model, def.provider);
     // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).

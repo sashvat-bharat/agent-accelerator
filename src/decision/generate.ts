@@ -5,6 +5,7 @@
  * every answer, prices it and returns a `DecisionResult`. Deciding what to do with the probabilities (thresholds, routing) is the
  * caller's job.
  */
+import { adapterModelId } from "../utils/provider-name.ts";
 import { getDecisionModel, unsupportedDecisionModelReason } from "../models/decision-models.ts";
 import { ensureOpenRouterDecisionModels } from "../models/openrouter-decisions.ts";
 import { assertModelAllowed } from "../config/models.ts";
@@ -138,10 +139,15 @@ export async function generateDecision(opts: DecisionOptions): Promise<DecisionR
   const body: ProviderDecisionRequest = { input, questions: request.questions };
   const started = Date.now();
   const res = await withProviderSlot(def.provider, signal, () =>
-    bounded(() => provider.decide!(def.id, body, { ...providerOptions, signal }), timeoutMs, signal, {
-      timeout: "Decision request",
-      aborted: "Decision aborted",
-    })
+    bounded(
+      () => provider.decide!(adapterModelId(def.provider, def.id), body, { ...providerOptions, signal }),
+      timeoutMs,
+      signal,
+      {
+        timeout: "Decision request",
+        aborted: "Decision aborted",
+      }
+    )
   );
   const answers = checkAnswers(request.questions, res, def.model, def.provider);
   // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).

@@ -339,4 +339,14 @@ describe("generateEmbedding", () => {
     expect(calls[0]!.items).toHaveLength(2);
     await expect(generateEmbedding({ model: "openrouter/not/listed", input: "x", fetch: fetchList })).rejects.toBeInstanceOf(ConfigError);
   });
+
+  it("a listed model whose id starts with its provider's name reaches the adapter with the prefix, to be dropped once", async () => {
+    setConfigs({ values: { catalog_refresh: "on" }, editable: [...SETTING_KEYS] });
+    const list = { data: [{ id: "openrouter/own", context_length: 4096, architecture: { input_modalities: ["text"], output_modalities: ["embeddings"] }, pricing: { prompt: "0" } }] };
+    const fetchList = (async () => new Response(JSON.stringify(list), { status: 200 })) as unknown as typeof fetch;
+    const seen: unknown[] = [];
+    fake("openrouter", async (model, req) => (seen.push(model), reply(req, { provider: "openrouter" })));
+    await generateEmbedding({ model: "openrouter/openrouter/own", input: "n1", fetch: fetchList });
+    expect(seen).toEqual(["openrouter/openrouter/own"]);
+  });
 });

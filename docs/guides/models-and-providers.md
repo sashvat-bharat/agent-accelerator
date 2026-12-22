@@ -18,6 +18,7 @@ The part before the first slash decides which provider is called and which key i
 Always write the provider. Rules worth knowing:
 
 - The provider part is read in any case, so `OpenAI/gpt-6` goes to OpenAI and `Gemini/<id>` to Google.
+- It is read once. What follows is the model's id as the provider knows it, even when it starts with the same word: `groq/groq/compound` asks Groq for `groq/compound`, `openrouter/openrouter/free` asks OpenRouter for `openrouter/free`.
 - `vendor/id:variant` without `openrouter/` goes to OpenRouter, unless it names your own server, as `ollama/qwen2.5:7b` does: the Agent has a `baseUrl`, the prefix has a `base_urls` entry or a `<PREFIX>_API_KEY`, or the prefix is `custom`, `ollama`, `lmstudio`, `llamacpp`, `vllm` or `localai`. An Agent with only an `apiKey` goes to OpenRouter when OpenRouter lists that exact model.
 - A custom prefix never falls back to another vendor's key or default address. A missing address is an error before any network call. When the whole string is an OpenRouter model, such as `meta-llama/llama-3.3-70b-instruct`, the error tells you to write `openrouter/meta-llama/llama-3.3-70b-instruct`.
 - A local service (localhost, a LAN address, `*.local`) may have no key. An OpenAI-compatible service also needs no key when your `headers` carry one: `Authorization`, `x-api-key`, `api-key`, `x-goog-api-key` or `cf-aig-authorization`.
