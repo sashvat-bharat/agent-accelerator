@@ -179,6 +179,8 @@ interface Entry {
   busy: boolean;
   active?: ActiveTask;
   lastReply?: WorkerReply;
+  /** The named session that started a fixed sub-agent; a dynamic worker's own session id says who started it. */
+  owner?: string;
 }
 
 const META_FILE = "worker.json";
@@ -378,9 +380,9 @@ export class WorkerRegistry {
     for (let n = 0; ; n++) {
       id = `${slug}-${hashSessionPart(n === 0 ? (key ?? globalThis.crypto.randomUUID()) : `${key ?? globalThis.crypto.randomUUID()}#${n}`)}`;
       entry = this.entries.get(id);
-      if (!entry || this.isReplay(entry, key, task)) break;
+      if (!entry || (this.startedBy(id, opts.sessionId) && this.isReplay(entry, key, task))) break;
     }
-    entry ??= await this.create(id, name, task, key, spec);
+    entry ??= await this.create(id, name, task, key, spec, opts.sessionId);
     return this.launch(entry, task, key, opts);
   }
 
@@ -419,7 +421,9 @@ export class WorkerRegistry {
       const seed = key ? (n === 0 ? key : `${key}#${n}`) : globalThis.crypto.randomUUID();
       id = `${slug}-${hashSessionPart(seed)}`;
       entry = this.entries.get(id);
-      if (!entry || (entry.meta.kind === "fixed" && this.isReplay(entry, key, cleanTask))) break;
+      if (!entry) break;
+      if (entry.meta.kind === "fixed" && this.startedBy(id, req.sessionId) && this.isReplay(entry, key, cleanTask))
+        break;
     }
 
     if (entry?.busy && entry.active && this.isReplay(entry, key, cleanTask)) {
@@ -471,11 +475,13 @@ export class WorkerRegistry {
       createdAt: Date.now(),
       ...(key ? { last: { key, text: hashSessionPart(cleanTask), marks: 0 } } : {}),
     };
+    const owner = this.namedSession(req.sessionId);
     const fixedEntry: Entry = {
       meta,
       ...(workersDir ? { dir: path.join(workersDir, subSessionId) } : {}),
       agent: worker,
       busy: false,
+      ...(owner ? { owner } : {}),
     };
     this.entries.set(id, fixedEntry);
     this.save(fixedEntry);
@@ -810,6 +816,28 @@ export class WorkerRegistry {
       );
   }
 
+  // The session id when it names another conversation than the Agent's own, else undefined; in: a call's session, out: who owns what it starts.
+  private namedSession(sessionId: string | undefined): string | undefined {
+    return sessionId && sessionId !== this.parent.sessionId ? sessionId : undefined;
+  }
+
+  /** True when this session (unset: the Agent's own) started the worker. A dynamic worker's own session id ends in a mark of the named session that started it, so this holds after a restart. @internal */
+  startedBy(id: string, sessionId: string | undefined): boolean {
+    const entry = this.entries.get(id);
+    if (!entry) return false;
+    const owner = this.namedSession(sessionId);
+    if (entry.meta.kind === "fixed") return entry.owner === owner;
+    return owner
+      ? entry.meta.sessionId.endsWith(`-sub-${id}.${hashSessionPart(owner)}`)
+      : !/\.[0-9a-f]{8}$/.test(entry.meta.sessionId);
+  }
+
+  /** Refuses a worker that another session started, in the words used for one that does not exist. @internal */
+  assertStartedBy(id: string, sessionId: string | undefined): void {
+    if (!this.startedBy(id, sessionId))
+      throw new ValidationError(`No worker with id "${id}". Use list to see the open workers.`);
+  }
+
   // The open worker with this id, or a ValidationError that says what to do; in: message, steer and close, out: the entry.
   private open(id: string): Entry {
     const entry = this.entries.get(id);
@@ -850,7 +878,8 @@ export class WorkerRegistry {
     name: string,
     task: string,
     key: string | undefined,
-    spec: WorkerSpec
+    spec: WorkerSpec,
+    session?: string
   ): Promise<Entry> {
     const parent = this.parent;
     if (!parent.subagentModel) {
@@ -878,10 +907,14 @@ export class WorkerRegistry {
       );
     }
     const history = spec.history ?? "none";
+    const owner = this.namedSession(session);
+    if (owner && history !== "none" && history !== 0) {
+      throw new ValidationError("history: only the Agent's own conversation can be copied into a worker; omit it.");
+    }
     const messages = history === "none" ? [] : historyUpTo(parent.context.messages, parent.runMarks, history);
     const budget = reserveSpawn(parent, 1);
     try {
-      return await this.make(id, name, task, key, spec, messages);
+      return await this.make(id, name, task, key, spec, messages, owner);
     } catch (err) {
       budget.spawned = Math.max(0, budget.spawned - 1); // a worker that was never made does not count
       throw err;
@@ -895,10 +928,12 @@ export class WorkerRegistry {
     task: string,
     key: string | undefined,
     spec: WorkerSpec,
-    messages: Message[]
+    messages: Message[],
+    owner: string | undefined
   ): Promise<Entry> {
     const pool = this.parent.dynamicSubagents?.tools ?? {};
-    const sessionId = createFixedChildSessionId(this.parent.sessionId, id);
+    // A named session's worker carries a mark of that session in its own id (see `startedBy`).
+    const sessionId = createFixedChildSessionId(this.parent.sessionId, owner ? `${id}.${hashSessionPart(owner)}` : id);
     const root = this.root();
     const meta: WorkerMeta = {
       id,
@@ -1123,7 +1158,7 @@ export class WorkerRegistry {
       parentSessionId: this.parent.sessionId,
       task: text,
       role: meta.role,
-      parent: this.parent,
+      ...(target ? {} : { parent: this.parent }), // a named session's trace is never saved with the Agent's own
       emit: params.onSubagentEvent,
     });
     const lineage = { ...lineageBase, displayId: live.displayId };

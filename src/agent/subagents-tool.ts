@@ -110,9 +110,12 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
               ),
               agent.prompts
             );
-          case "message":
+          case "message": {
+            agent.workers.assertStartedBy(need("id"), ctx.sessionId);
             return asLaunchResult(await agent.workers.message(need("id"), need("task"), opts), agent.prompts);
+          }
           case "steer": {
+            agent.workers.assertStartedBy(need("id"), ctx.sessionId);
             const steered = agent.workers.steer(need("id"), need("task"));
             return makeSubagentResult(`[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`, [], false, {
               taskId: steered.taskId,
@@ -122,9 +125,10 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
             });
           }
           case "close":
+            agent.workers.assertStartedBy(need("id"), ctx.sessionId);
             return `Worker ${agent.workers.close(need("id")).id} closed.`;
           case "list":
-            return describeWorkers(agent);
+            return describeWorkers(agent, ctx.sessionId);
         }
       } catch (err) {
         // A bad request goes back to the model as an error result it can fix. Anything else (budget, configuration) is
@@ -136,10 +140,10 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
   });
 }
 
-// The `list` answer: the open workers and the conversation turns `history` can copy; in: the agent's registry, out: plain text for the model.
-function describeWorkers(agent: Agent): string {
-  const workers = agent.workers.list();
-  const turns = agent.workers.turns();
+// The `list` answer: the calling session's open workers and the conversation turns `history` can copy (the Agent's own conversation only); in: the agent's registry, out: plain text for the model.
+function describeWorkers(agent: Agent, sessionId: string | undefined): string {
+  const workers = agent.workers.list().filter((w) => agent.workers.startedBy(w.id, sessionId));
+  const turns = !sessionId || sessionId === agent.sessionId ? agent.workers.turns() : [];
   const open =
     workers.length === 0
       ? "none"

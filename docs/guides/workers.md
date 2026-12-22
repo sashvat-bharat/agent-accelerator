@@ -14,6 +14,7 @@ A sub-agent is a helper agent that a parent hands a task to. While one runs, the
    - If the main agent is idle, the SDK automatically coalesces completed deliveries and wakes it with `onWake` / `agent.onWake(...)`.
    - Call `await agent.waitForIdle()` to wait for active runs, background sub-agents, and automatic wake turns to finish.
    - A result only goes to the session that started the worker (the `sessionId` run option). The wake turn runs in that session and `info.sessionId` names it, so show the reply there. While another session's run is active the result waits for it to end. A named session lives in memory, so its pending results are dropped after a restart.
+   - A worker belongs to the session that started it. In other sessions the model cannot list, message, steer or close it, and only the Agent's own session can copy `history` into a worker. A named session's worker traces are not saved in the session file. Your own code (`agent.workers`) still sees every worker.
 4. **Prompt-cache preservation:** System prompts and tool lists never mutate per turn, earlier `tool_call` / `started in background` messages stay append-only, and Google Interactions `previous_interaction_id` chains stay intact.
 5. **How long it took:** the run that writes the final answer is short, so `res.timing.durationMs` under it would hide the minutes the sub-agents worked. `res.timing.work.durationMs` is the whole time from the first prompt (see [Worked for](usage-and-cost.md#worked-for-the-whole-time-of-a-task)).
 

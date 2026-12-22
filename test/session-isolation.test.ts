@@ -297,3 +297,85 @@ describe("a helper's answer goes back to the session that started it", () => {
     await agent.close();
   });
 });
+
+// The model does what the last user message says: `do {json}` calls the `subagents` tool with it. A helper answers at once.
+const commandModel = () =>
+  fauxProvider(
+    [
+      (r) => {
+        const system = JSON.stringify(r.body.messages.filter((m: Message) => m.role === "system"));
+        if (system.includes("HELPER")) return "HELPER-RESULT";
+        const last = r.body.messages.at(-1) as Message;
+        if (last.role === "user" && r.lastUserText.startsWith("do ")) {
+          return { toolCalls: [{ name: "subagents", arguments: JSON.parse(r.lastUserText.slice(3)) }] };
+        }
+        return "ok";
+      },
+    ],
+    { repeatLast: true }
+  );
+const SPAWN = { command: "spawn", name: "helper", instructions: "HELPER", task: "find it" };
+const NONE = "Open workers:\\nnone";
+
+// An Agent of session "alice" that saves to `dir` and can start helpers.
+const boss = (faux: ReturnType<typeof commandModel>, dir: string) =>
+  new Agent({ ...faux.config, sessionId: "alice", persist: { dir }, dynamicSubagents: { model: faux.config.model } });
+
+describe("a helper belongs to the session that started it", () => {
+  const command = (agent: Agent, value: object, sessionId?: string) =>
+    agent.run(`do ${JSON.stringify(value)}`, sessionId ? { sessionId } : undefined);
+
+  it("another session cannot see, message, steer or close it", async () => {
+    const dir = tempDir();
+    const agent = boss(commandModel(), dir);
+    await command(agent, SPAWN);
+    await agent.waitForIdle();
+    const id = agent.workers.list()[0]!.id;
+    for (const value of [
+      { command: "list" },
+      { command: "message", id, task: "tell me" },
+      { command: "steer", id, task: "tell me" },
+      { command: "close", id },
+    ]) {
+      await command(agent, value, "bob");
+    }
+    const bob = results(agent.session("bob").context.messages);
+    expect(bob).toContain(NONE);
+    expect(bob.match(/No worker with id/g)).toHaveLength(3);
+    expect(agent.workers.list().map((w) => w.id)).toEqual([id]); // still open
+    await command(agent, { command: "list" });
+    expect(results(agent.context.messages)).toContain(id);
+    await agent.close();
+  });
+
+  it("a named session's helper is not listed to the Agent's own, or saved with it, also after a restart", async () => {
+    const dir = tempDir();
+    const agent = boss(commandModel(), dir);
+    await command(agent, SPAWN, "bob");
+    await agent.waitForIdle();
+    await command(agent, { command: "list" }, "bob");
+    expect(results(agent.session("bob").context.messages)).toContain("- helper-");
+    await command(agent, { command: "list" });
+    expect(results(agent.context.messages)).toContain(NONE);
+    expect(saved(sessionDirFor(dir, "alice"))).not.toContain("HELPER-RESULT");
+    await agent.close();
+
+    const again = boss(commandModel(), dir);
+    await command(again, { command: "list" });
+    expect(results(again.context.messages)).not.toContain("- helper-");
+    await again.close();
+  });
+
+  it("a named session cannot copy the Agent's own conversation into a helper", async () => {
+    const faux = commandModel();
+    const agent = boss(faux, tempDir());
+    await agent.run("ALICE-SECRET plan");
+    await command(agent, { ...SPAWN, history: 1 }, "bob");
+    await agent.waitForIdle();
+    expect(results(agent.session("bob").context.messages)).toContain("history");
+    const helperCalls = faux.calls.filter((c) => JSON.stringify(c.body).includes("HELPER") && !JSON.stringify(c.body).includes('"do '));
+    expect(JSON.stringify(helperCalls)).not.toContain("ALICE-SECRET");
+    expect(agent.workers.list()).toEqual([]);
+    await agent.close();
+  });
+});

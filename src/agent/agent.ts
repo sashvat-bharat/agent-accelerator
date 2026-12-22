@@ -1880,7 +1880,7 @@ export class Agent {
         }
       }
       if (failedAttempts.length > 0) res = withFailedAttempts(res, failedAttempts);
-      this.mergeSubagentTraces(res.subagents);
+      if (targetContext === this.context) this.mergeSubagentTraces(res.subagents); // the saved traces are the Agent's own
       this.persistNow();
       if (this.stateless && !this.collectingResults) {
         targetContext.messages = [];
@@ -2109,7 +2109,7 @@ export class Agent {
       (res) => {
         this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done", res.timing);
         try {
-          this.mergeSubagentTraces(res.subagents);
+          if (targetContext === this.context) this.mergeSubagentTraces(res.subagents); // the saved traces are the Agent's own
           this.persistNow();
         } catch {
           // why: bookkeeping must never fail a run; the run result is what counts.
