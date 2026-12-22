@@ -30,7 +30,8 @@ A setting is **hidden** unless its key is in `editable`.
 
 - A hidden setting only ever has your value. It never appears in `getConfigs()`.
 - An editable setting has the user's value if they set one, then your value, then the built-in default (unlimited or off).
-- Nothing is editable until you list it. If you never call `setConfigs`, there is no policy, and every setting is editable.
+- Nothing is editable until you list it. If you never call `setConfigs`, there is no policy, and every setting is editable except `base_urls`.
+- `base_urls` decides where your API keys are sent. A `configs.json` can arrive inside a project folder you downloaded, so its `base_urls` is read only when you list it: `setConfigs({ editable: ["base_urls"] })`. Addresses you set in code (`values.base_urls`, or an Agent's `baseUrl`) work as before.
 
 ## The settings
 
