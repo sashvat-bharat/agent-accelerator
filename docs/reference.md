@@ -41,7 +41,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `prompts` | Replace single SDK prompts. An unknown name or empty text throws `ConfigError`. Workers inherit it. | [Prompts](guides/prompts.md) |
 | `telemetry` | `{ persist: true }` appends telemetry events to files. Off by default. | [Errors and telemetry](guides/errors-and-telemetry.md) |
 | `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. `beforeRequest` may return `{ history }` to replace the saved conversation; `beforeRequest` and `onYield` get `ctx.inputTokens` and `ctx.contextWindow`. | [Tools](guides/tools.md#hooks) |
-| `onWake` | Callback `(stream, info: BackgroundWakeInfo) => void` invoked when an idle agent automatically wakes on settled background sub-agent work. Also available via `agent.onWake(handler)`. | [Sub-agents](guides/workers.md) |
+| `onWake` | Callback `(stream, info: BackgroundWakeInfo) => void` invoked when an idle agent automatically wakes on settled background sub-agent work. The wake turn runs in the session that started the workers, named in `info.sessionId`. Also available via `agent.onWake(handler)`. | [Sub-agents](guides/workers.md) |
 
 Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects are merged key by key.
 
@@ -68,13 +68,13 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 |---|---|
 | `whenBusy` | `"steer"`, `"queue"` or `"auto"` (default). |
 | `maxQueued` | Waiting follow-ups. Default 20. |
-| `maxSteers` | Waiting steers. Default 20. |
+| `maxSteers` | Your own waiting steers. Default 20. Sub-agent results do not count. |
 
 ### Limits and caps
 
 | Key | Meaning |
 |---|---|
-| `budget` | Per run, workers included: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
+| `budget` | Per run and the sub-agents it starts: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
 | `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (300 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
 | `usageLimit` | The whole chat for its whole life, workers included: `maxCostUsd`, `maxTotalTokens`. Throws `BudgetExceededError` ("Usage limit reached"). |
 

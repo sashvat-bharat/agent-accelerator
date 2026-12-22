@@ -67,11 +67,23 @@ export class RunControl {
   /** Throws when the steer inbox is at its bound. */
   assertSteerRoom(inbox: SteerEntry[]): void {
     const max = this.host.maxSteers ?? 20;
-    if (inbox.length >= max) {
+    const waiting = inbox.filter((entry) => !entry.result).length; // sub-agent results are not the caller's steers
+    if (waiting >= max) {
       throw new ValidationError(
-        `[Agent Accelerator] Steer inbox is full (${inbox.length}/${max}). Wait for the active run to drain or increase midSession.maxSteers.`
+        `[Agent Accelerator] Steer inbox is full (${waiting}/${max}). Wait for the active run to drain or increase midSession.maxSteers.`
       );
     }
+  }
+
+  // Puts a sub-agent's result in the active run's steer inbox, outside the `maxSteers` limit on the caller's own messages; `injected` runs once it is in the history; in: the wake controller, out: a steer no caller waits on.
+  injectResult(
+    active: ActiveRun,
+    prompt: string,
+    result: NonNullable<SteerEntry["result"]>,
+    injected: () => void
+  ): void {
+    active.steerInbox.push({ prompt, result, onInjected: injected });
+    this.host.persistNow();
   }
 
   // Picks steer or queue for a call that arrives while busy: the developer's enforced `midSession.whenBusy` wins over the per-call request; in: run()/stream() `enqueue`, out: their busy branch.
@@ -235,6 +247,7 @@ export class RunControl {
       try {
         const real = this.host.startStreamingRun(next.prompt, next.options);
         pipedStreams.add(deferred);
+        deferred.awaitProducer(); // the run piped in ends it, also after a cancel
         const forward = (e: StreamEvent) => {
           try {
             deferred.push(e);
@@ -310,6 +323,9 @@ export class RunControl {
       leftover = [];
     }
     this.current = null;
+    // A sub-agent's result the run never took is not a prompt to queue: it goes back to be delivered on its own.
+    const missed = leftover.filter((entry) => entry.result);
+    leftover = leftover.filter((entry) => !entry.result);
     if (leftover.length > 0) {
       try {
         const max = this.host.midSessionConfig.maxQueued ?? 20;
@@ -352,5 +368,6 @@ export class RunControl {
     this.host.persistNow();
     // Defer pump so the completing run's .then handlers settle first.
     queueMicrotask(() => this.pumpQueue());
+    for (const entry of missed) entry.result?.missed();
   }
 }

@@ -16,3 +16,8 @@ export function canonicalModelId(model: string): string {
   const slash = text.indexOf("/");
   return slash > 0 ? `${canonicalProvider(text.slice(0, slash))}/${text.slice(slash + 1)}` : text;
 }
+
+/** The model id to hand an adapter. Adapters drop one `provider/`, so an id that itself starts with it (`openrouter/free`, `groq/compound`) is given the prefix again. */
+export function adapterModelId(provider: string, id: string): string {
+  return id.toLowerCase().startsWith(`${provider}/`) ? `${provider}/${id}` : id;
+}

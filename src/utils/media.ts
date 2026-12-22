@@ -171,6 +171,8 @@ export async function normalizeMediaInput(
         dataUrl: input,
       };
     }
+    // Never read as a file path: the `fileAccess` check treats every "data:" string as inline data.
+    throw new ValidationError(`Media data URL is not "data:<type>;base64,<data>": ${input.slice(0, 80)}`);
   }
 
   // 3. If input is a remote HTTP URL (check before base64 to avoid misclassifying URL as base64)

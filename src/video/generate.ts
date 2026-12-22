@@ -4,6 +4,7 @@
  * provider that works in jobs the adapter submits, polls and downloads inside it), checks that a video really came back, prices it
  * and returns a `VideoResult`. A call that returns always has a video.
  */
+import { adapterModelId } from "../utils/provider-name.ts";
 import { getVideoModel, unsupportedVideoModelReason } from "../models/video-models.ts";
 import { ensureOpenRouterVideoModels } from "../models/openrouter-videos.ts";
 import { assertModelAllowed } from "../config/models.ts";
@@ -179,6 +180,9 @@ export async function generateVideo(opts: VideoOptions): Promise<VideoResult> {
   const started = Date.now();
   // The deadline is enforced by the adapter (it knows the job id). An abort goes to the adapter first so its error can carry the job id; only an adapter that ignores its signal is cut off, after a short grace.
   // The adapter holds a `concurrency` slot for each of its requests (`slot`), never across the waits of a job that takes minutes.
-  const res = await withAbortGrace(() => provider.generateVideo!(def.id, body, { ...providerOptions, signal }), signal);
+  const res = await withAbortGrace(
+    () => provider.generateVideo!(adapterModelId(def.provider, def.id), body, { ...providerOptions, signal }),
+    signal
+  );
   return finishVideo({ def, res, maxCost, captureRaw: opts.captureRaw, inherit: inheritFrom(opts), started });
 }

@@ -243,5 +243,5 @@ await agent.run("go");
     expect(replayedTiming?.turns[0]?.tools[0]?.status).toBe("succeeded");
     expect(replayedTiming?.totalLlmMs).toBeGreaterThanOrEqual(15);
     expect(replayedTiming?.totalToolsMs).toBeGreaterThanOrEqual(15);
-  });
+  }, 30_000); // the test itself waits up to 8 s for the child process, more than Bun's default 5 s
 });

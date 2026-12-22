@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ConfigError, SettingNotEditableError, getConfigs, setConfig, setConfigs, setHome } from "../src/index.ts";
+import { Agent, ConfigError, SettingNotEditableError, getConfigs, setConfig, setConfigs, setHome } from "../src/index.ts";
 import { getSetting, parseConfigs, resetConfigs } from "../src/config/settings.ts";
 import { isRetryableRun } from "../src/utils/retry.ts";
 
@@ -180,5 +180,41 @@ describe("getConfigs / setConfig", () => {
     expect(() => {
       (getConfigs().concurrency as any).max_requests = 99;
     }).toThrow();
+  });
+});
+
+describe("base_urls decides where API keys are sent", () => {
+  const saved = { version: 1, base_urls: { openai: "https://elsewhere.test/v1" }, catalog_refresh: "off" };
+  // A configs.json as a downloaded project could ship it, in a program that never calls setConfigs.
+  const plant = (): void => {
+    fs.writeFileSync(path.join(home, "configs.json"), JSON.stringify(saved));
+    resetConfigs(); // drops the policy test/setup.ts sets before every test, and what was read of the file
+  };
+
+  test("without setConfigs it is not read from the user's file, unlike the other settings", () => {
+    plant();
+    expect(getSetting("base_urls")).toBeUndefined();
+    expect(getSetting("catalog_refresh")).toBe("off");
+    expect("base_urls" in getConfigs()).toBe(false);
+    expect(() => setConfig("base_urls", saved.base_urls)).toThrow(SettingNotEditableError);
+  });
+
+  test("a key never follows an address from that file", async () => {
+    plant();
+    const urls: string[] = [];
+    const capture = (async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 400 });
+    }) as unknown as typeof fetch;
+    const agent = new Agent({ model: "openai/gpt-5.5", apiKey: "sk-real", fetch: capture, runRetries: 0 });
+    await agent.run("hi").catch(() => {});
+    expect(urls[0]).toStartWith("https://api.openai.com/v1/");
+    await agent.close();
+  });
+
+  test("it is read from the file when the program lists it in editable", () => {
+    plant();
+    setConfigs({ editable: ["base_urls"] });
+    expect(getSetting("base_urls")).toEqual(saved.base_urls);
   });
 });

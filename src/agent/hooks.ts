@@ -4,7 +4,8 @@
  */
 import type { AgentHooks, HookContext } from "../types/agent.ts";
 import type { ContentPart, Message } from "../types/message.ts";
-import { ConfigError } from "../types/errors.ts";
+import { ConfigError, abortErrorFor } from "../types/errors.ts";
+import { raceAbort } from "../utils/abort.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { getModelFromCatalog } from "../models/catalog.ts";
 import { findInvalidMessage } from "../session/store.ts";
@@ -58,6 +59,11 @@ export function hookContext(
   };
 }
 
+// The abort a run fails with when it stops while one of these hooks is still working.
+function stoppedWaiting(ctx: HookContext): Error {
+  return ctx.signal ? abortErrorFor(ctx.signal, "Aborted while a hook was running") : new Error("Aborted");
+}
+
 /** Runs `beforeRequest` on a shallow copy of the history: the system prompt to send, the hook's own `messages` for this turn (unset = the history), and a checked `history` that should replace the saved one. */
 export async function applyBeforeRequest(
   hooks: AgentHooks | undefined,
@@ -65,7 +71,9 @@ export async function applyBeforeRequest(
   context: { systemPrompt?: string; messages: Message[] }
 ): Promise<{ systemPrompt?: string; messages?: Message[]; history?: Message[] }> {
   if (!hooks?.beforeRequest) return { systemPrompt: context.systemPrompt };
-  const decision = await hooks.beforeRequest([...context.messages], ctx);
+  const decision = await raceAbort(Promise.resolve(hooks.beforeRequest([...context.messages], ctx)), ctx.signal, () =>
+    stoppedWaiting(ctx)
+  );
   if (!decision) return { systemPrompt: context.systemPrompt };
   if (decision.messages !== undefined && !Array.isArray(decision.messages))
     throw new ConfigError("[Agent Accelerator] The beforeRequest hook must return { messages: Message[] } (an array).");
@@ -94,7 +102,7 @@ export async function applyOnYield(
   turn: { text: string; thinking?: string; turns: number }
 ): Promise<string | ContentPart[] | undefined> {
   if (!hooks?.onYield) return undefined;
-  const decision = await hooks.onYield(turn, ctx);
+  const decision = await raceAbort(Promise.resolve(hooks.onYield(turn, ctx)), ctx.signal, () => stoppedWaiting(ctx));
   if (!decision || decision.continue === undefined) return undefined;
   const next = decision.continue;
   if (!(typeof next === "string" ? next.trim() : Array.isArray(next) && next.length > 0))

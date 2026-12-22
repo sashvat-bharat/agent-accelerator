@@ -1,7 +1,7 @@
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, ToolExecutionContext } from "../types/tool.ts";
 import type { ToolAttemptTiming, ToolCallStatus, ToolCallTimingTrace } from "../types/timing.ts";
 import { elapsedSince, monotonicNowMs, roundDurationMs } from "../session/timing.ts";
-import { noop } from "../utils/noop.ts";
+import { raceAbort } from "../utils/abort.ts";
 import { makeMediaPart, mediaValueOf } from "../utils/media-part.ts";
 import { setOwn, toJsonSafe } from "../utils/serialization.ts";
 import { ConfigError } from "../types/errors.ts";
@@ -502,20 +502,8 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-// Settles with `work`, or rejects "Tool execution aborted" the moment `signal` aborts, without waiting for a tool that never looks at its signal (it finishes in the background, its result is dropped); in: executeAttempt, out: the attempt's result or error.
-function raceAbort<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return work;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error("Tool execution aborted"));
-    if (signal.aborted) {
-      work.catch(noop); // the abandoned tool may still fail later: nobody listens
-      onAbort();
-      return;
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
+// What an abandoned tool wait fails with.
+const stopped = (): Error => new Error("Tool execution aborted");
 
 // One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), and calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends; in: runSingle, out: the tool's result or a thrown timeout/abort.
 async function executeAttempt(
@@ -531,7 +519,7 @@ async function executeAttempt(
     if (onSettled) running.then(onSettled, onSettled);
     return running;
   };
-  if (!isTimerDelay(timeoutMs)) return raceAbort(start(context), context.signal); // off: unset, 0, Infinity, or longer than a timer can wait
+  if (!isTimerDelay(timeoutMs)) return raceAbort(start(context), context.signal, stopped); // off: unset, 0, Infinity, or longer than a timer can wait
   return executeWithTimeout(start, context, timeoutMs);
 }
 
@@ -561,7 +549,7 @@ async function executeWithTimeout(
         reject(makeTimeoutError());
       }, timeoutMs);
     });
-    const result = await Promise.race([raceAbort(start(executionContext), context.signal), timeout]);
+    const result = await Promise.race([raceAbort(start(executionContext), context.signal, stopped), timeout]);
     // A resolved promise can beat a timer callback even when the event loop
     // has already crossed the deadline. Enforce the wall-clock deadline too.
     if (nowMs() - startedAt >= timeoutMs) {
@@ -767,7 +755,8 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         try {
           decision = await raceAbort(
             Promise.resolve(hooks.beforeTool({ id: call.id, name: resolved.name, arguments: callArguments }, hookCtx)),
-            signal
+            signal,
+            stopped
           );
         } catch (hookError) {
           if (signal?.aborted) {

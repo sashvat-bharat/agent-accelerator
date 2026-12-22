@@ -2,7 +2,7 @@ import { z } from "zod";
 import { noop } from "../utils/noop.ts";
 import { tool } from "../tools/tool.ts";
 import type { ToolDefinition } from "../types/tool.ts";
-import type { AgentResponse, SubAgentExecutionMetadata, SubAgentStep } from "../types/response.ts";
+import type { SubAgentExecutionMetadata, SubAgentStep } from "../types/response.ts";
 import type { RunTimingTrace } from "../types/timing.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { ToolCallRecord } from "../types/tool.ts";
@@ -18,6 +18,7 @@ import { newRunId } from "../utils/session.ts";
 import { newTurnId } from "../utils/session.ts";
 import { sanitizeToolName, createLiveWorker } from "./worker.ts";
 import type { WorkerRegistry } from "./workers.ts";
+import { WorkerRun } from "./worker-run.ts";
 import type { UsageLimit } from "./usage-limit.ts";
 
 /** Builds a random child session id that fits the 64-char provider limit, embedding a hash of the parent when it must be cut; in: a parent id + tag from scheduled runs and from each call of a fixed worker, out: the worker's session id. */
@@ -571,6 +572,8 @@ export function chargeBudgetUsage(parentAgent: Agent, usage: unknown): BudgetSta
  */
 export function reserveSpawn(parentAgent: Agent, count = 1): BudgetState {
   const state = ensureBudgetState(parentAgent);
+  // From code, outside any run and with nothing left out, an earlier run's time limit does not apply.
+  if (!parentAgent.isBusy && !parentAgent.awaitsSubagents()) state.startedAtMs = nowMs();
   const budget = readBudget(parentAgent);
   const next = state.spawned + Math.max(0, Math.floor(count));
   if (budget?.maxTotalSubagents !== undefined && next > budget.maxTotalSubagents) {
@@ -654,6 +657,7 @@ export function agentToTool(
             role: agentInstance.description,
             task,
             callId: ctx?.toolCallId,
+            sessionId: ctx?.sessionId,
             onSubagentEvent: ctx?.onSubagentEvent,
           });
           const bg = {
@@ -719,17 +723,23 @@ export function agentToTool(
             : agentInstance;
         if (worker !== agentInstance && opts?.chat) worker.chat = opts.chat; // this call counts into the parent chat's cap
         if (worker !== agentInstance) worker.workerLineage = { runId: callRunId, rootRunId: runIds.rootRunId }; // for the workers it starts
+        // Its own sub-agents answer into it: the call ends with the answer it gives after reading theirs.
+        const collected = typeof worker.onWake === "function" ? new WorkerRun(worker) : undefined;
         const workerStream = worker.stream(task, {
           signal: ctx?.signal,
           sessionId: subSessionId,
           onTurn: live.onWorkerTurn,
         });
         const detachWorkerListeners = live.attachToStream(workerStream);
-        let response: AgentResponse;
+        collected?.add(workerStream.result());
+        let response: WorkerRunResult;
+        let failed = true;
         try {
-          response = await workerStream.result();
-          await worker.workers.waitAll();
+          if (collected) response = (await collected.settle(ctx?.signal)) ?? (await workerStream.result());
+          else response = await workerStream.result();
+          failed = false;
         } finally {
+          collected?.close(failed);
           try {
             detachWorkerListeners();
           } catch {

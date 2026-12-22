@@ -304,6 +304,8 @@ export interface BackgroundWakeInfo {
   status: "completed" | "failed";
   /** Additional background task ids coalesced into this wake turn when multiple workers settled together. */
   taskIds: string[];
+  /** The session the wake turn runs in: the one whose run started the sub-agents. Show the reply to that session. */
+  sessionId: string;
 }
 
 /** Listener notified synchronously when an automatic background wake-up stream starts on an idle agent. */
@@ -362,7 +364,7 @@ export interface MidSessionConfig {
   whenBusy?: MidSessionMode;
   /** Max queued (follow-up) requests buffered while busy. Extra `queue()` calls throw. Defaults to 20. */
   maxQueued?: number;
-  /** Max steer prompts buffered for the active run. Extra `steer()` calls throw. Defaults to 20. */
+  /** Max steer prompts buffered for the active run. Extra `steer()` calls throw. Sub-agent results do not count. Defaults to 20. */
   maxSteers?: number;
 }
 
@@ -504,9 +506,9 @@ export interface Budget {
   maxCostUsd?: number;
   /** Maximum total tokens across this agent + spawned workers. */
   maxTotalTokens?: number;
-  /** Maximum wall/monotonic duration in ms since budget tracking started. */
+  /** Maximum duration in ms of one piece of work: the run, its sub-agents and the turns that read their answers. */
   maxDurationMs?: number;
-  /** Maximum total dynamic sub-agents spawned in one run (`subagents` tool or `agent.workers.spawn`). */
+  /** Maximum sub-agents started in one piece of work: fixed `subagents`, the `subagents` tool or `agent.workers.spawn`. */
   maxTotalSubagents?: number;
 }
 

@@ -29,6 +29,8 @@ export interface BackgroundTaskRecord {
   workerSessionId: string;
   callId?: string;
   parentRunId?: string;
+  /** Set when a named session's run started the task: its result goes to that session only. */
+  sessionId?: string;
   task: string;
   instructions?: string;
   tools?: string[];

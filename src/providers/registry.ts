@@ -2,7 +2,8 @@ import { ConfigError } from "../types/errors.ts";
 import type { Provider, ProviderId, ModelSpec } from "../types/model.ts";
 import type { ThinkingLevel } from "../types/core.ts";
 import { OpenAICompatibleChatProvider } from "./openai-compat.ts";
-import { getModelFromCatalog } from "../models/catalog.ts";
+import { getModelFromCatalog, getModelSource } from "../models/catalog.ts";
+import { getShardModels } from "../models/catalog-cache.ts";
 import { getEnv } from "../utils/env.ts";
 import { baseUrlSetting } from "../config/settings.ts";
 import { GoogleInteractionsProvider } from "./google.ts";
@@ -60,6 +61,11 @@ export function ensureCustomProvider(
   opts?: { baseUrl?: string; apiKey?: string; name?: string }
 ): Provider {
   const id = normalizeProviderPrefix(prefix) as ProviderId;
+  if (!id || id.includes("/")) {
+    throw new ConfigError(
+      `[Agent Accelerator] "${prefix.slice(0, 80)}" is not a provider prefix: it must be a name with no "/", such as "groq".`
+    );
+  }
   if (FIRST_CLASS.has(id.toLowerCase())) {
     if (opts?.baseUrl !== undefined || opts?.apiKey !== undefined) {
       throw new ConfigError(
@@ -124,13 +130,39 @@ interface ResolvedModel {
  * @example `const { provider, modelId } = resolveModel("openai/gpt-5.5");`
  */
 export function resolveModel(model: string | ModelSpec): ResolvedModel {
-  const resolved = resolveModelUnchecked(model);
+  return resolveAgentModel(model, {});
+}
+
+// Local model servers that name models `name:tag`: a tagged model under one of these is never an OpenRouter id.
+const LOCAL_PREFIXES: ReadonlySet<string> = new Set(["custom", "ollama", "lmstudio", "llamacpp", "vllm", "localai"]);
+
+/** The address and keys a caller brings itself: they say a `prefix/model:tag` may name its own server. Internal. */
+export interface OwnConnection {
+  apiKey?: string;
+  baseUrl?: string;
+  env?: Record<string, string | undefined>;
+}
+
+// True when an unprefixed `scope/model:variant` is an OpenRouter id and not a tagged model of the caller's own server; in: resolveModelUnchecked, out: a boolean.
+function isOpenRouterScope(modelStr: string, prefix: string, own: OwnConnection): boolean {
+  if (LOCAL_PREFIXES.has(prefix) || own.baseUrl || baseUrlSetting(prefix)) return false;
+  const envName = prefix.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+  if ([`${envName}_API_KEY`, `${envName}_BASE_API_KEY`].some((name) => own.env?.[name] || getEnv(name))) return false;
+  // A key alone may be an OpenRouter key written in code: it goes there only for a model OpenRouter really lists.
+  if (!own.apiKey) return true;
+  const listed = Object.hasOwn(getShardModels("openrouter") ?? {}, modelStr);
+  return listed || getModelSource("openrouter", modelStr) === "override";
+}
+
+/** {@link resolveModel} for an Agent, which may bring its own address or key. Internal. */
+export function resolveAgentModel(model: string | ModelSpec, own: OwnConnection): ResolvedModel {
+  const resolved = resolveModelUnchecked(model, own);
   assertModelAllowed(resolved.provider.id, resolved.modelId); // the program's list (`setModels`), when it set one
   return resolved;
 }
 
 /** Same routing as {@link resolveModel} without the allowed-models check: for code that only needs to know WHERE a model goes (provider matching, early checks that report their own error). */
-export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel {
+export function resolveModelUnchecked(model: string | ModelSpec, own: OwnConnection = {}): ResolvedModel {
   if (!model || (typeof model === "string" && !model.trim())) {
     throw new ConfigError(
       "[Agent Accelerator] No model specified. Pass 'model' in the Agent configuration, or set a default list with setModels() or a saved choice with setModel()."
@@ -164,6 +196,11 @@ export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel 
     const parts = modelStr.split("/");
     const providerPrefix = canonicalProvider(parts[0] ?? ""); // `Gemini/x` and `OpenAI/x` route like `google/x` and `openai/x`
     const remainingModel = parts.slice(1).join("/");
+    if (!providerPrefix || !remainingModel) {
+      throw new ConfigError(
+        `[Agent Accelerator] "${modelStr.slice(0, 80)}" is not a model name: write "provider/model", with both parts.`
+      );
+    }
 
     // 1. A first-class prefix always routes to its own adapter.
     if (NATIVE.has(providerPrefix)) {
@@ -175,14 +212,8 @@ export function resolveModelUnchecked(model: string | ModelSpec): ResolvedModel 
       return { provider: p, modelId: remainingModel, modelSpec: spec as ModelSpec };
     }
 
-    // 2. A scoped OpenRouter id without the prefix (`scope/model:variant`), unless the scope is a configured custom prefix.
-    const envName = providerPrefix.toUpperCase().replace(/[^A-Z0-9]/g, "_");
-    const hasDedicatedEnv = !!(
-      baseUrlSetting(providerPrefix) ||
-      getEnv(`${envName}_API_KEY`) ||
-      getEnv(`${envName}_BASE_API_KEY`)
-    );
-    if (parts.length === 2 && modelStr.includes(":") && !hasDedicatedEnv) {
+    // 2. A scoped OpenRouter id without the prefix (`scope/model:variant`), unless the scope is the caller's own server.
+    if (parts.length === 2 && modelStr.includes(":") && isOpenRouterScope(modelStr, providerPrefix, own)) {
       const p = getProvider("openrouter");
       const spec = p.getModel(modelStr) || tryCatalogLookup("openrouter", modelStr);
       return { provider: p, modelId: modelStr, modelSpec: spec as ModelSpec };

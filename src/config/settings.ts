@@ -8,7 +8,8 @@
  * `{ "values": { "usage_limit": { "max_cost_usd": 5 }, "concurrency": { "max_requests": 8 } }, "editable": ["concurrency"] }`
  * Every setting is `hidden` unless its key is listed in `editable`. A hidden setting only ever has the developer's value.
  * An editable one has the user's value when they set one, else the developer's value, else the built-in default.
- * With no `setConfigs` call at all there is no developer policy: every setting is editable.
+ * With no `setConfigs` call at all there is no developer policy: every setting is editable except `base_urls`, which
+ * decides where API keys are sent and so is read from the user's file only when the program lists it in `editable`.
  *
  * The user's values live in `<home>/configs.json` (see `user-file.ts`): `setConfig` saves there, and a hand edit is read
  * the next time the process starts (or the home changes). A value in the file that is unknown, invalid or for a hidden
@@ -280,11 +281,11 @@ function userValues(): Map<SettingKey, unknown> {
     }
     const k = key as SettingKey;
     if (!isEditable(k)) {
-      warnOnce(
-        "config.file_ignored_key",
-        `${at}: "${key}" is not editable in this program, so the value in the file is ignored.`,
-        { key, reason: "hidden" }
-      );
+      const why = needsListing(k) ? `it ${NEEDS_LISTING}` : "it is not editable in this program";
+      warnOnce("config.file_ignored_key", `${at}: the value of "${key}" in the file is ignored: ${why}.`, {
+        key,
+        reason: "hidden",
+      });
       continue;
     }
     const r = checkValue(k, raw);
@@ -301,9 +302,17 @@ function userValues(): Map<SettingKey, unknown> {
   return values;
 }
 
-// True when the end user may change this setting: always without a developer policy, else only when listed in `editable`; in: getConfigs, setConfig and the readers, out: a boolean.
+// Why `base_urls` is closed without a developer policy, for the two messages that say so.
+const NEEDS_LISTING = "decides where API keys are sent, so the program must list it in `editable` (setConfigs)";
+
+// True for a setting that a `configs.json` found in the working folder must not be able to change on its own; in: the messages, out: a boolean.
+function needsListing(key: SettingKey): boolean {
+  return !policy && key === "base_urls";
+}
+
+// True when the end user may change this setting: listed in `editable`, or, without a developer policy, any setting but `base_urls`; in: getConfigs, setConfig and the readers, out: a boolean.
 function isEditable(key: SettingKey): boolean {
-  return !policy || policy.editable.includes(key);
+  return policy ? policy.editable.includes(key) : key !== "base_urls";
 }
 
 /** The value of one setting as the SDK reads it, or `undefined` for "built-in default": a hidden setting has only the developer's value; an editable one the user's, else the developer's. Internal. */
@@ -333,7 +342,7 @@ export function setConfig(key: string, value: unknown): void {
   if (!isEditable(k))
     throw new SettingNotEditableError(
       key,
-      `[Agent Accelerator] Setting "${key}" is not editable: the program keeps it hidden.`
+      `[Agent Accelerator] Setting "${key}" is not editable: ${needsListing(k) ? `it ${NEEDS_LISTING}` : "the program keeps it hidden"}.`
     );
   if (value === null || value === undefined) {
     saveUserFile((f) => void delete f.settings[k]);

@@ -5,6 +5,7 @@
  * the interaction: an error after it finished (a 1080p or 4K clip whose file wait or download failed) carries its id, and this
  * function reads the interaction again and downloads its clip.
  */
+import { adapterModelId } from "../utils/provider-name.ts";
 import { getVideoModel, unsupportedVideoModelReason } from "../models/video-models.ts";
 import { ensureOpenRouterVideoModels } from "../models/openrouter-videos.ts";
 import { assertModelAllowed } from "../config/models.ts";
@@ -61,7 +62,7 @@ export async function resumeVideo(opts: ResumeVideoOptions): Promise<VideoResult
   const res = await withAbortGrace(
     () =>
       provider.resumeVideo!(
-        def.id,
+        adapterModelId(def.provider, def.id),
         {
           jobId: opts.jobId.trim(),
           deadlineMs,

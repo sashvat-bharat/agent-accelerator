@@ -9,9 +9,11 @@ A sub-agent is a helper agent that a parent hands a task to. While one runs, the
 1. **Non-blocking start:** When the main agent calls a fixed worker tool or `subagents({ command: "spawn", ... })`, the SDK starts the worker in the background and immediately returns a launch message with the worker id and task id.
 2. **Continuous user chat + mid-run steering:** The main agent replies to the user right away. While workers run, the user can keep chatting with the main agent or redirect running workers mid-turn (`steer`).
 3. **Automatic delivery and idle wake-up:**
-   - If the main agent is busy mid-turn when a worker settles, the SDK injects the result into its `steerInbox` for the next turn boundary.
+   - If the main agent is busy mid-turn when a worker settles, the SDK injects the result into its `steerInbox` for the next turn boundary. Results do not count toward `maxSteers`. If the run ends before taking one, it gets a wake turn of its own, or joins the next waiting prompt's run.
+   - A result stays in the history even when the run it joined fails and `onFailure` rolls the run back. It is marked delivered only once the history holding it is saved, so a crash delivers it again instead of losing it.
    - If the main agent is idle, the SDK automatically coalesces completed deliveries and wakes it with `onWake` / `agent.onWake(...)`.
    - Call `await agent.waitForIdle()` to wait for active runs, background sub-agents, and automatic wake turns to finish.
+   - A result only goes to the session that started the worker (the `sessionId` run option). The wake turn runs in that session and `info.sessionId` names it, so show the reply there. While another session's run is active the result waits for it to end. A named session lives in memory, so its pending results are dropped after a restart.
 4. **Prompt-cache preservation:** System prompts and tool lists never mutate per turn, earlier `tool_call` / `started in background` messages stay append-only, and Google Interactions `previous_interaction_id` chains stay intact.
 5. **How long it took:** the run that writes the final answer is short, so `res.timing.durationMs` under it would hide the minutes the sub-agents worked. `res.timing.work.durationMs` is the whole time from the first prompt (see [Worked for](usage-and-cost.md#worked-for-the-whole-time-of-a-task)).
 
@@ -147,6 +149,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 - Set a whole number of 1 or more to limit it. `1` keeps workers flat.
 - A worker that has levels left gets its own `subagents` tool. Its children get only tools that the worker itself was granted.
 - Each level is saved inside the one above it, so a restart rebuilds the whole tree.
+- A worker's task ends only after the workers it started have answered and it has read their answers, so the answer you get is its last one. This holds for dynamic workers, fixed sub-agents and `agentToTool`. Until then the worker counts as busy: `steer` reaches it, and cancelling it cancels the workers it started.
 
 **Spending.** `workerBudget: { maxCostUsd?, maxTotalTokens? }` caps each worker's own run.
 - A spawn or a message is one run. The usage of the worker's own workers counts toward it.
@@ -156,7 +159,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 
 **Other limits.**
 - `maxSpawn` caps the open dynamic workers at once (active fixed calls do not consume `maxSpawn`). Close one to open another.
-- `budget.maxTotalSubagents` counts the spawns in one run. A spawn that was refused, or whose worker could not be made, does not count.
+- `budget.maxTotalSubagents` counts the sub-agents started in one piece of work, fixed ones included (see [Limits and retries](limits-and-retries.md#what-is-limited-by-default)). A spawn that was refused, or whose worker could not be made, does not count.
 - Workers use the parent's key, `baseUrl` and `headers` only when both models name the same provider (`gemini/` and `google/` count as one, and a model object counts by its `provider`). A model written without a provider gets none of them. They inherit limits, retry, env, fetch, `googleTier`, `fileAccess`, `captureRaw` and `hooks`.
 - Workers started with the `subagents` tool and `agent.workers` have no timeouts.
 - A missing worker model throws `SubAgentModelError`. Set `dynamicSubagents.model`, or a default worker model with `setModels` and `setSubAgentModel`.

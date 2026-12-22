@@ -87,6 +87,7 @@ Only `model` and `prompt` are required (the prompt may be up to 32,000 character
 `await image.edit("Make it night")` changes a picture and returns a new `ImageResult`.
 
 - It uses the model and the connection settings (key, endpoint, headers, `fetch`, retry, timeout) of the call that made the picture. Pass options to override them, including `model`.
+- The key, endpoint and headers belong to their provider. With a `model` from another provider they are not carried over: that provider's own key is used, or pass `apiKey`.
 - Nothing else carries over, so ask again for a ratio, size, quality or `n`.
 - On the same Google model, the call continues the stored conversation. The model remembers the picture, and edits chain.
 - On any other model, including a different Google model, the picture is sent as the first reference image and counts against the model's reference limit.

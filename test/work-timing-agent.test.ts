@@ -473,17 +473,18 @@ describe("the work span of an agent", () => {
     const host: BackgroundWakeHost = {
       sessionId: "s",
       isClosed: false,
-      isWorker: false,
+      takesResults: true,
       prompts: DEFAULT_PROMPTS,
-      hasActiveDefaultRun: false,
+      activeRunSession: undefined,
       backgroundStore: () => undefined,
       injectBusyCompletion: () => false,
+      saveNow: () => true,
       startWakeTurn: () => ({ result: () => Promise.resolve({}) }) as never,
     };
     const controller = new BackgroundWakeController(host);
     expect(controller.hasQueuedDelivery()).toBe(false);
     controller.deliverItems([
-      { taskId: "t1", workerId: "w1", workerName: "w", kind: "dynamic", status: "completed", message: "m", metadata: {} as never },
+      { taskId: "t1", workerId: "w1", workerName: "w", kind: "dynamic", status: "completed", message: "m", metadata: {} as never, sessionId: "s" },
     ]);
     expect(controller.hasQueuedDelivery()).toBe(true); // queued for the next microtask
     await sleep(5);

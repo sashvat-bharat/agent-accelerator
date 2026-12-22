@@ -202,6 +202,9 @@ export function usageLine(t: UsageTotals): UsageLine {
   };
 }
 
+/** How many counted runs a fixed worker remembers: only one whose task may still be open can matter. */
+export const MAX_COUNTED_RUNS = 200;
+
 /** One worker in the usage tree, with raw totals (the report turns them into lines). */
 export interface UsageNode {
   id: string;
@@ -211,6 +214,8 @@ export interface UsageNode {
   status: "open" | "closed" | "fixed";
   totals: UsageTotals;
   workers: UsageNode[];
+  /** A fixed worker's runs already added to `totals`, so a run finished again after a crash is not added twice. */
+  runs?: string[];
 }
 
 /** An agent or worker line of a {@link UsageReport}. */
@@ -264,6 +269,7 @@ export function readFixedUsage(saved: unknown): UsageNode[] {
       if (!id) continue;
       const status: UsageNode["status"] = n["status"] === "open" || n["status"] === "fixed" ? n["status"] : "closed";
       const role = text(n["role"], "");
+      const runs = Array.isArray(n["runs"]) ? n["runs"].filter((r): r is string => typeof r === "string") : [];
       out.push({
         id,
         name: text(n["name"], id),
@@ -272,6 +278,7 @@ export function readFixedUsage(saved: unknown): UsageNode[] {
         status,
         totals: readUsage(n["totals"]),
         workers: read(n["workers"], depth + 1),
+        ...(runs.length > 0 ? { runs: runs.slice(-MAX_COUNTED_RUNS).map((r) => r.slice(0, 200)) } : {}),
       });
     }
     return out;

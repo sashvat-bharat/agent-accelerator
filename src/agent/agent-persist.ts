@@ -36,10 +36,10 @@ export function persistNow(agent: Agent): void {
   });
 }
 
-/** Writes the session now (journal sync in folder mode, else a snapshot file); a failure goes to `persist.onPersistError` and never throws; in: `Agent.doPersist`, out: files on disk. */
-export function doPersist(agent: Agent): void {
+/** Writes the session now (journal sync in folder mode, else a snapshot file); a failure goes to `persist.onPersistError`, never throws and returns false; in: `Agent.doPersist`, out: files on disk. */
+export function doPersist(agent: Agent): boolean {
   const cfg = agent.persistConfig;
-  if (!cfg || !shouldPersist(agent)) return;
+  if (!cfg || !shouldPersist(agent)) return true;
   try {
     if (cfg.dir) journalFor(agent, cfg.dir).sync(agent);
     else if (cfg.file) saveSessionFile(cfg.file, agent, null);
@@ -49,5 +49,7 @@ export function doPersist(agent: Agent): void {
     } catch {
       // why: your `onPersistError` callback must never break the run.
     }
+    return false;
   }
+  return true;
 }

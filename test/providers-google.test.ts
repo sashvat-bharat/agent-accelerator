@@ -1510,6 +1510,78 @@ describe("Gemini 4 long decode through background interactions (long-decode.md, 
     expect(calls).toContain("POST https://generativelanguage.googleapis.com/v1beta/interactions/v1_bg/cancel");
   });
 
+  // A provider whose background job never gets past `broken`: what the status check or the resume answers with.
+  const givingUp = (create: () => Response, broken: () => Response) => {
+    const calls: string[] = [];
+    (globalThis as any).fetch = async (u: unknown, req: any) => {
+      calls.push(`${req.method} ${String(u).replace(/^.*\/v1beta/, "")}`);
+      if (String(u).endsWith("/cancel")) return reply({ id: "v1_up", status: "cancelled" });
+      return req.method === "POST" ? create() : broken();
+    };
+    const cancelled = async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return calls.filter((c) => c === "POST /interactions/v1_up/cancel").length;
+    };
+    return { calls, cancelled };
+  };
+  const once = { ...LONG, maxRetries: 0 };
+  const ask = { messages: [{ role: "user" as const, content: "Prove it" }] };
+
+  it("cancels the background job when it gives up on the status checks", async () => {
+    for (const status of [503, 404]) {
+      const job = givingUp(
+        () => reply({ id: "v1_up", status: "queued" }),
+        () => new Response('{"error":{"message":"down"}}', { status })
+      );
+      await expect(fast().generate("gemini-4-argon", ask, once)).rejects.toThrow();
+      expect(await job.cancelled()).toBe(1);
+    }
+  });
+
+  it("cancels the background job when its stream cannot be resumed", async () => {
+    const created = () => sseReply(['data: {"interaction":{"id":"v1_up","status":"in_progress"},"event_type":"interaction.created","event_id":"evt_1"}', "", ""]);
+    const endings: Array<() => Response> = [
+      () => sseReply([""]), // every resume brings nothing: the reconnects run out
+      () => new Response('{"error":{"message":"down"}}', { status: 503 }),
+      () => sseReply(['data: {"error":{"message":"boom","code":"internal"},"event_type":"error"}', "", ""]),
+    ];
+    for (const broken of endings) {
+      const job = givingUp(created, broken);
+      await expect(fast().stream("gemini-4-argon", ask, once).result()).rejects.toThrow();
+      expect(await job.cancelled()).toBe(1);
+    }
+  });
+
+  it("keeps a background stream's job when one resume fails and the next one works", async () => {
+    let resumes = 0;
+    const job = givingUp(
+      () => sseReply(['data: {"interaction":{"id":"v1_up","status":"in_progress"},"event_type":"interaction.created","event_id":"evt_1"}', "", ""]),
+      () =>
+        ++resumes === 1
+          ? new Response('{"error":{"message":"down"}}', { status: 503 })
+          : sseReply([
+              'data: {"index":0,"step":{"type":"model_output"},"event_type":"step.start","event_id":"evt_2"}',
+              "",
+              'data: {"index":0,"delta":{"text":"done","type":"text"},"event_type":"step.delta","event_id":"evt_3"}',
+              "",
+              'data: {"interaction":{"id":"v1_up","status":"completed"},"event_type":"interaction.completed","event_id":"evt_4"}',
+              "",
+              "",
+            ])
+    );
+    expect((await fast().stream("gemini-4-argon", ask, once).result()).text).toBe("done");
+    expect(await job.cancelled()).toBe(0);
+  });
+
+  it("cancels a job that a stream request was answered with while still running", async () => {
+    const job = givingUp(
+      () => new Response('{"id":"v1_up","status":"in_progress"}', { status: 200, headers: { "Content-Type": "application/json" } }),
+      () => reply({})
+    );
+    await expect(fast().stream("gemini-4-argon", ask, once).result()).rejects.toThrow();
+    expect(await job.cancelled()).toBe(1);
+  });
+
   it("resumes a dropped background stream from the last event_id and reads it to the end", async () => {
     const urls: string[] = [];
     (globalThis as any).fetch = async (u: unknown) => {

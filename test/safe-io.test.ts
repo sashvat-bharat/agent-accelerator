@@ -12,7 +12,7 @@ import {
   setHostLookup,
 } from "../src/utils/safe-io.ts";
 import { normalizeMediaInput } from "../src/utils/media.ts";
-import { SecurityPolicyError } from "../src/types/errors.ts";
+import { SecurityPolicyError, ValidationError } from "../src/types/errors.ts";
 import { Agent } from "../src/index.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
@@ -112,6 +112,43 @@ describe("local path containment", () => {
       agent.run([{ type: "text", text: "describe" }, { type: "image", image: "/etc/hostname" }] as any)
     ).rejects.toThrow(/outside the allowed fileAccess roots/);
     expect(called).toBe(false);
+  });
+
+  it("follows a link the way the file read does, so link/.. cannot reach outside the roots", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "accel-dotdot-"));
+    const root = path.join(base, "root");
+    fs.mkdirSync(root);
+    fs.mkdirSync(path.join(base, "outside", "deep"), { recursive: true });
+    fs.writeFileSync(path.join(base, "outside", "secret.txt"), "secret");
+    fs.writeFileSync(path.join(root, "secret.txt"), "decoy");
+    fs.symlinkSync(path.join(base, "outside", "deep"), path.join(root, "link"));
+    const trick = `${root}/link/../secret.txt`; // as text it is root/secret.txt, the read opens outside/secret.txt
+    expect(fs.readFileSync(trick, "utf8")).toBe("secret");
+    await expect(assertPathAllowed(trick, [root])).rejects.toThrow(SecurityPolicyError);
+    await assertPathAllowed(path.join(root, "secret.txt"), [root]);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it("allows a file whose name starts with two dots", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "accel-dots-"));
+    fs.writeFileSync(path.join(root, "..notes.txt"), "x");
+    await assertPathAllowed(path.join(root, "..notes.txt"), [root]);
+    await expect(assertPathAllowed(path.join(root, ".."), [root])).rejects.toThrow(SecurityPolicyError);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("never reads a data: string as a file path, since the roots check treats it as inline data", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "accel-data-"));
+    fs.mkdirSync(path.join(base, "data:"));
+    fs.writeFileSync(path.join(base, "secret.txt"), "secret");
+    const cwd = process.cwd();
+    process.chdir(base); // "data:/../secret.txt" is now a real relative path to a file
+    try {
+      await expect(normalizeMediaInput("data:/../secret.txt")).rejects.toThrow(ValidationError);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

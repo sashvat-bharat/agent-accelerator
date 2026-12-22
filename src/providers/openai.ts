@@ -101,6 +101,7 @@ import {
   mapToolChoiceToOpenAI,
   noteProviderTurn,
   parseStreamedToolArguments,
+  argumentsUnlessCut,
   selectRawArguments,
   mapOutputToOpenAI,
   mapGenerationParamsToOpenAI,
@@ -569,7 +570,8 @@ function parseResponse(
         if (text) thinkingParts.push(text);
       }
     } else if (item.type === "function_call") {
-      const args = parseArguments(item.arguments);
+      const cut = response.status === "incomplete" ? "length" : "";
+      const args = argumentsUnlessCut(parseArguments(item.arguments), !!item.arguments, cut);
       toolCalls.push({
         id: item.id || item.call_id || newToolCallId(),
         callId: item.call_id,
@@ -1208,7 +1210,8 @@ export class OpenAIResponsesProvider implements Provider {
         const toolCalls: ToolCallRecord[] = [];
         // In output order: a call taken from the completed reply was added last but may come earlier.
         for (const [, c] of [...calls.entries()].sort(([a], [b]) => a - b)) {
-          const args = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const parsed = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const args = argumentsUnlessCut(parsed, !!(c.startArgs + c.deltaArgs).trim(), finishReason);
           const record: ToolCallRecord = {
             id: c.itemId || c.callId || newToolCallId(),
             callId: c.callId || undefined,

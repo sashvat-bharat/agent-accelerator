@@ -9,7 +9,7 @@ import type { Agent } from "./agent.ts";
 import { normalizeToolName } from "../tools/executor.ts";
 import { assertValidToolName } from "../tools/tool.ts";
 import { chosenModel, chosenSubAgentModel } from "../config/models.ts";
-import { resolveModelUnchecked } from "../providers/registry.ts";
+import { type OwnConnection, resolveModelUnchecked } from "../providers/registry.ts";
 import { ConfigError } from "../types/errors.ts";
 import { isRecord } from "../utils/guards.ts";
 
@@ -179,12 +179,12 @@ export function grantWorkerTools(
 }
 
 /** The provider a model goes to, only when the model names it: a `ModelSpec` by its own `provider`, a string or model helper by its `provider/` prefix (`gemini/` and `google/` both give "google"). A bare id is found through the catalog, which can change before the run, so it gives undefined, as does a model that cannot be resolved; in: `Agent.fromConfig` and the worker builders, out: their same-provider checks. */
-export function namedProviderOf(model: unknown): string | undefined {
+export function namedProviderOf(model: unknown, own?: OwnConnection): string | undefined {
   try {
-    if (isModelSpec(model)) return resolveModelUnchecked(model).provider.id;
+    if (isModelSpec(model)) return resolveModelUnchecked(model, own).provider.id;
     const named = typeof model === "string" ? model : (model as { model?: unknown } | null | undefined)?.model;
     if (typeof named !== "string" || !named.includes("/")) return undefined;
-    return resolveModelUnchecked(named).provider.id;
+    return resolveModelUnchecked(named, own).provider.id;
   } catch {
     return undefined;
   }
@@ -200,20 +200,23 @@ function resolveWorkerCredentials(
   },
   workerModel: unknown
 ): { apiKey?: string; baseUrl?: string; headers?: Record<string, string> } {
-  const parentProvider = namedProviderOf(parentAgent.modelStringOrSpec);
-  if (parentProvider === undefined || parentProvider !== namedProviderOf(workerModel)) return {};
+  // The worker's model is read with the parent's address too: a tagged model on the same server keeps it.
+  const parentProvider = namedProviderOf(parentAgent.modelStringOrSpec, parentAgent);
+  if (parentProvider === undefined || parentProvider !== namedProviderOf(workerModel, parentAgent)) return {};
   return { apiKey: parentAgent.apiKey, baseUrl: parentAgent.baseUrl, headers: parentAgent.customHeaders };
 }
 
 // Propagates compatible prompt-cache settings (`"implicit"` everywhere, explicit TTLs on matching providers) so steered workers keep high cache hit rates; in: worker builders, out: worker config `cache`.
 function resolveWorkerCache(
-  parentAgent: { modelStringOrSpec?: unknown; cache?: AgentConfig["cache"] },
+  parentAgent: { modelStringOrSpec?: unknown; cache?: AgentConfig["cache"]; apiKey?: string; baseUrl?: string },
   workerModel: unknown
 ): AgentConfig["cache"] | undefined {
   if (!parentAgent.cache) return undefined;
   if (parentAgent.cache === "implicit") return "implicit";
-  const parentProvider = namedProviderOf(parentAgent.modelStringOrSpec);
-  if (parentProvider !== undefined && parentProvider === namedProviderOf(workerModel)) return parentAgent.cache;
+  const parentProvider = namedProviderOf(parentAgent.modelStringOrSpec, parentAgent);
+  if (parentProvider !== undefined && parentProvider === namedProviderOf(workerModel, parentAgent)) {
+    return parentAgent.cache;
+  }
   return undefined;
 }
 

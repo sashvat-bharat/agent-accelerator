@@ -86,6 +86,8 @@ import {
   resolveCache,
   noteProviderTurn,
   parseStreamedToolArguments,
+  argumentsUnlessCut,
+  isCutOff,
   selectRawArguments,
   normalizeStructuredOutput,
   augmentSystemPromptWithStructuredOutput,
@@ -533,11 +535,12 @@ function parseMessage(
     else if (b.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
     else if (b.type === "tool_use") toolCalls.push(toolCallOf(b));
   }
-  // A reply that stopped on max_tokens may end inside its last tool_use block (docs: handling stop reasons): that call is
-  // incomplete, so it is marked truncated and never executed.
+  // A cut-off reply may end inside its last block (docs: handling stop reasons). A tool_use that is that block may be
+  // incomplete, so it is marked truncated, never executed and replayed as `{}`; anything after it shows it was finished.
+  const final = blocks[blocks.length - 1];
   const last = toolCalls[toolCalls.length - 1];
-  if (message.stop_reason === "max_tokens" && last)
-    last.arguments = { [TRUNCATED_ARGS_KEY]: last.rawArguments ?? "{}" };
+  const cut = isCutOff(mapStopReason(message.stop_reason)) && final?.type === "tool_use" ? last : undefined;
+  if (cut) cut.arguments = { [TRUNCATED_ARGS_KEY]: cut.rawArguments ?? "{}" };
   const finishReason =
     toolCalls.length > 0
       ? toolTurnFinishReason(mapStopReason(message.stop_reason), toolCalls)
@@ -554,7 +557,7 @@ function parseMessage(
     provider: "anthropic",
     raw,
     durationMs,
-    providerSteps: stepsOf(blocks),
+    providerSteps: stepsOf(cut && final ? [...blocks.slice(0, -1), { ...final, input: {} }] : blocks),
   };
 }
 
@@ -950,13 +953,16 @@ export class AnthropicMessagesProvider implements Provider {
         const toolCalls: ToolCallRecord[] = [];
         const calls: Array<{ startArgs: string; deltaArgs: string }> = [];
         const blocks: ResponseBlock[] = [];
-        for (const e of ordered) {
+        for (const [position, e] of ordered.entries()) {
           if (e.type === "text") blocks.push({ type: "text", text: e.text });
           else if (e.type === "thinking")
             blocks.push({ type: "thinking", thinking: e.thinking, signature: e.signature });
           else if (e.type === "redacted_thinking") blocks.push({ type: "redacted_thinking", data: e.data });
           else if (e.type === "tool_use") {
-            const args = parseStreamedToolArguments("", e.json);
+            // Cut off: a block that never closed, or the last block with no argument text, never got its arguments.
+            const arrived = e.done && (!!e.json.trim() || position < ordered.length - 1);
+            const parsed = parseStreamedToolArguments("", e.json);
+            const args = argumentsUnlessCut(parsed, arrived, mapStopReason(stopReason));
             const record: ToolCallRecord = {
               id: e.id || newToolCallId("toolu"),
               name: e.name || "unknown",

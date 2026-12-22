@@ -53,7 +53,7 @@ import { stripSchemaForGoogle } from "../tools/schema.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
 import { assertModalitiesSupported } from "./modalities.ts";
 import { badReplyError, interactionReplyProblem } from "./reply-guard.ts";
-import { withRetries, sleep } from "../utils/retry.ts";
+import { withRetries, sleep, isRetryableRun } from "../utils/retry.ts";
 import { shouldEchoSignature } from "../utils/headers.ts";
 import {
   newToolCallId,
@@ -103,6 +103,7 @@ import {
   lastProviderFor,
   noteProviderTurn,
   parseStreamedToolArguments,
+  argumentsUnlessCut,
   selectRawArguments,
   mapOutputToGoogle,
   mapGenerationParamsToGoogle,
@@ -203,7 +204,7 @@ const GOOGLE_MAX_INLINE_PDF_BYTES: number = 50 * 1024 * 1024;
 const GOOGLE_MAX_SYNC_OUTPUT_TOKENS = 65_536;
 // A background stream pauses between ~5K-token chunks; only this much silence counts as a dropped connection (docs: 15-20 min).
 const BACKGROUND_STREAM_STALL_MS = 15 * 60_000;
-// Reconnects in a row that bring no new event before a background stream gives up.
+// Status checks or reconnects in a row that bring nothing before a background job is given up (and cancelled).
 const BACKGROUND_MAX_RECONNECTS = 5;
 
 // True when a request needs Gemini 4 long decode (background); any other model above the limit fails before the network; in: model id + maxOutputTokens, out: buildBody, isLongRunning.
@@ -931,12 +932,14 @@ function parseInteraction(
       // Object args as-is; a JSON string is parsed (unparseable text becomes the
       // truncated marker); absent args mean a zero-argument call.
       const rawArgs: unknown = step.arguments;
-      const args =
+      const given =
         rawArgs && typeof rawArgs === "object" ? rawArgs : typeof rawArgs === "string" ? parseArguments(rawArgs) : {};
+      const cut = mapFinishReason(interaction.status);
+      const args = argumentsUnlessCut(given as Record<string, unknown>, !!rawArgs, cut);
       toolCalls.push({
         id: step.id || newToolCallId(),
         name: step.name || "unknown",
-        arguments: args as Record<string, unknown>,
+        arguments: args,
         rawArguments: JSON.stringify(args),
       });
     }
@@ -1232,7 +1235,7 @@ export class GoogleInteractionsProvider implements Provider {
     return readWholeInteraction(res, url, modelId);
   }
 
-  // Fire-and-forget cancel so an aborted background run stops billing; in: an aborted generate/stream, out: POST {id}/cancel.
+  // Fire-and-forget cancel so a background run the SDK has stopped following stops billing; in: an aborted or failed generate/stream, out: POST {id}/cancel.
   private cancelInteraction(
     baseUrl: string,
     id: string,
@@ -1283,22 +1286,29 @@ export class GoogleInteractionsProvider implements Provider {
       label: { providerId: "google", modelId: clean },
     };
 
-    // Polls a background interaction until it leaves queued/in_progress; an abort also cancels it server-side.
+    // Polls a background interaction until it leaves queued/in_progress; giving up on it also cancels it server-side.
     const waitForCompletion = async (reply: InteractionReply): Promise<InteractionReply> => {
       const id = reply.interaction.id;
       if (!id) return reply;
       try {
-        for (let poll = 0; isRunning(reply.interaction.status); poll++) {
+        for (let poll = 0, misses = 0; isRunning(reply.interaction.status); poll++) {
           await sleep(this.pollDelaysMs[poll === 0 ? 0 : 1], options?.signal);
-          reply = await withRetries(
-            () => this.fetchInteraction(`${url}/${id}`, "GET", undefined, options, apiKey, clean),
-            retryOptions
-          );
+          try {
+            reply = await withRetries(
+              () => this.fetchInteraction(`${url}/${id}`, "GET", undefined, options, apiKey, clean),
+              retryOptions
+            );
+            misses = 0;
+          } catch (err) {
+            // A check that fails for a passing reason is asked again: one bad moment never ends a job of hours.
+            if (options?.signal?.aborted || !isRetryableRun(err) || ++misses > BACKGROUND_MAX_RECONNECTS) throw err;
+          }
         }
         return reply;
       } catch (err) {
-        // Only the caller's abort cancels the job at Google: a status check that timed out is retried, never a reason to stop it.
-        if (options?.signal?.aborted) this.cancelInteraction(baseUrl, id, options, apiKey);
+        // An abort, or status checks that keep failing: nobody will read the job, so stop it. Left
+        // running it keeps billing, and a retried run starts another.
+        this.cancelInteraction(baseUrl, id, options, apiKey);
         throw err;
       }
     };
@@ -1348,7 +1358,7 @@ export class GoogleInteractionsProvider implements Provider {
       // visible in catch).
       let evictSessionId: string | undefined;
       let usedChain = false;
-      // Set once a background interaction id is known: an abort then cancels it server-side.
+      // Set once the stream is open: stops the background job at Google when this turn gives up on it.
       let cancelBackground = noop;
       try {
         // Hard generation floor (mirrors generate): no network for Gemini 1.x or 2.x.
@@ -1411,6 +1421,8 @@ export class GoogleInteractionsProvider implements Provider {
             clean
           );
           if (isRunning(whole.interaction.status)) {
+            const id = whole.interaction.id;
+            if (body.background && id) this.cancelInteraction(baseUrl, id, options, apiKey); // it cannot be followed
             throw badReplyError("google", clean, rawRequest.url, "the interaction has not finished", text);
           }
           return whole;
@@ -1465,7 +1477,8 @@ export class GoogleInteractionsProvider implements Provider {
           { once: true }
         );
         cancelBackground = () => {
-          if (body.background && responseId) this.cancelInteraction(baseUrl, responseId, options, apiKey);
+          if (body.background && responseId && completedBody === undefined)
+            this.cancelInteraction(baseUrl, responseId, options, apiKey);
         };
 
         const handleMessage = (event: string | undefined, data: string): void => {
@@ -1616,9 +1629,16 @@ export class GoogleInteractionsProvider implements Provider {
           const before = framesSeen;
           const resume = `${baseUrl}/interactions/${responseId}?stream=true${lastEventId ? `&last_event_id=${encodeURIComponent(lastEventId)}` : ""}`;
           // A resume answered in one piece is no stream to continue: it counts as a cut stream.
-          const again = await open(resume, "GET", () => {
-            throw incompleteStreamError("google", clean);
-          });
+          let again: Awaited<ReturnType<typeof open<never>>>;
+          try {
+            again = await open(resume, "GET", () => {
+              throw incompleteStreamError("google", clean);
+            });
+          } catch (err) {
+            if (linked.signal.aborted || !isRetryableRun(err)) throw err;
+            await sleep(this.pollDelaysMs[1], linked.signal);
+            continue;
+          }
           await readAll("plain" in again ? again.plain : again);
           if (framesSeen > before) misses = 0;
         }
@@ -1629,7 +1649,9 @@ export class GoogleInteractionsProvider implements Provider {
 
         const toolCalls: ToolCallRecord[] = [];
         for (const [index, c] of calls) {
-          const args = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          // A call may open with `{}`, so in a cut reply only its `step.stop` says the arguments are all there.
+          const parsed = parseStreamedToolArguments(c.startArgs, c.deltaArgs);
+          const args = argumentsUnlessCut(parsed, stopped.has(index), finishReason);
           const step = steps.get(index);
           // A call cut mid-JSON is replayed as `{}`: the internal truncation marker is never sent to Google.
           if (step) step["arguments"] = hasTruncatedToolArguments(args) ? {} : args;
@@ -1700,8 +1722,8 @@ export class GoogleInteractionsProvider implements Provider {
         const raw = err instanceof Error ? err : new Error(String(err));
         const isAbort =
           linked.signal.aborted || eventStream.isCancelled() || (raw as { name?: string }).name === "AbortError";
+        cancelBackground(); // aborted, or reconnects and retries ran out
         if (isAbort) {
-          cancelBackground();
           eventStream.fail(abortError("Stream aborted"));
         } else if (evictSessionId && usedChain && isNotFoundChainError(raw)) {
           // Reactive self-heal, fail-clean variant (Rule 2): the `start`

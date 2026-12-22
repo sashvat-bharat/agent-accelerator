@@ -81,6 +81,8 @@ console.log((await next).text); // its own run and response
 
 Sub-agents run asynchronously in the background by default so the main agent stays responsive to user messages:
 
+Each result goes only to the session that started the worker; with several `sessionId`s, `info.sessionId` in `onWake` says which one woke.
+
 - **When settled while busy:** Completed or failed background worker results inject into the active run's `steerInbox` and are absorbed at the next turn boundary without resetting history.
 - **When settled while idle:** Completed results coalesce and automatically wake the agent through `onWake` / `agent.onWake((stream, info) => ...)`. Use `await agent.waitForIdle()` to wait for all background workers and automatic wake turns to complete.
 - **Mid-run worker steering:** Redirect running workers mid-turn with `agent.workers.steer(id, text)`, `subagents({ command: "steer", id, task })`, or `<fixedWorker>({ id, task })`. Steers inject into the worker's `steerInbox` at its next turn boundary while keeping its prompt cache and provider chain intact.
@@ -133,6 +135,7 @@ An interrupt cancels the work, not only your wait for it.
 - **History.** The prompt of the interrupted run and any finished tool work are kept. The unfinished answer is not stored.
 - **Order with `interrupt(message)`.** The message runs first. A steer typed before the interrupt that missed the aborted run, and queued messages, run after it in their order.
 - **Streaming.** `interrupt(message)` is not streaming. For a stream, use `stream(message, { enqueue: "interrupt" })`. The stream that was interrupted fails with `AbortError`.
+- **When it has stopped.** `result()` of a cancelled or interrupted stream rejects once the run has stopped, not the instant you call it, so a run started next never overlaps it, and `err.partial` says what was done. A `beforeRequest` or `onYield` hook still working is not waited for; an `afterTool` hook already running is.
 
 ### What each provider does when you cancel
 

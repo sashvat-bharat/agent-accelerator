@@ -5,10 +5,12 @@ import type {
   ModelSpec,
   ProviderRawData,
 } from "../types/model.ts";
+import { adapterModelId } from "../utils/provider-name.ts";
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, StandardToolDeclaration } from "../types/tool.ts";
 import type { TokenUsage } from "../types/core.ts";
 import type { AgentHooks, AgentRunLimits, AgentRunOptions } from "../types/agent.ts";
 import type { ContentPart, Message } from "../types/message.ts";
+import { raceAbort } from "../utils/abort.ts";
 import {
   AgentResponse,
   normalizeFinishReason,
@@ -36,7 +38,7 @@ import {
 import { getModelFromCatalog, ensureModelCatalogFresh, validateModelThinking } from "../models/catalog.ts";
 import { enforceFileAccess } from "../utils/safe-io.ts";
 import { isSubagentResult, normalizeSubagentMetadata, type SubagentBackgroundRef } from "../tools/subagent-result.ts";
-import { BudgetExceededError, TimeoutError, ToolError } from "../types/errors.ts";
+import { BudgetExceededError, TimeoutError, ToolError, abortError } from "../types/errors.ts";
 import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { previewPrompt } from "../utils/session.ts";
 import { DEFAULT_PROMPTS, fillPrompt, type Prompts } from "../prompts/prompts.ts";
@@ -74,6 +76,8 @@ export interface SteerEntry {
   stream?: AssistantMessageEventStream;
   /** @internal Called once the prompt is in the conversation: a streamed steer starts carrying the run's events there. */
   onInjected?: () => void;
+  /** @internal Set for a sub-agent's result (not something a caller typed): `saved` says its task record can deliver it again after a restart, `missed` is called when the run ends without having taken it. */
+  result?: { saved: boolean; missed: () => void };
 }
 
 interface AgentLoopConfig {
@@ -97,6 +101,8 @@ interface AgentLoopConfig {
    * - `"keep"`: never restore it.
    */
   onFailure?: "auto" | "rollback" | "keep";
+  /** What the Agent knows about this run beyond this one loop entry, shared by its retries: only the last failure applies `onFailure`. */
+  attempts?: RunAttempts;
   /** Run and network limits (see `AgentConfig.limits`); unset keys take their defaults. */
   limits?: AgentRunLimits;
   /** Wire-exchange capture policy for `AgentResponse.raw` (default `"redacted"`: no bodies). */
@@ -114,6 +120,8 @@ interface AgentLoopConfig {
   onTurnUsage?: (usage: TokenUsage, spec: ModelSpec | undefined) => void;
   /** Called the moment each tool call finishes, before the rest of its batch (the crash-proof record of finished work). */
   onToolResult?: (result: ToolResultRecord) => void;
+  /** Called when a model turn asked for tools, before any runs: earlier turns' results are in the history, so a saved result of theirs must not answer one of these calls (some models reuse ids like `call_0`). */
+  onToolBatch?: () => void;
   /** Opens the log file of one tool call (see `ToolLogs`); unset when the Agent does not persist to a folder. */
   openToolLog?: ExecuteToolsOptions["openToolLog"];
   /**
@@ -128,6 +136,8 @@ interface AgentLoopConfig {
    * Mutated in place by `agent.steer()` / `run(..., { enqueue: "steer" })`.
    */
   steerInbox?: SteerEntry[];
+  /** Filled with the sub-agent results that join this run: a rollback puts them back, since they happened whether or not the run did. */
+  kept?: Array<string | ContentPart[]>;
   /** Called after steer entries are injected (streaming loops also push `steer_injected` events). */
   onSteerInjected?: (injectedPrompts: string[]) => void;
   /** Called when `beforeRequest` replaced the saved history (`{ history }`), with the old list and the new one: the Agent moves its run marks. */
@@ -156,7 +166,8 @@ interface AgentLoopConfig {
  * streaming the run). Returns display previews for events/telemetry. Never throws: invalid
  * entries are skipped so one bad steer cannot fail the active turn.
  */
-function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: Prompts = DEFAULT_PROMPTS): string[] {
+function drainSteerInbox(config: AgentLoopConfig): string[] {
+  const { context, steerInbox: inbox, prompts = DEFAULT_PROMPTS } = config;
   if (!inbox || inbox.length === 0) return [];
   const injected: string[] = [];
   for (let entry = inbox.shift(); entry; entry = inbox.shift()) {
@@ -170,6 +181,7 @@ function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: P
         else prompt = [{ type: "text", text: prefix } as ContentPart, ...prompt];
       }
       context.addUserMessage(prompt);
+      if (entry.result) config.kept?.push(prompt);
       injected.push(previewPrompt(entry.prompt));
       entry.onInjected?.();
     } catch {
@@ -207,17 +219,17 @@ function emitTurn(
 
 /**
  * Per-turn `toolChoice`. `"none"` and `"validated"` (which forces nothing) hold for the whole run; a forced choice
- * (`"required"` or a pinned function) applies to the FIRST model turn only:
- * forcing a tool call on every turn would keep the model calling tools until
- * `maxTurns`, so the run could never produce a final answer.
+ * (`"required"` or a pinned function) applies to the FIRST model turn only, and not at all to a run that already
+ * called a tool (a retry or a resume): forcing it again would repeat the action, and forcing every turn would keep
+ * the model calling tools until `maxTurns`, so the run could never produce a final answer.
  */
 function toolChoiceForTurn(
   choice: ProviderRequestOptions["toolChoice"],
-  turn: number
+  mayForce: boolean
 ): ProviderRequestOptions["toolChoice"] {
   if (choice === undefined || choice === "auto") return undefined;
   if (choice === "none" || choice === "validated") return choice;
-  return turn === 1 ? choice : undefined;
+  return mayForce ? choice : undefined;
 }
 
 /** Whether a failed run should restore its pre-run checkpoint (see `AgentLoopConfig.onFailure`). */
@@ -230,6 +242,43 @@ function shouldRollbackOnFailure(
   if (policy === "keep") return false;
   if (policy === "rollback") return true;
   return !toolsExecuted;
+}
+
+/** What the attempts of one run share: its retries, and the part before a crash when it was resumed. */
+export interface RunAttempts {
+  /** The history from before the first attempt: what a final rollback restores. */
+  checkpoint: ReturnType<AgentContext["checkpoint"]>;
+  /** A tool ran earlier in this run, so `"auto"` keeps the history and a forced `toolChoice` is over. */
+  toolsExecuted: boolean;
+  /** True when the caller is going to retry after this error. */
+  willRetry: (error: unknown) => boolean;
+}
+
+// Applies `onFailure` to a failed run. A run that will be retried keeps its history (the tools it ran and the messages
+// steered into it) and only drops a finished answer, so it is asked for again; in: both loops' catch, out: the context.
+function settleFailedRun(
+  config: AgentLoopConfig,
+  error: unknown,
+  checkpoint: RunAttempts["checkpoint"],
+  sessionId: string | undefined,
+  isAbort: boolean,
+  toolsExecuted: boolean
+): void {
+  const { context, attempts } = config;
+  if (attempts) attempts.toolsExecuted = toolsExecuted;
+  if (!isAbort && attempts?.willRetry(error)) {
+    const last = context.messages[context.messages.length - 1];
+    const isAnswer =
+      last?.role === "assistant" && !(Array.isArray(last.content) && last.content.some((p) => p.type === "tool_call"));
+    if (isAnswer) {
+      const unanswered = { messages: context.messages.slice(0, -1), signatures: context.thoughtSignatures };
+      context.rollback(unanswered, sessionId);
+    }
+    return;
+  }
+  if (!shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) return;
+  context.rollback(checkpoint, sessionId);
+  for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
 }
 
 // Calls the persistence checkpoint hook, never throwing, and records its elapsed ms on `turnDraft` when provided; in: both loops after each step, out: Agent.persistNow.
@@ -679,7 +728,7 @@ function buildTurnOptions(
   config: AgentLoopConfig,
   standardTools: StandardToolDeclaration[],
   signal: AbortSignal | undefined,
-  turn: number,
+  mayForce: boolean,
   outputSpec: import("../types/model.ts").StructuredOutputSpec | undefined,
   requestTimeoutMs: number
 ): ProviderRequestOptions {
@@ -690,7 +739,7 @@ function buildTurnOptions(
     cache: options?.cache,
     tools: standardTools.length > 0 ? standardTools : undefined,
     signal,
-    toolChoice: toolChoiceForTurn(options?.toolChoice, turn),
+    toolChoice: toolChoiceForTurn(options?.toolChoice, mayForce),
     ...(outputSpec ? { output: outputSpec } : {}),
   };
   // Per-request timeout pass-through (providers honor timeoutMs).
@@ -1134,13 +1183,14 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     runOptions,
     maxTurns: rawMaxTurns = Infinity,
   } = config;
+  const wireModel = adapterModelId(provider.id, modelId);
   const fallbackMaxTurns = normalizeMaxTurns(rawMaxTurns);
   const limits = resolveLoopLimits(config, fallbackMaxTurns);
   const maxTurns = limits.maxTurns;
   // Structured outputs: normalize once (throws ValidationError for bad shapes).
   const loopOutput = resolveLoopOutput(config);
   // Pre-run checkpoint for onFailure rollback.
-  const preRunCp = context.checkpoint();
+  const preRunCp = config.attempts?.checkpoint ?? context.checkpoint();
   const sessionIdForRollback = loopSessionId(config);
 
   // Partial-run state hoisted outside try so the catch block can attach
@@ -1160,7 +1210,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
   const allSubagents: SubAgentExecutionMetadata[] = [];
   let finalResult: ProviderGenerateResult | null = null;
   let turns = 0;
-  let toolsExecuted = false;
+  let toolsExecuted = config.attempts?.toolsExecuted ?? false;
   let stoppedByTool = false;
   let previousToolCallFingerprints = new Set<string>();
   const repeatCounts = new Map<string, number>();
@@ -1201,13 +1251,13 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         config,
         standardTools,
         runOptions?.signal,
-        turns,
+        turns === 1 && !toolsExecuted,
         loopOutput.spec,
         limits.requestTimeoutMs
       );
 
       // A long-running call (e.g. Google long decode) times each HTTP request itself: no whole-call race.
-      const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
+      const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
       const wire = await requestWire(config, runOptions?.signal, turns);
       if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
@@ -1218,7 +1268,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         const res = await generateWithTimeout(
           () =>
             provider.generate(
-              modelId,
+              wireModel,
               {
                 systemPrompt: wire.systemPrompt,
                 messages: wire.messages,
@@ -1258,9 +1308,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // current action finishes before redirection.
       // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
       const noToolSteered =
-        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns
-          ? drainSteerInbox(context, config.steerInbox, config.prompts)
-          : [];
+        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns ? drainSteerInbox(config) : [];
 
       // If no tool calls, generation is complete — unless steered, in which
       // case the injected message extends the SAME run (no new response).
@@ -1311,6 +1359,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Execute tool calls — always parallel (model-driven)
       // Check abort before tools (throws AbortError with partial).
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
+      config.onToolBatch?.();
       emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
       allToolCalls.push(...genResult.toolCalls);
       // Per-run tool-call budget.
@@ -1378,7 +1427,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Steer drain AFTER tool results so call/result pairs stay adjacent.
       // The next loop iteration sends the injected user message to the model
       // within the same run (same usage/turn budget). On the last turn the steer waits and becomes a follow-up run.
-      const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
+      const toolSteered = turns < maxTurns ? drainSteerInbox(config) : [];
       if (toolSteered.length > 0) {
         try {
           config.onSteerInjected?.(toolSteered);
@@ -1444,12 +1493,10 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     // checkpoint; opt out with onFailure: "keep").
     // Aborts are excluded so partial history survives interruption.
     const isAbort = (err as { name?: string } | null)?.name === "AbortError" || !!runOptions?.signal?.aborted;
-    if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) {
-      try {
-        context.rollback(preRunCp, sessionIdForRollback);
-      } catch {
-        // why: rollback is best-effort — the original error takes precedence.
-      }
+    try {
+      settleFailedRun(config, err, preRunCp, sessionIdForRollback, isAbort, toolsExecuted);
+    } catch {
+      // why: rollback is best-effort — the original error takes precedence.
     }
     if (activeTurnDraft) {
       recordTurnTiming(runTiming, finalizeTurnTiming(activeTurnDraft));
@@ -1497,9 +1544,10 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
   if (userSignal?.aborted) forwardUserAbort();
   else userSignal?.addEventListener("abort", forwardUserAbort, { once: true });
   let currentInner = null as AssistantMessageEventStream | null; // assigned inside the provider-slot closure, so no narrowing to null
+  outerStream.awaitProducer(); // a cancel aborts `linked`; the stream fails once this loop has stopped
   const removeOuterCancel = outerStream.onCancel(() => {
     try {
-      linked.abort();
+      linked.abort(outerStream.cancelError);
     } catch {
       // why: cancelling or releasing something that is already closed is harmless.
     }
@@ -1527,7 +1575,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
   };
 
   // Per-run checkpoint + limits for the streaming loop.
-  const streamPreCp = config.context.checkpoint();
+  const streamPreCp = config.attempts?.checkpoint ?? config.context.checkpoint();
   const streamSessionId = loopSessionId(config);
   const streamFallbackMax = normalizeMaxTurns((config as { maxTurns?: number }).maxTurns);
   const streamLimits = resolveLoopLimits(config, streamFallbackMax);
@@ -1550,9 +1598,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
     const allToolCalls: ToolCallRecord[] = [];
     const allToolResults: ToolResultRecord[] = [];
     const allSubagents: SubAgentExecutionMetadata[] = config.seedSubagents ? [...config.seedSubagents] : [];
-    let toolsExecuted = false;
+    let toolsExecuted = config.attempts?.toolsExecuted ?? false;
     try {
-      await ensureModelCatalogFresh();
+      await raceAbort(ensureModelCatalogFresh(), linked.signal, () => abortError("Stream aborted"));
       // Re-validate after refresh: Agent.stream() validates before the catalog
       // is guaranteed fresh, so a cold cache validates permissively. A mismatch
       // discovered here fails the stream instead of reaching the provider.
@@ -1568,6 +1616,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         }
       }
       const { agentName, provider, modelId, context, tools, options, runOptions } = config;
+      const wireModel = adapterModelId(provider.id, modelId);
       const maxTurns = streamLimits.maxTurns;
 
       const standardTools = toStandardToolDeclarations(tools);
@@ -1610,12 +1659,12 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           config,
           standardTools,
           linked.signal,
-          turns,
+          turns === 1 && !toolsExecuted,
           streamOutputSpec,
           streamLimits.requestTimeoutMs
         );
 
-        const longRunning = provider.isLongRunning?.(modelId, providerOptions) === true;
+        const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
         // The provider slot is held from the request until the stream ends, fails or is cancelled; first-byte and idle timers start after it is held.
         const wire = await requestWire(config, linked.signal, turns);
         if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
@@ -1627,7 +1676,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           let firstThinkingAt: number | undefined;
           let firstOutputAt: number | undefined;
           const innerStream = provider.stream(
-            modelId,
+            wireModel,
             {
               systemPrompt: wire.systemPrompt,
               messages: wire.messages,
@@ -1635,6 +1684,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
             providerOptions
           );
           currentInner = innerStream as AssistantMessageEventStream;
+          // A stop that landed while the stream was being made: the abort listener ran before there was one to cancel.
+          if (linked.signal.aborted) currentInner.cancel();
 
           // First-byte + idle timeouts around SSE (tolerate reasoning).
           // Implemented as races on the inner iterator so a hung provider
@@ -1752,7 +1803,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
         const noToolSteered =
           (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) && turns < maxTurns
-            ? drainSteerInbox(context, config.steerInbox, config.prompts)
+            ? drainSteerInbox(config)
             : [];
         if (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) {
           emitTurn(runOptions, {
@@ -1806,6 +1857,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         }
 
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
+        config.onToolBatch?.();
         emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
         allToolCalls.push(...turnResponse.toolCalls);
         if (allToolCalls.length > streamLimits.maxToolCallsPerRun) {
@@ -1902,7 +1954,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           break;
         }
         // On the last turn the steer waits and becomes a follow-up run: no turn is left to answer it.
-        const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
+        const toolSteered = turns < maxTurns ? drainSteerInbox(config) : [];
         if (toolSteered.length > 0) {
           for (const preview of toolSteered) {
             try {
@@ -1999,15 +2051,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       // Streaming onFailure rollback (same policy as runAgentLoop;
       // aborts excluded so partial history survives).
       try {
-        if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) {
-          try {
-            config.context.rollback(streamPreCp, streamSessionId);
-          } catch {
-            // why: rollback is best-effort — the original error takes precedence.
-          }
-        }
+        settleFailedRun(config, err, streamPreCp, streamSessionId, isAbort, toolsExecuted);
       } catch {
-        // why: rollback policy itself must never mask the original error.
+        // why: rollback is best-effort — the original error takes precedence.
       }
       if (activeTurnDraft) {
         recordTurnTiming(runTiming, finalizeTurnTiming(activeTurnDraft));
@@ -2033,6 +2079,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         outerStream.fail(raw);
       }
     } finally {
+      // Whatever path led here, a cancelled stream is never left unsettled (a settled one ignores this).
+      if (outerStream.isCancelled()) outerStream.fail(outerStream.cancelError ?? abortError("Stream aborted"));
       try {
         currentInner?.cancel();
       } catch {

@@ -82,4 +82,25 @@ describe("image.edit()", () => {
     const r = await generateImage({ model: NB, prompt: "x", apiKey: "key-secret-0123456789", fetch: s.fn });
     expect(JSON.stringify(r.image)).not.toMatch(/key-secret|v1_secretchain/);
   });
+
+  it("another provider's model gets none of the first call's key, address or headers", async () => {
+    const sent: Array<{ url: string; headers: string }> = [];
+    const fn = (async (url: string, init: RequestInit) => {
+      sent.push({ url, headers: JSON.stringify([...new Headers(init.headers)]) });
+      return sent.length === 1 ? openrouter() : google("v1_1");
+    }) as unknown as typeof fetch;
+    const first = await generateImage({
+      model: OR,
+      prompt: "A fox",
+      apiKey: "sk-openrouter-secret",
+      baseUrl: "https://proxy.test/api/v1",
+      headers: { "x-proxy-auth": "proxy-secret" },
+      fetch: fn,
+    });
+    await first.image.edit("Make it night", { model: NB, env: { GEMINI_API_KEY: "google-key" } });
+    expect(sent[1]!.url).toStartWith("https://generativelanguage.googleapis.com/");
+    expect(sent[1]!.headers).toContain("google-key");
+    expect(sent[1]!.headers).not.toContain("sk-openrouter-secret");
+    expect(sent[1]!.headers).not.toContain("proxy-secret");
+  });
 });

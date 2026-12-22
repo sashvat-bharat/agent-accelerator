@@ -29,7 +29,7 @@ import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace, WorkTimingTrac
 import { closeWorkTiming, extendWorkTiming, roundDurationMs, summarizeRunTiming } from "../session/timing.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext, deepCloneValue } from "./context.ts";
-import { resolveModel } from "../providers/registry.ts";
+import { resolveAgentModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
 import { createSubagentsTool } from "./subagents-tool.ts";
@@ -99,6 +99,7 @@ import {
   type UsageNode,
   type UsageReport,
   type UsageTotals,
+  MAX_COUNTED_RUNS,
 } from "../session/usage.ts";
 import {
   sessionDirFor,
@@ -115,7 +116,7 @@ import { telemetryBus } from "../telemetry.ts";
 import { ToolLogs, type ToolLogWriter } from "../session/tool-log.ts";
 import { clearSessionRouting, normalizeStructuredOutput } from "../providers.ts";
 import type { ModelSpec, StructuredOutputSpec } from "../types/model.ts";
-import type { ModelProviderInstance } from "../providers/registry.ts";
+import type { ModelProviderInstance, OwnConnection } from "../providers/registry.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { validateModelThinking, ensureModelCatalogFresh } from "../models/catalog.ts";
 import { buildSessionData, type PersistedAgentSession, type SessionTotals } from "../session/store.ts";
@@ -240,6 +241,8 @@ export class Agent {
   readonly hooks?: AgentHooks;
   /** Opt-in per-run budget (tokens / cost / duration / sub-agent count), enforced by the loop. */
   readonly budget?: Budget;
+  /** The agent whose sub-agent this is: every turn here is also charged to and checked against its `budget`. @internal */
+  budgetParent?: Agent;
   /** Live counters behind {@link Agent.budget}; reset at the start of every run. */
   budgetState?: BudgetState;
   /** Google chain-TTL tier (`free` 23h default / `paid` 54d). */
@@ -260,10 +263,14 @@ export class Agent {
   readonly apiKey?: string;
   /** Explicit provider endpoint override. */
   readonly baseUrl?: string;
+  /** The address and keys this Agent brings itself, read when its model string is resolved. @internal */
+  readonly ownConnection: OwnConnection;
   /** Headers applied to requests. */
   readonly customHeaders?: Record<string, string>;
   /** Mutable conversation context. */
   readonly context: AgentContext;
+  /** True while this Agent, a worker, is settling its task: the answers of its own workers are delivered to it. @internal */
+  collectingResults = false;
   /** Whether history is cleared around each run. */
   readonly stateless: boolean;
   /** Durable persistence target: session file rewritten after every step. */
@@ -334,6 +341,8 @@ export class Agent {
   private readonly copiedWorkers: UsageNode[] = [];
   /** What the per-call copies of this agent (as a fixed worker) spent; kept apart from its own calls, so a restored session never doubles them. */
   private readonly copiedUsage: UsageTotals = emptyUsage();
+  /** The runs already added to `copiedUsage` (their worker ids), newest last. */
+  private readonly countedRuns: string[] = [];
   /** Saved fixed-worker spending whose worker is no longer in `subagents` (renamed or removed); kept so the total stays exact. */
   private readonly orphanFixed: UsageNode[] = [];
   /** What this agent's `imageTool`s spent, one node per tool name (saved in the fixed tree as role "image"). */
@@ -388,12 +397,18 @@ export class Agent {
     // ModelProviderInstance {model,apiKey,...} and ModelSpec {id,provider}; no model = the choice saved in this home.
     const { modelStringOrSpec, rawModel } = resolveMainModel(config.model, this.home);
     this.modelStringOrSpec = modelStringOrSpec as string | ModelSpec;
-    checkModelAllowed(modelStringOrSpec); // fail at construction, not at the first run
+    const modelHelper = (
+      typeof rawModel === "object" && rawModel !== null && "model" in rawModel ? rawModel : undefined
+    ) as ModelProviderInstance | undefined; // a `ModelProvider.*` result carries its own key, endpoint and level
+    this.apiKey = modelHelper?.apiKey || config.apiKey;
+    this.baseUrl = modelHelper?.baseUrl || config.baseUrl;
+    this.ownConnection = { apiKey: this.apiKey, baseUrl: this.baseUrl, env: config.env };
+    checkModelAllowed(modelStringOrSpec, this.ownConnection); // fail at construction, not at the first run
     const dynRaw = config.dynamicSubagents;
     // Worker model: dynamicSubagents.model, else the saved or default worker model.
     const dynModel = resolveDynamicModelInput(dynRaw, this.home);
     this.subagentModel = dynModel;
-    if (dynRaw) checkModelAllowed(dynModel); // the developer's worker model must be on the list too
+    if (dynRaw) checkModelAllowed(dynModel, this.ownConnection); // the developer's worker model must be on the list too
     const dynEnabled = dynRaw ? (dynRaw.enabled ?? true) : false;
     if (dynRaw) {
       const dynTools = normalizeToolMap(
@@ -460,11 +475,6 @@ export class Agent {
           : {}),
       };
     }
-    const modelHelper = (
-      typeof rawModel === "object" && rawModel !== null && "model" in rawModel ? rawModel : undefined
-    ) as ModelProviderInstance | undefined; // a `ModelProvider.*` result carries its own key, endpoint and level
-    this.apiKey = modelHelper?.apiKey || config.apiKey;
-    this.baseUrl = modelHelper?.baseUrl || config.baseUrl;
     this.customHeaders = config.headers;
     this.maxTurns =
       config.maxTurns === undefined || config.maxTurns === 0 || config.maxTurns === Infinity
@@ -496,7 +506,10 @@ export class Agent {
     const self = this;
     this.rc = new RunControl({
       persistNow: () => this.persistNow(),
-      onIdle: () => this.settleIdleWork(),
+      onIdle: () => {
+        this.wakeController.flushWaiting();
+        this.settleIdleWork();
+      },
       startNonStreamingRun: (prompt, options) => this.startNonStreamingRun(prompt, options),
       startStreamingRun: (prompt, options) => this.startStreamingRun(prompt, options),
       get midSessionConfig() {
@@ -512,15 +525,16 @@ export class Agent {
       get isClosed() {
         return self.closed;
       },
-      get isWorker() {
-        return self.parentSessionId !== undefined;
+      get takesResults() {
+        return self.parentSessionId === undefined || self.collectingResults;
       },
       prompts: this.prompts,
-      get hasActiveDefaultRun() {
-        return self.rc.current !== null && self.rc.current.sessionId === self.sessionId;
+      get activeRunSession() {
+        return self.rc.current?.sessionId;
       },
       backgroundStore: () => this.backgroundTaskStore(),
-      injectBusyCompletion: (prompt) => this.injectBackgroundCompletion(prompt),
+      injectBusyCompletion: (prompt, sessionId, on) => this.injectBackgroundCompletion(prompt, sessionId, on),
+      saveNow: () => this.flushPersist(),
       startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
     });
     // Run limits (sub-agents inherit unless overridden).
@@ -634,6 +648,7 @@ export class Agent {
     this.context = new AgentContext(this.getFullInstructions());
     this.registerTelemetryFolder();
     if (dyn?.allowScheduledActions) registerAgent(this);
+    this.dropNamedSessionTasks();
     if (this.recoverSession() && this.resumeMode === "automatic") {
       // Synchronously, so a run() issued right after construction queues BEHIND the resumed run.
       this.resume().catch((err) => this.reportResumeFailure(err));
@@ -652,6 +667,17 @@ export class Agent {
       this.workerRegistry = reg;
     }
     return this.workerRegistry;
+  }
+
+  /** True while a background sub-agent runs or its answer has not reached the conversation. @internal */
+  awaitsSubagents(): boolean {
+    return (this.workerRegistry?.hasActive() ?? false) || this.wakeController.hasPending();
+  }
+
+  /** Cancels every background sub-agent this agent has running. @internal */
+  cancelSubagents(): void {
+    for (const worker of this.workerRegistry?.list() ?? [])
+      if (worker.busy) void this.workerRegistry?.cancel(worker.id).catch(noop);
   }
 
   /** Waits until all active background sub-agents (both dynamic and fixed) finish and returns their settled replies. */
@@ -835,6 +861,17 @@ export class Agent {
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), priced?.breakdown.totalMicroUSD ?? 0);
   }
 
+  /** True when the run of this fixed worker with this id is already in its spending. @internal */
+  hasCountedRun(id: string): boolean {
+    return this.countedRuns.includes(id);
+  }
+
+  /** Remembers that a run is in this fixed worker's spending; saved together with it. @internal */
+  countRun(id: string): void {
+    this.countedRuns.push(id);
+    if (this.countedRuns.length > MAX_COUNTED_RUNS) this.countedRuns.shift();
+  }
+
   /** Adds the spending of one per-call copy of this agent (as a fixed worker) to what its copies spent. @internal */
   absorbUsage(other: UsageTotals): void {
     mergeUsage(this.copiedUsage, other);
@@ -874,7 +911,7 @@ export class Agent {
     addImageCall(this.imageNode(name, model).totals, usage, source);
     const microUSD = Math.round((usage.cost?.totalCost ?? 0) * 1_000_000);
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), microUSD);
-    if (this.budget) chargeBudgetUsage(this, usage);
+    this.chargeBudgets(usage);
   }
 
   /** What this agent's `imageTool`s spent, one usage node per tool (status "fixed", role "image"), unused tools included. @internal */
@@ -965,6 +1002,7 @@ export class Agent {
         status: "fixed",
         totals: worker.copiedUsage,
         workers: below,
+        ...(worker.countedRuns.length > 0 ? { runs: [...worker.countedRuns] } : {}),
       });
     }
     const pictures = this.imageUsageNodes().filter((node) => node.totals.turns > 0);
@@ -978,6 +1016,7 @@ export class Agent {
     for (const { worker } of this.fixedEntries()) {
       Object.assign(worker.copiedUsage, emptyUsage());
       worker.copiedWorkers.length = 0;
+      worker.countedRuns.length = 0;
       worker.clearFixed();
     }
   }
@@ -997,6 +1036,7 @@ export class Agent {
         continue;
       }
       Object.assign(found.worker.copiedUsage, node.totals);
+      found.worker.countedRuns.push(...(node.runs ?? []));
       found.worker.copiedWorkers.push(...node.workers.filter((w) => w.status !== "fixed"));
       found.worker.placeFixed(node.workers.filter((w) => w.status === "fixed"));
     }
@@ -1078,10 +1118,10 @@ export class Agent {
     return run;
   }
 
-  // The finished tool calls of the current run as results the loop can reuse; in: toolRecords, out: loopConfig.resume.stored.
-  private storedToolResults(): Map<string, ToolResultRecord> {
+  // The finished tool calls of one run as results the loop can reuse; in: that run's records (default: the saved list of the Agent's own session), out: loopConfig.resume.stored.
+  private storedToolResults(records: readonly SessionToolRecord[] = this.toolRecords): Map<string, ToolResultRecord> {
     return new Map(
-      this.toolRecords.map((t) => [
+      records.map((t) => [
         t.id,
         {
           id: t.id,
@@ -1204,9 +1244,9 @@ export class Agent {
     this.doPersist();
   }
 
-  // Remembers a finished tool call and saves it at once (synchronously): the work is on disk before anything else can happen; in: the executor's per-call callback, out: toolRecords + journal.
-  private recordTool(result: ToolResultRecord): void {
-    this.toolRecords.push({
+  // Remembers a finished tool call in its run's records and saves at once (synchronously): the Agent's own session is on disk before anything else can happen, a named session's records are never saved; in: the executor's per-call callback and the run's records, out: records + journal.
+  private recordTool(result: ToolResultRecord, records: SessionToolRecord[]): void {
+    records.push({
       id: result.id,
       name: result.name,
       result: isSubagentResult(result.result) ? result.result.xml : result.result,
@@ -1317,9 +1357,9 @@ export class Agent {
     return this.rc.held.length + this.rc.queue.length;
   }
 
-  /** Number of steer messages buffered for injection into the active turn. */
+  /** Number of your steer messages buffered for injection into the active turn (sub-agent results waiting there are not counted). */
   get steerPendingCount(): number {
-    return this.rc.current?.steerInbox.length ?? 0;
+    return this.rc.current?.steerInbox.filter((entry) => !entry.result).length ?? 0;
   }
 
   /** Effective mid-session policy (`steer` | `queue` | `auto`). */
@@ -1647,6 +1687,12 @@ export class Agent {
     return new Agent(applyEditable(editable, base));
   }
 
+  /** Checks the chat cap for work a sub-agent is about to do, taking the saved total first when nothing has run yet. @internal */
+  checkChatCap(): void {
+    this.beginChat();
+    this.chat?.check();
+  }
+
   // Takes the chat total's starting point (what the saved sessions of this agent and its workers already spent) once, before the first turn of the chat's root agent; in: the run starters, out: this.chat.
   private beginChat(): void {
     if (!this.ownsChat) return;
@@ -1668,6 +1714,13 @@ export class Agent {
 
   /** Budgets are per run: counters restart whenever a new run begins. */
   private resetBudgetState(): void {
+    // A wake turn reads answers of work already counted, and sub-agents still out keep what was spent so far counted:
+    // the budget covers one piece of work. A new prompt sent meanwhile restarts only the clock.
+    const counted = this.budgetState;
+    if (counted && (this.startingWakeRun || this.awaitsSubagents())) {
+      if (!this.startingWakeRun) counted.startedAtMs = nowMs();
+      return;
+    }
     this.beginChat();
     if (this.budget) this.budgetState = { spawned: 0, totalTokens: 0, totalCostUsd: 0, startedAtMs: nowMs() };
   }
@@ -1675,9 +1728,20 @@ export class Agent {
   /** Loop hook: charge `usage` (when given) and throw `BudgetExceededError` once any cap is passed. */
   private enforceBudget(usage?: TokenUsage): void {
     this.chat?.check(); // the chat-wide cap: before every turn and right after each one
-    if (!this.budget) return;
-    if (usage) chargeBudgetUsage(this, usage);
-    checkBudget(this.budget, this.budgetState);
+    if (usage) this.chargeBudgets(usage);
+    this.checkBudgets();
+  }
+
+  // Charges this agent's `budget` and that of every agent above it; in: its own turns, pictures and sub-agents' results, out: budgetState.
+  private chargeBudgets(usage: TokenUsage): void {
+    if (this.budget) chargeBudgetUsage(this, usage);
+    this.budgetParent?.chargeBudgets(usage);
+  }
+
+  // Throws when the `budget` of this agent, or of one above it, is spent; in: enforceBudget, out: nothing or a BudgetExceededError.
+  private checkBudgets(): void {
+    this.budgetParent?.checkBudgets();
+    if (this.budget) checkBudget(this.budget, this.budgetState);
   }
 
   // The settings `buildProviderOptions` reads, as one object; in: both run starters, out: options.ts.
@@ -1711,9 +1775,11 @@ export class Agent {
     const runOptions: AgentRunOptions = { ...options, signal: mergedSignal };
     // Route to the named session context (default = this.context).
     const targetContext = this.getSessionContext(runOptions?.sessionId || this.sessionId);
+    // Finished tool calls: the saved list for the Agent's own session, a private one for a named session, so sessions never see each other's results.
+    const toolRecords: SessionToolRecord[] = targetContext === this.context ? this.toolRecords : [];
     const task = (async (): Promise<AgentResponse> => {
       await ensureModelCatalogFresh();
-      const resolved = resolveModel(this.modelStringOrSpec);
+      const resolved = resolveAgentModel(this.modelStringOrSpec, this.ownConnection);
       const effectiveLevel = levelOfThinking(runOptions.thinking) || this.thinkingConfig?.level;
       if (effectiveLevel) {
         validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
@@ -1730,9 +1796,22 @@ export class Agent {
 
       const providerOptions = buildProviderOptions(this.optionSource(), runOptions);
 
+      // One rule for both sides: the loop keeps the history exactly when the retry below is going to run.
+      let attempt = 0;
+      const willRetry = (err: unknown): boolean =>
+        attempt < this.runRetries && !runOptions.signal?.aborted && isRetryableRun(err);
+      // A resumed run may have called a tool before it was cut off.
+      const calledTool =
+        !!resumeMark &&
+        targetContext.messages
+          .slice(resumeMark.i)
+          .some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === "tool_call"));
+      const attempts = { checkpoint: targetContext.checkpoint(), toolsExecuted: calledTool, willRetry };
+
       const loopConfig = {
         agentName: this.name,
         ...(mark ? { runId: mark.id } : {}),
+        attempts,
         provider: resolved.provider,
         modelId: resolved.modelId,
         context: targetContext,
@@ -1743,15 +1822,19 @@ export class Agent {
         ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
         onFailure: this.onFailure,
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
-        ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
+        ...(this.budget || this.chat || this.budgetParent
+          ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) }
+          : {}),
         onProgress: () => this.persistNow(),
         onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
         workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
         onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
-        onToolResult: (r: ToolResultRecord) => this.recordTool(r),
+        onToolBatch: () => void (toolRecords.length = 0),
+        onToolResult: (r: ToolResultRecord) => this.recordTool(r, toolRecords),
         openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
-        ...(resumeMark ? { resume: { stored: this.storedToolResults() } } : {}),
+        ...(resumeMark ? { resume: { stored: this.storedToolResults(toolRecords) } } : {}),
         steerInbox,
+        kept: [] as Array<string | ContentPart[]>,
         onSteerInjected: () => this.persistNow(),
         onHistoryReplaced: (old: Message[], next: Message[]) => {
           if (targetContext === this.context) this.moveRunMarks(old, next);
@@ -1767,14 +1850,14 @@ export class Agent {
       // finished tool calls are kept), holding the agent busy meanwhile; anything else fails at once.
       let res: AgentResponse;
       const failedAttempts: FailedAttempt[] = [];
-      for (let attempt = 0; ; attempt++) {
+      for (; ; attempt++) {
         try {
           res = await runAgentLoop(
-            attempt === 0 ? loopConfig : { ...loopConfig, resume: { stored: this.storedToolResults() } }
+            attempt === 0 ? loopConfig : { ...loopConfig, resume: { stored: this.storedToolResults(toolRecords) } }
           );
           break;
         } catch (err) {
-          if (attempt >= this.runRetries || runOptions?.signal?.aborted || !isRetryableRun(err)) throw err;
+          if (!willRetry(err)) throw err;
           const partial = (err as { partial?: FailedAttempt }).partial;
           if (partial?.usage) failedAttempts.push(partial);
           const delayMs = Math.max(
@@ -1792,7 +1875,7 @@ export class Agent {
       if (failedAttempts.length > 0) res = withFailedAttempts(res, failedAttempts);
       this.mergeSubagentTraces(res.subagents);
       this.persistNow();
-      if (this.stateless) {
+      if (this.stateless && !this.collectingResults) {
         targetContext.messages = [];
         targetContext.thoughtSignatures = [];
       }
@@ -1866,29 +1949,53 @@ export class Agent {
       status: record.status === "failed" ? "failed" : "completed",
       message,
       metadata,
+      sessionId: this.sessionId,
     };
   }
 
   // Resumes active background tasks and delivers finished-but-undelivered task records after restart/SIGKILL; in: resume(), out: wake/worker recovery.
   private recoverBackgroundWork(): void {
-    if (this.closed || this.parentSessionId !== undefined) return;
+    if (this.closed || (this.parentSessionId !== undefined && !this.collectingResults)) return;
     const store = this.backgroundTaskStore();
     if (!store) return;
-    const undelivered = store.listUndelivered().filter((r) => r.wake === true);
+    const undelivered = store.listUndelivered().filter((r) => r.wake === true && this.isOwnTask(r));
     if (undelivered.length > 0) {
       this.wakeController.deliverItems(undelivered.map((record) => this.wakeDeliveryFromRecord(record)));
     }
-    const active = store.listActive().filter((r) => r.wake === true);
+    const active = store.listActive().filter((r) => r.wake === true && this.isOwnTask(r));
     if (active.length > 0) {
+      this.beginChat(); // before they spend: the cap must know what the chat already has
       this.workers.recoverBackgroundTasks(active);
     }
   }
 
-  // Injects settled background worker output into the active default-session steerInbox without mutating prefix history; in: wakeController, out: boolean.
-  private injectBackgroundCompletion(prompt: string): boolean {
+  // Closes the saved tasks a named session started before a restart: that session lived in memory, so their results have nowhere to go; in: the constructor only (nothing runs yet), out: cancelled task records.
+  private dropNamedSessionTasks(): void {
+    if (this.parentSessionId !== undefined) return;
+    const store = this.backgroundTaskStore();
+    if (!store) return;
+    for (const record of [...store.listUndelivered(), ...store.listActive()]) {
+      if (!this.isOwnTask(record)) {
+        store.markCancelled(record.id, { error: "its named session was gone after a restart" });
+      }
+    }
+  }
+
+  // Tells whether a saved background task belongs to the Agent's own session; in: a task record, out: recovery and the work span.
+  private isOwnTask(record: BackgroundTaskRecord): boolean {
+    return record.sessionId === undefined || record.sessionId === this.sessionId;
+  }
+
+  // Injects settled background worker output into the active steerInbox of its own session without mutating prefix history; in: wakeController, out: boolean.
+  private injectBackgroundCompletion(
+    prompt: string,
+    sessionId: string,
+    on: { injected: () => void; missed: () => void }
+  ): boolean {
     const active = this.rc.current;
-    if (!active || active.sessionId !== this.sessionId) return false;
-    void this.rc.steerInto(active, prompt);
+    if (!active || active.sessionId !== sessionId) return false;
+    const result = { saved: this.backgroundTaskStore() !== undefined, missed: on.missed };
+    this.rc.injectResult(active, prompt, result, on.injected);
     return true;
   }
 
@@ -1901,7 +2008,8 @@ export class Agent {
     this.startingWakeRun = true;
     let stream: AssistantMessageEventStream;
     try {
-      stream = this.startStreamingRun(prompt, undefined, metadata);
+      const options = info.sessionId === this.sessionId ? undefined : { sessionId: info.sessionId };
+      stream = this.startStreamingRun(prompt, options, metadata);
     } catch (err) {
       queueMicrotask(() => this.settleIdleWork()); // nothing will answer this delivery: the work it held open is over
       throw err;
@@ -1924,7 +2032,7 @@ export class Agent {
     options?: AgentRunOptions,
     seedSubagents?: SubAgentExecutionMetadata[]
   ): AssistantMessageEventStream {
-    const resolved = resolveModel(this.modelStringOrSpec);
+    const resolved = resolveAgentModel(this.modelStringOrSpec, this.ownConnection);
     const effectiveLevel = levelOfThinking(options?.thinking) || this.thinkingConfig?.level;
     if (effectiveLevel) {
       validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
@@ -1933,6 +2041,8 @@ export class Agent {
     const targetContext = this.getSessionContext(options?.sessionId || this.sessionId);
     const mark = this.prepareTurn(prompt, options, targetContext);
     this.persistNow();
+    // Finished tool calls: the saved list for the Agent's own session, a private one for a named session (as in startNonStreamingRun).
+    const toolRecords: SessionToolRecord[] = targetContext === this.context ? this.toolRecords : [];
 
     this.resetBudgetState();
     const runController = new AbortController();
@@ -1955,14 +2065,18 @@ export class Agent {
       ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
       onFailure: this.onFailure,
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
-      ...(this.budget || this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
+      ...(this.budget || this.chat || this.budgetParent
+        ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) }
+        : {}),
       onProgress: () => this.persistNow(),
       onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
       workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
       onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
-      onToolResult: (r: ToolResultRecord) => this.recordTool(r),
+      onToolBatch: () => void (toolRecords.length = 0),
+      onToolResult: (r: ToolResultRecord) => this.recordTool(r, toolRecords),
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
       steerInbox,
+      kept: [] as Array<string | ContentPart[]>,
       onSteerInjected: () => this.persistNow(),
       onHistoryReplaced: (old: Message[], next: Message[]) => {
         if (targetContext === this.context) this.moveRunMarks(old, next);
@@ -1997,7 +2111,7 @@ export class Agent {
         } catch {
           // why: cancelling or releasing something that is already closed is harmless.
         }
-        if (this.stateless) {
+        if (this.stateless && !this.collectingResults) {
           targetContext.messages = [];
           targetContext.thoughtSignatures = [];
         }
@@ -2082,8 +2196,8 @@ export class Agent {
   }
 
   /** Flushes persistence synchronously to disk (used after background fixed workers settle `fixedUsage`). @internal */
-  flushPersist(): void {
-    doPersist(this);
+  flushPersist(): boolean {
+    return doPersist(this);
   }
 
   /** Merges completed worker metadata (incl. steps) into this agent's trace registry. */
@@ -2129,7 +2243,7 @@ export class Agent {
       );
     }
     const ctx = target ?? this.getSessionContext(options?.sessionId || this.sessionId);
-    if (this.stateless) {
+    if (this.stateless && !this.collectingResults) {
       // Stateless runs use a fresh ephemeral context (never shared).
       ctx.messages = [];
       ctx.thoughtSignatures = [];
@@ -2266,7 +2380,7 @@ export class Agent {
   private hasWakeTasksOnDisk(): boolean {
     const store = this.backgroundTaskStore();
     if (!store) return false;
-    return store.listActive().some((r) => r.wake === true) || store.listUndelivered().some((r) => r.wake === true);
+    return [...store.listActive(), ...store.listUndelivered()].some((r) => r.wake === true && this.isOwnTask(r));
   }
 
   // Ends the open work: forgets it and gives every run that belongs to it the final figure (a run that ended earlier saw it still open); in: commitWork and joinOpenWork, out: runMarks timing.
@@ -2279,15 +2393,20 @@ export class Agent {
     }
   }
 
-  /** Prompts still waiting (steers not yet injected, queued follow-ups), as the session journal saves them. @internal */
+  /** The Agent's own session's waiting prompts (steers not yet injected, queued follow-ups), as the journal saves them; a named session lives in memory only, so its prompts are never saved. @internal */
   pendingPrompts(): SessionPending {
+    const own = (sessionId: string | undefined) => !sessionId || sessionId === this.sessionId;
     const pack = (e: { prompt: string | ContentPart[]; options?: AgentRunOptions }) => ({
       prompt: e.prompt,
       ...(e.options?.additionalContext ? { additionalContext: e.options.additionalContext } : {}),
     });
     return {
-      steer: (this.rc.current?.steerInbox ?? []).map(pack),
-      queue: [...this.rc.held, ...this.rc.queue].map(pack),
+      // A steer only ever joins a run of its own session, so the running run's session is the steer's.
+      // A sub-agent's result is not saved here when its task record already holds it: a restart would deliver it twice.
+      steer: own(this.rc.current?.sessionId)
+        ? (this.rc.current?.steerInbox ?? []).filter((e) => !e.result?.saved).map(pack)
+        : [],
+      queue: [...this.rc.held, ...this.rc.queue].filter((e) => own(e.options?.sessionId)).map(pack),
     };
   }
 

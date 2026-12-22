@@ -48,19 +48,29 @@ export async function assertPathAllowed(target: string, roots: readonly string[]
   }
   const path = await import("node:path");
   const fs = await import("node:fs");
-  const real = (p: string): string => {
+  // A path has two readings: its text with `..` applied first, and what opening it gives (links followed first, so
+  // `link/..` is the parent of the link's target). Both are resolved; a path that does not exist has only the first.
+  const readings = (p: string): string[] => {
+    let text = path.resolve(p);
     try {
-      return fs.realpathSync(p);
+      text = fs.realpathSync(text);
     } catch {
-      return path.resolve(p);
+      // why: a path that does not exist keeps its text form, which still has to be inside a root.
+    }
+    try {
+      return [text, fs.realpathSync.native(p)];
+    } catch {
+      return [text]; // what does not open cannot be read either
     }
   };
-  const resolved = real(path.resolve(target));
-  for (const root of roots) {
-    const base = real(path.resolve(root));
-    const rel = path.relative(base, resolved);
-    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) return;
-  }
+  const bases = roots.flatMap(readings);
+  // True when `file` is a root or lies under one; `..notes` is a file name, `..` and `../x` leave the root.
+  const inside = (file: string): boolean =>
+    bases.some((base) => {
+      const rel = path.relative(base, file);
+      return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    });
+  if (readings(target).every(inside)) return;
   throw new SecurityPolicyError(
     `[Agent Accelerator] Path "${target.slice(0, 120)}" is outside the allowed fileAccess roots` +
       `${roots.length === 0 ? " (no local paths are allowed)" : ""}.`

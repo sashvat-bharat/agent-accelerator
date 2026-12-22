@@ -53,13 +53,15 @@ Every cap below is off by default, so a run never stops because of a limit you d
 | `limits.deadlineMs` | Wall-clock time of one run. |
 | `limits.maxToolCallsPerRun` | Tool calls in one run. |
 | `limits.maxTotalTokens` | Tokens in one run, its workers' included. Checked after every model call and every tool batch, so workers that pass it stop the run before another model call. |
-| `budget` | One run of this agent, workers included. |
+| `budget` | One piece of work of this agent: a run, the sub-agents it starts and the turns that read their answers. |
 | `usageLimit` | The whole chat for its whole life, workers included. |
 | `dynamicSubagents.workerBudget` | The run of each chat worker (a spawn or a message). |
 | `dynamicSubagents.scheduledActionBudget` | The run of each scheduled action, retries included. |
 | `dynamicSubagents.maxSpawn` | Workers open at the same time. |
 | `dynamicSubagents.maxDepth` | Levels of workers below the agent. |
 | `dynamicSubagents.workerTimeoutMs` | How long one scheduled-action run may take. An action's own `timeoutMs` can only be shorter. |
+
+**`budget` and background sub-agents.** A sub-agent a run started is checked against the `budget` after each of its turns, at any depth. A prompt sent while it is still out joins the same count: only `maxDurationMs` starts again for that prompt. The counters start afresh with the next run after everything has settled. One you start from code, outside a run, is counted when it settles and is not stopped by the `budget`: cap it with `workerBudget`.
 
 Unlimited also means unbounded cost and memory if a model keeps starting workers. For unattended runs, set `usageLimit`, `workerBudget`, `scheduledActionBudget`, `maxSpawn` or `maxDepth`.
 
@@ -115,7 +117,7 @@ const agent = new Agent({
 - `0` or `Infinity` turns a timeout off. So does a value longer than a timer can wait, about 24.8 days (2,147,483,647 ms). This also holds for tool, scheduled-run and one-call timeouts. A value that is not a number falls back to the default.
 - A timeout throws `TimeoutError`, which counts as a transient failure. A failed `run()` is tried again by `runRetries`. A `stream()` is not retried.
 - Raise `firstByteTimeoutMs` and `streamIdleTimeoutMs` for models that think for minutes before the first token.
-- A long call (Gemini 4 long answers, or a provider whose `isLongRunning()` is true) times each HTTP request only, never the whole call or stream. A status check that times out is retried, and the job keeps running at the provider: only your own abort cancels it.
+- A long call (Gemini 4 long answers, or a provider whose `isLongRunning()` is true) times each HTTP request only, never the whole call or stream. A status check that fails for a passing reason (a timeout, a 503) is retried and then asked again, up to five times in a row. On Google, when the SDK gives up on the job, or you abort, it cancels the job there, so it stops billing.
 - Tools have their own `timeoutMs`. Workers started with `subagents` have no timeout.
 
 ## Retries
@@ -133,12 +135,12 @@ There are two layers.
 
 - It applies when a run failed for a transient reason after `retry` gave up: the provider is down, a timeout, a cut stream.
 - The run continues from where it stopped, after 5 s, 15 s, 45 s and then 60 s. Each retry emits `agent.run_retry`.
-- The prompt is not added again, and finished tool calls are not repeated. The final response includes the failed attempts' tool calls and usage.
+- The prompt is not added again, and finished tool calls are not repeated. Messages steered into the run stay. The final response includes the failed attempts' tool calls and usage.
 - The agent stays busy meanwhile, so queued prompts wait. `interrupt()` or a signal ends the wait.
 - Never retried: aborts, HTTP 400, 401, 403 and 404, bad config or input, budgets and limits.
 - It works for `run()` and queued runs, not for `stream()`.
 
-**`onFailure`** says what happens to the conversation when a run fails. `"auto"` rolls it back unless a tool already ran, because side effects stay on record. `"rollback"` always rolls back. `"keep"` never does. An abort never rolls back.
+**`onFailure`** says what happens to the conversation when a run fails. `"auto"` rolls it back unless a tool already ran, because side effects stay on record. `"rollback"` always rolls back. `"keep"` never does. An abort never rolls back. With `runRetries`, this applies once, after the last attempt has failed: between attempts the history is kept.
 
 ## Limit calls that run at once
 
