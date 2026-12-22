@@ -12,6 +12,7 @@
 - A scheduled action is no longer lost when its agent is late. A process without that `Agent` now waits until more than a minute past the delivery time before it marks the action `missed`, and the owner carries out `onMissed` on an action marked that way. Before, the mark came the moment delivery was due and `onMissed` never ran. Actions already stuck in `missed` with an `onMissed` rule are resolved the next time their agent runs.
 - A restored conversation with pictures now works with `fileAccess.roots` set and after its folder is moved. Before, the run after a restart failed with a path outside the roots, and a saved folder that was moved still pointed at the old place. The agent's own session `media/` folder is now always allowed in its conversation.
 - With several sessions on one `Agent` (the `sessionId` run option), a sub-agent now belongs to the session that started it. Before, any session's model could list, message and steer it, a named session could copy the Agent's own conversation into a sub-agent with `history`, and a named session's sub-agent answers were saved in the Agent's own session file. `agent.workers` in your code still sees them all.
+- A very long error message from a tool no longer freezes the process. Before, the scrub that removes URL passwords took about 12 seconds on 80,000 letters in a row, during which no timeout or abort could fire.
 
 ## Upgrading to 1.7.0
 
