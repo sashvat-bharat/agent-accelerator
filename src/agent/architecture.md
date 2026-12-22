@@ -31,6 +31,7 @@ The agent and everything that runs under it.
 - `runAgentLoop` and `streamAgentLoop` still duplicate the shape of a turn, but the repeated parts live once in helpers at the top of `loop.ts` (`buildTurnOptions`, `promoteThinkingIfAllowed`, `recordModelTurn`, `emitThinkingTrace`, `rollUpToolResults`, `partialProgress`, `newTurnUsage`): change those there, and any change to the turn order itself goes into both loops.
 - An `Agent` runs one thing at a time; delegation forks a copy per call so parallel calls never queue.
 - Finished tool results belong to the run that made them: the Agent's own session records into `toolRecords` (saved, reused on retry and resume), a named session into a private list that is never saved. Waiting prompts are saved for the Agent's own session only (`pendingPrompts`).
+- A sub-agent's result goes only to the session whose run started it (`sessionId` on the task, unset for the Agent's own): injected into that session's run, else one wake turn per session once no run is active; never a second run beside another. Named-session tasks are cancelled when a new Agent opens the folder, and do not hold the work span.
 - A worker is a plain `Agent` with a parent link and presets. Never duplicate logic between Agent and worker.
 - A worker is never less constrained than its parent (`inheritableConfig()`); its children draw only from the tools it was granted.
 - Exactly-once worker calls rest on the call key (parent run mark id + tool call id) and `meta.last`.

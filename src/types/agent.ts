@@ -304,6 +304,8 @@ export interface BackgroundWakeInfo {
   status: "completed" | "failed";
   /** Additional background task ids coalesced into this wake turn when multiple workers settled together. */
   taskIds: string[];
+  /** The session the wake turn runs in: the one whose run started the sub-agents. Show the reply to that session. */
+  sessionId: string;
 }
 
 /** Listener notified synchronously when an automatic background wake-up stream starts on an idle agent. */

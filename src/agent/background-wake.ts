@@ -15,6 +15,8 @@ export interface WakeDeliveryItem {
   status: "completed" | "failed";
   message: string;
   metadata: SubAgentExecutionMetadata;
+  /** The session whose run started the worker: the only one the result is delivered to. */
+  sessionId: string;
 }
 
 /** Minimal surface `BackgroundWakeController` requires from its host `Agent`. */
@@ -23,9 +25,10 @@ export interface BackgroundWakeHost {
   readonly isClosed: boolean;
   readonly isWorker: boolean;
   readonly prompts: Prompts;
-  readonly hasActiveDefaultRun: boolean;
+  /** The session of the run in flight, or undefined when no run is active. */
+  readonly activeRunSession: string | undefined;
   backgroundStore(): BackgroundTaskStore | undefined;
-  injectBusyCompletion(prompt: string): boolean;
+  injectBusyCompletion(prompt: string, sessionId: string): boolean;
   startWakeTurn(
     prompt: string,
     metadata: SubAgentExecutionMetadata[],
@@ -45,7 +48,8 @@ export function formatBackgroundDelivery(
 
 /**
  * Coalesces settled background sub-agent deliveries and automatically wakes an idle parent Agent
- * with a cache-preserving appended user turn (or injects into `steerInbox` when busy).
+ * with a cache-preserving appended user turn (or injects into `steerInbox` when busy). A result only
+ * ever goes to the session that started its worker; while another session's run is active it waits.
  */
 export class BackgroundWakeController {
   private readonly pending: WakeDeliveryItem[] = [];
@@ -59,9 +63,14 @@ export class BackgroundWakeController {
     return this.pending.length > 0 || this.wakeScheduled || this.activeWakePromise !== undefined;
   }
 
-  /** True while settled deliveries wait to be injected or to start a wake turn (not counting a wake turn that already runs). */
+  /** True while results for the Agent's own session wait to be injected or to start a wake turn (not counting a wake turn that already runs). */
   hasQueuedDelivery(): boolean {
-    return this.pending.length > 0 || this.wakeScheduled;
+    return this.pending.some((item) => item.sessionId === this.host.sessionId);
+  }
+
+  /** Delivers results that waited for another session's run to end; the Agent calls it when it goes idle. */
+  flushWaiting(): void {
+    if (this.pending.length > 0) this.scheduleFlush();
   }
 
   /** Cancels queued undelivered wakes (used by `close()` and `importSession()`). */
@@ -88,6 +97,7 @@ export class BackgroundWakeController {
         status: event.reply.error ? "failed" : "completed",
         message,
         metadata: event.reply.metadata,
+        sessionId: event.sessionId ?? this.host.sessionId,
       },
     ]);
   }
@@ -95,18 +105,28 @@ export class BackgroundWakeController {
   /** Enqueues one or more finished task payloads for immediate busy injection or coalesced idle wake-up. */
   deliverItems(items: readonly WakeDeliveryItem[]): void {
     if (this.host.isClosed || items.length === 0) return;
-    if (this.host.hasActiveDefaultRun) {
-      const prompt = items.map((i) => i.message).join("\n\n");
-      if (this.host.injectBusyCompletion(prompt)) {
-        this.markDelivered(items);
-        return;
-      }
-    }
-    this.pending.push(...items);
-    if (!this.wakeScheduled) {
-      this.wakeScheduled = true;
-      queueMicrotask(() => this.flushWake());
-    }
+    const rest = this.injectIntoActiveRun(items);
+    if (rest.length === 0) return;
+    this.pending.push(...rest);
+    this.scheduleFlush();
+  }
+
+  // Runs `flushWake` once on the next microtask, however many deliveries arrive before it; in: deliverItems/flushWaiting, out: one queued flush.
+  private scheduleFlush(): void {
+    if (this.wakeScheduled) return;
+    this.wakeScheduled = true;
+    queueMicrotask(() => this.flushWake());
+  }
+
+  // Puts the results that belong to the run in flight into its steer inbox; in: deliveries, out: the ones still to deliver.
+  private injectIntoActiveRun(items: readonly WakeDeliveryItem[]): WakeDeliveryItem[] {
+    const session = this.host.activeRunSession;
+    const mine = items.filter((item) => item.sessionId === session);
+    if (session === undefined || mine.length === 0) return [...items];
+    const prompt = mine.map((item) => item.message).join("\n\n");
+    if (!this.host.injectBusyCompletion(prompt, session)) return [...items];
+    this.markDelivered(mine);
+    return items.filter((item) => item.sessionId !== session);
   }
 
   // Marks every delivered background task record on disk cleanly without throwing; in: delivered items, out: updated BackgroundTaskStore records.
@@ -123,23 +143,24 @@ export class BackgroundWakeController {
     }
   }
 
-  // Drains queued deliveries into the active steerInbox if busy or starts one combined wake turn if idle; in: queueMicrotask, out: wake stream.
+  // Drains queued deliveries into the active run of their session, or starts one combined wake turn per session if idle; in: queueMicrotask, out: wake stream.
   private flushWake(): void {
     this.wakeScheduled = false;
     if (this.host.isClosed || this.pending.length === 0) {
       this.pending.length = 0;
       return;
     }
-    const batch = this.pending.splice(0);
-    if (this.host.hasActiveDefaultRun) {
-      const prompt = batch.map((b) => b.message).join("\n\n");
-      if (this.host.injectBusyCompletion(prompt)) {
-        this.markDelivered(batch);
-        return;
-      }
-    }
-    const first = batch[0];
+    const rest = this.injectIntoActiveRun(this.pending.splice(0));
+    const first = rest[0];
     if (!first) return;
+    // Another session's run is active: no second run beside it; `flushWaiting` comes back when the agent is idle.
+    if (this.host.activeRunSession !== undefined) {
+      this.pending.push(...rest);
+      return;
+    }
+    const sessionId = first.sessionId;
+    const batch = rest.filter((item) => item.sessionId === sessionId);
+    this.pending.push(...rest.filter((item) => item.sessionId !== sessionId));
     const info: BackgroundWakeInfo = {
       taskId: first.taskId,
       workerId: first.workerId,
@@ -147,13 +168,14 @@ export class BackgroundWakeController {
       kind: first.kind,
       status: first.status,
       taskIds: batch.map((b) => b.taskId),
+      sessionId,
     };
     const prompt = batch.map((b) => b.message).join("\n\n");
     telemetryBus.emit({
       code: "agent.background_wake",
-      message: `[Agent Accelerator] waking idle agent ${this.host.sessionId} for ${batch.length} completed background task(s)`,
+      message: `[Agent Accelerator] waking idle agent ${sessionId} for ${batch.length} completed background task(s)`,
       data: {
-        sessionId: this.host.sessionId,
+        sessionId,
         workerId: info.workerId,
         taskId: info.taskId,
         taskIds: info.taskIds,
@@ -171,8 +193,8 @@ export class BackgroundWakeController {
       const tracked = stream.result().catch((err) => {
         telemetryBus.emitWarning(
           "agent.background_wake_failed",
-          `[Agent Accelerator] Background wake turn for ${this.host.sessionId} failed: ${err instanceof Error ? err.message : String(err)}`,
-          { sessionId: this.host.sessionId, taskIds: info.taskIds }
+          `[Agent Accelerator] Background wake turn for ${sessionId} failed: ${err instanceof Error ? err.message : String(err)}`,
+          { sessionId, taskIds: info.taskIds }
         );
       });
       this.activeWakePromise = tracked;
@@ -182,9 +204,10 @@ export class BackgroundWakeController {
     } catch (err) {
       telemetryBus.emitWarning(
         "agent.background_wake_failed",
-        `[Agent Accelerator] Failed to start background wake turn for ${this.host.sessionId}: ${err instanceof Error ? err.message : String(err)}`,
-        { sessionId: this.host.sessionId, taskIds: info.taskIds }
+        `[Agent Accelerator] Failed to start background wake turn for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+        { sessionId, taskIds: info.taskIds }
       );
+      this.flushWaiting(); // results of other sessions must not wait on a turn that never started
     }
   }
 }

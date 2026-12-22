@@ -81,6 +81,8 @@ console.log((await next).text); // its own run and response
 
 Sub-agents run asynchronously in the background by default so the main agent stays responsive to user messages:
 
+Each result goes only to the session that started the worker; with several `sessionId`s, `info.sessionId` in `onWake` says which one woke.
+
 - **When settled while busy:** Completed or failed background worker results inject into the active run's `steerInbox` and are absorbed at the next turn boundary without resetting history.
 - **When settled while idle:** Completed results coalesce and automatically wake the agent through `onWake` / `agent.onWake((stream, info) => ...)`. Use `await agent.waitForIdle()` to wait for all background workers and automatic wake turns to complete.
 - **Mid-run worker steering:** Redirect running workers mid-turn with `agent.workers.steer(id, text)`, `subagents({ command: "steer", id, task })`, or `<fixedWorker>({ id, task })`. Steers inject into the worker's `steerInbox` at its next turn boundary while keeping its prompt cache and provider chain intact.

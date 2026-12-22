@@ -496,7 +496,10 @@ export class Agent {
     const self = this;
     this.rc = new RunControl({
       persistNow: () => this.persistNow(),
-      onIdle: () => this.settleIdleWork(),
+      onIdle: () => {
+        this.wakeController.flushWaiting();
+        this.settleIdleWork();
+      },
       startNonStreamingRun: (prompt, options) => this.startNonStreamingRun(prompt, options),
       startStreamingRun: (prompt, options) => this.startStreamingRun(prompt, options),
       get midSessionConfig() {
@@ -516,11 +519,11 @@ export class Agent {
         return self.parentSessionId !== undefined;
       },
       prompts: this.prompts,
-      get hasActiveDefaultRun() {
-        return self.rc.current !== null && self.rc.current.sessionId === self.sessionId;
+      get activeRunSession() {
+        return self.rc.current?.sessionId;
       },
       backgroundStore: () => this.backgroundTaskStore(),
-      injectBusyCompletion: (prompt) => this.injectBackgroundCompletion(prompt),
+      injectBusyCompletion: (prompt, sessionId) => this.injectBackgroundCompletion(prompt, sessionId),
       startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
     });
     // Run limits (sub-agents inherit unless overridden).
@@ -634,6 +637,7 @@ export class Agent {
     this.context = new AgentContext(this.getFullInstructions());
     this.registerTelemetryFolder();
     if (dyn?.allowScheduledActions) registerAgent(this);
+    this.dropNamedSessionTasks();
     if (this.recoverSession() && this.resumeMode === "automatic") {
       // Synchronously, so a run() issued right after construction queues BEHIND the resumed run.
       this.resume().catch((err) => this.reportResumeFailure(err));
@@ -1868,6 +1872,7 @@ export class Agent {
       status: record.status === "failed" ? "failed" : "completed",
       message,
       metadata,
+      sessionId: this.sessionId,
     };
   }
 
@@ -1876,21 +1881,39 @@ export class Agent {
     if (this.closed || this.parentSessionId !== undefined) return;
     const store = this.backgroundTaskStore();
     if (!store) return;
-    const undelivered = store.listUndelivered().filter((r) => r.wake === true);
+    const undelivered = store.listUndelivered().filter((r) => r.wake === true && this.isOwnTask(r));
     if (undelivered.length > 0) {
       this.wakeController.deliverItems(undelivered.map((record) => this.wakeDeliveryFromRecord(record)));
     }
-    const active = store.listActive().filter((r) => r.wake === true);
+    const active = store.listActive().filter((r) => r.wake === true && this.isOwnTask(r));
     if (active.length > 0) {
       this.workers.recoverBackgroundTasks(active);
     }
   }
 
-  // Injects settled background worker output into the active default-session steerInbox without mutating prefix history; in: wakeController, out: boolean.
-  private injectBackgroundCompletion(prompt: string): boolean {
+  // Closes the saved tasks a named session started before a restart: that session lived in memory, so their results have nowhere to go; in: the constructor only (nothing runs yet), out: cancelled task records.
+  private dropNamedSessionTasks(): void {
+    if (this.parentSessionId !== undefined) return;
+    const store = this.backgroundTaskStore();
+    if (!store) return;
+    for (const record of [...store.listUndelivered(), ...store.listActive()]) {
+      if (!this.isOwnTask(record)) {
+        store.markCancelled(record.id, { error: "its named session was gone after a restart" });
+      }
+    }
+  }
+
+  // Tells whether a saved background task belongs to the Agent's own session; in: a task record, out: recovery and the work span.
+  private isOwnTask(record: BackgroundTaskRecord): boolean {
+    return record.sessionId === undefined || record.sessionId === this.sessionId;
+  }
+
+  // Injects settled background worker output into the active steerInbox of its own session without mutating prefix history; in: wakeController, out: boolean.
+  private injectBackgroundCompletion(prompt: string, sessionId: string): boolean {
     const active = this.rc.current;
-    if (!active || active.sessionId !== this.sessionId) return false;
-    void this.rc.steerInto(active, prompt);
+    if (!active || active.sessionId !== sessionId) return false;
+    // A named session is named on the steer too: if the run ends first, the follow-up runs in that session.
+    void this.rc.steerInto(active, prompt, sessionId === this.sessionId ? undefined : { sessionId });
     return true;
   }
 
@@ -1903,7 +1926,8 @@ export class Agent {
     this.startingWakeRun = true;
     let stream: AssistantMessageEventStream;
     try {
-      stream = this.startStreamingRun(prompt, undefined, metadata);
+      const options = info.sessionId === this.sessionId ? undefined : { sessionId: info.sessionId };
+      stream = this.startStreamingRun(prompt, options, metadata);
     } catch (err) {
       queueMicrotask(() => this.settleIdleWork()); // nothing will answer this delivery: the work it held open is over
       throw err;
@@ -2270,7 +2294,7 @@ export class Agent {
   private hasWakeTasksOnDisk(): boolean {
     const store = this.backgroundTaskStore();
     if (!store) return false;
-    return store.listActive().some((r) => r.wake === true) || store.listUndelivered().some((r) => r.wake === true);
+    return [...store.listActive(), ...store.listUndelivered()].some((r) => r.wake === true && this.isOwnTask(r));
   }
 
   // Ends the open work: forgets it and gives every run that belongs to it the final figure (a run that ended earlier saw it still open); in: commitWork and joinOpenWork, out: runMarks timing.

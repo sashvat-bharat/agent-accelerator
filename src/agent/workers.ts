@@ -65,6 +65,8 @@ export interface FixedWorkerLaunchRequest {
   name: string;
   role?: string;
   task: string;
+  /** The calling run's session: the result is delivered there. */
+  sessionId?: string;
   callId?: string;
   signal?: AbortSignal;
   onSubagentEvent?: WorkerCallOptions["onSubagentEvent"];
@@ -113,6 +115,8 @@ export interface WorkerCompletionEvent {
   wake?: boolean;
   record?: BackgroundTaskRecord;
   cancelled?: boolean;
+  /** The named session that started the task; unset for the Agent's own session. */
+  sessionId?: string;
 }
 
 /** Options of one `spawn`/`message` call. */
@@ -123,6 +127,8 @@ export interface WorkerCallOptions {
   callId?: string;
   /** Set `true` to trigger automatic idle wake-up on the parent even when spawned outside a model tool call. */
   wake?: boolean;
+  /** @internal The calling run's session, set by the SDK's delegation tools: the result is delivered there. */
+  sessionId?: string;
   /** Receives the worker's live text and thinking deltas. */
   onSubagentEvent?: (event: {
     trackingId: string;
@@ -157,6 +163,8 @@ interface ActiveTask {
   cancelled?: boolean;
   /** Whether its result wakes (or is injected into) the parent when it settles. */
   wake?: boolean;
+  /** The named session its result goes to; unset for the Agent's own session. */
+  sessionId?: string;
   pendingSteers: string[];
 }
 
@@ -482,6 +490,7 @@ export class WorkerRegistry {
       onSubagentEvent: req.onSubagentEvent,
       signal: req.signal,
       wake: true,
+      sessionId: req.sessionId,
       replayed: false,
       onSettle: this.fixedSettleCleanup(fixedEntry, worker, req.template, ownsCopy),
     });
@@ -670,12 +679,12 @@ export class WorkerRegistry {
     throw new ValidationError(`Worker "${id}" has no active or completed task to wait for.`);
   }
 
-  /** How many running background tasks will hand their result to the parent when they settle (a cancelled one is not counted); 1 while a restart is still recovering tasks. Used to tell whether a piece of work is still going on. @internal */
+  /** How many running background tasks will hand their result to the Agent's own session when they settle (a cancelled or named-session one is not counted); 1 while a restart is still recovering tasks. Used to tell whether a piece of work is still going on. @internal */
   awaitingWake(): number {
     if (this.recoveryPromise) return 1;
     let count = 0;
     for (const e of this.entries.values()) {
-      if (e.active?.wake === true && !e.active.cancelled) count++;
+      if (e.active?.wake === true && !e.active.cancelled && e.active.sessionId === undefined) count++;
     }
     return count;
   }
@@ -1050,6 +1059,7 @@ export class WorkerRegistry {
       onSubagentEvent: opts.onSubagentEvent,
       signal: opts.signal,
       wake: opts.wake,
+      sessionId: opts.sessionId,
       replayed: Boolean(replayed),
     });
   }
@@ -1064,6 +1074,7 @@ export class WorkerRegistry {
     onSubagentEvent?: WorkerCallOptions["onSubagentEvent"];
     signal?: AbortSignal;
     wake?: boolean;
+    sessionId?: string;
     replayed: boolean;
     existingTaskId?: string;
     recoveredSteers?: string[];
@@ -1084,6 +1095,8 @@ export class WorkerRegistry {
     };
 
     const taskId = params.existingTaskId ?? newBackgroundTaskId(meta.id);
+    // Only a named session is recorded: a task of the Agent's own session needs no address.
+    const target = params.sessionId && params.sessionId !== this.parent.sessionId ? params.sessionId : undefined;
     const startTime = nowMs();
     const store = this.backgroundStore();
     if (!params.existingTaskId) {
@@ -1096,6 +1109,7 @@ export class WorkerRegistry {
         workerSessionId: meta.sessionId,
         callId: params.callId,
         parentRunId: lineageBase.parentRunId,
+        ...(target ? { sessionId: target } : {}),
         task: text,
         instructions: meta.instructions,
         tools: meta.tools,
@@ -1141,6 +1155,7 @@ export class WorkerRegistry {
       promise: Promise.resolve({} as WorkerReply),
       abortController,
       ...(params.wake !== undefined ? { wake: params.wake } : {}),
+      ...(target ? { sessionId: target } : {}),
       pendingSteers,
     };
     entry.active = active;
@@ -1266,6 +1281,7 @@ export class WorkerRegistry {
         kind,
         ...(params.callId ? { callId: params.callId } : {}),
         ...(params.wake !== undefined ? { wake: params.wake } : {}),
+        ...(target ? { sessionId: target } : {}),
         record,
         cancelled,
       });

@@ -654,6 +654,7 @@ export function agentToTool(
             role: agentInstance.description,
             task,
             callId: ctx?.toolCallId,
+            sessionId: ctx?.sessionId,
             onSubagentEvent: ctx?.onSubagentEvent,
           });
           const bg = {

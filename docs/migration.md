@@ -2,12 +2,13 @@
 
 > What was removed or renamed, and what to use now.
 
-## Upgrading to 1.6.1
+## Upgrading to 1.7.0
 
-1.6.1 fixes bugs. Nothing was removed or renamed.
+1.7.0 fixes bugs. Nothing was removed or renamed; `onWake` info and saved background tasks gain a `sessionId` field.
 
 - **Tool results of one session stay in that session.** When one `Agent` served several `sessionId`s, a finished tool call of a named session was also saved with the Agent's own session, and could later answer a call with the same id there. A named session's results now stay with its own run and are not saved.
 - **Waiting prompts of another session are no longer saved.** A queued prompt or a waiting steer of a named session was saved without its `sessionId`, so after a restart `resume()` ran it in the Agent's own session. Only the Agent's own session's waiting prompts are saved now.
+- **A sub-agent's result goes back to the session that started it.** A result started by a named session was delivered into the Agent's own session, and could start a second run beside another session's. It is now delivered only into its own session, waiting while another session runs; `info.sessionId` in `onWake` says which. After a restart, results for a named session are dropped.
 
 ## Upgrading to 1.6.0
 
