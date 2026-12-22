@@ -4,6 +4,7 @@
  */
 import * as path from "node:path";
 import { bytesToBase64 } from "../utils/base64.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 import { writeFileDurable } from "../utils/durable.ts";
 import type { ImagePart } from "../types/message.ts";
 import type { ImageEditOptions, ImageOptions, ImageResultData } from "../types/image.ts";
@@ -31,6 +32,15 @@ interface Origin {
   >;
 }
 const origins = new WeakMap<GeneratedImage, Origin>();
+
+// The connection settings an edit starts from: the first call's key, address and headers belong to its provider, so a
+// model of another provider gets none of them; in: the picture's origin and the edit's model, out: the options below the caller's.
+function inheritedBy(origin: Origin, model: string): Origin["inherit"] {
+  const provider = (id: string): string => canonicalProvider(id.split("/")[0] ?? "");
+  if (provider(model) === provider(origin.model)) return origin.inherit;
+  const { apiKey: _apiKey, baseUrl: _baseUrl, headers: _headers, ...portable } = origin.inherit;
+  return portable;
+}
 
 /** Records where a picture came from (used by `generateImage`). Internal. */
 export function attachOrigin(image: GeneratedImage, origin: Origin): void {
@@ -81,8 +91,9 @@ export class GeneratedImage {
 
   /**
    * Changes this picture: `await image.edit("Make it night")`. Runs `generateImage` with `continueFrom: this`, the model and the
-   * connection settings (key, endpoint, headers, fetch, retry, timeout) of the call that made it, and your options on top. Nothing
-   * else carries over: ask again for a size, quality or `n` if you want them (an edit keeps the picture's own size by default).
+   * connection settings (key, endpoint, headers, fetch, retry, timeout) of the call that made it, and your options on top. The
+   * key, endpoint and headers carry over only to a model of the same provider. Nothing else carries over: ask again
+   * for a size, quality or `n` if you want them (an edit keeps the picture's own size by default).
    * On the same Google model it continues the conversation; elsewhere the picture is sent as a reference.
    */
   async edit(prompt: string, options: ImageEditOptions = {}): Promise<ImageResult> {
@@ -93,7 +104,13 @@ export class GeneratedImage {
         "[Agent Accelerator] edit() needs a model: this picture was not made by generateImage, so pass { model }."
       );
     const { generateImage } = await import("./generate.ts");
-    return generateImage({ ...origin?.inherit, ...options, model, prompt, continueFrom: this });
+    return generateImage({
+      ...(origin ? inheritedBy(origin, model) : {}),
+      ...options,
+      model,
+      prompt,
+      continueFrom: this,
+    });
   }
 
   /** A short description (never the bytes) so `JSON.stringify` and logs stay small. */
