@@ -7,7 +7,7 @@ import type { Agent } from "./agent.ts";
 import type { ThinkingLevel } from "../types/core.ts";
 import { SessionLoadError } from "../types/errors.ts";
 import { assertModelAllowed } from "../config/models.ts";
-import { resolveModelUnchecked } from "../providers/registry.ts";
+import { type OwnConnection, resolveModelUnchecked } from "../providers/registry.ts";
 import { unregisterSessionFolder } from "../telemetry-file.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { clearSessionRouting } from "../providers.ts";
@@ -18,11 +18,11 @@ import { isLocalPathInput } from "../utils/safe-io.ts";
 import type { SubAgentTrace } from "./delegation.ts";
 
 // Throws ModelNotAllowedError when `model` resolves to a model outside the program's list (`setModels`); a model that cannot be resolved at all is left to the run, which reports it; in: the Agent constructor and importSessionInto, out: nothing or the error.
-export function checkModelAllowed(model: unknown): void {
+export function checkModelAllowed(model: unknown, own: OwnConnection): void {
   if (!model) return;
   let resolved: ReturnType<typeof resolveModelUnchecked>;
   try {
-    resolved = resolveModelUnchecked(model as string);
+    resolved = resolveModelUnchecked(model as string, own);
   } catch {
     return;
   }
@@ -70,8 +70,8 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
     );
   }
   warnOnLocalMediaPaths(agent, data.messages ?? []);
-  checkModelAllowed(data.model); // an imported session may not smuggle in a model outside the list
-  checkModelAllowed(data.subagentModel);
+  checkModelAllowed(data.model, agent.ownConnection); // an imported session may not smuggle in a model outside the list
+  checkModelAllowed(data.subagentModel, agent.ownConnection);
   const prevSid = agent.sessionId;
   const self: Writable<Agent> = agent; // the restored fields are read-only for callers; this typed view lets the import assign them
   if (data.sessionId) self.sessionId = data.sessionId;

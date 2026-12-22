@@ -169,3 +169,69 @@ describe("routing", () => {
     expect(await fail("acme-org/model-b")).not.toContain("openrouter/");
   });
 });
+
+describe("a tagged model of the caller's own server is never sent to OpenRouter", () => {
+  const openRouterKey = process.env.OPENROUTER_API_KEY;
+  beforeEach(() => {
+    process.env.OPENROUTER_API_KEY = "sk-or-from-env";
+    setConfigs({ values: { catalog_refresh: "off" } });
+  });
+  afterEach(() => {
+    if (openRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = openRouterKey;
+  });
+
+  // Runs one call and returns where it went and with which Authorization header.
+  const sent = async (config: ConstructorParameters<typeof Agent>[0]) => {
+    const net = recordingFetch(() => chatReply("hi"));
+    const agent = new Agent({ ...config, fetch: net.fn, runRetries: 0, maxTurns: 1 });
+    await agent.run("hello").catch(() => {}); // only where the request went matters here
+    await agent.close();
+    return { url: net.calls[0]?.url, auth: net.calls[0]?.headers["authorization"] };
+  };
+
+  test("with the agent's own baseUrl, for a local runtime or any other prefix", async () => {
+    for (const prefix of ["ollama", "acme-own"]) {
+      const call = await sent({ model: `${prefix}/qwen2.5:7b`, baseUrl: `http://localhost:11434/${prefix}` });
+      expect(call.url).toBe(`http://localhost:11434/${prefix}/chat/completions`);
+      expect(call.auth).toBeUndefined();
+    }
+  });
+
+  test("the ModelProvider helper for an OpenAI-compatible server", async () => {
+    const model = ModelProvider.OpenAICompatible("qwen2.5:7b", undefined, { baseUrl: "http://localhost:1234/v1" });
+    expect((await sent({ model })).url).toBe("http://localhost:1234/v1/chat/completions");
+  });
+
+  test("a local runtime with no address is a setup error, not an OpenRouter call", () => {
+    for (const model of ["ollama/qwen2.5:7b", "lmstudio/qwen:7b", "custom/qwen:7b"]) {
+      expect(resolveModel(model).provider.id).not.toBe("openrouter");
+    }
+  });
+
+  test("an API key alone reaches OpenRouter only for a model OpenRouter lists", async () => {
+    registerModel({ id: "acme-org/listed:free", provider: "openrouter", name: "L", contextWindow: 1000, maxOutputTokens: 100, capabilities: {} });
+    const net = recordingFetch(() => chatReply("hi"));
+    const other = new Agent({ model: "acme-other/model:free", apiKey: "their-key", fetch: net.fn, runRetries: 0 });
+    await expect(other.run("hello")).rejects.toBeInstanceOf(ConfigError);
+    expect(net.calls).toHaveLength(0);
+    const listed = await sent({ model: "acme-org/listed:free", apiKey: "sk-or-in-code" });
+    expect(listed.url).toStartWith("https://openrouter.ai/");
+    expect(listed.auth).toBe("Bearer sk-or-in-code");
+  });
+
+  test("a sub-agent on the same server keeps the parent's address", async () => {
+    const net = recordingFetch(() => chatReply("hi"));
+    const agent = new Agent({
+      model: "acme-team/lead:1",
+      baseUrl: "http://localhost:9000/v1",
+      fetch: net.fn,
+      dynamicSubagents: { model: "acme-team/worker:2" },
+    });
+    await agent.workers.spawn({ name: "w", instructions: "w", task: "t" });
+    await agent.workers.waitAll();
+    expect(net.calls[0]?.url).toBe("http://localhost:9000/v1/chat/completions");
+    await agent.close();
+  });
+});
+

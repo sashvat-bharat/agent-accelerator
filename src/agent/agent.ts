@@ -29,7 +29,7 @@ import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace, WorkTimingTrac
 import { closeWorkTiming, extendWorkTiming, roundDurationMs, summarizeRunTiming } from "../session/timing.ts";
 import { AssistantMessageEventStream, type StreamEventListener } from "../streaming/event-stream.ts";
 import { AgentContext, deepCloneValue } from "./context.ts";
-import { resolveModel } from "../providers/registry.ts";
+import { resolveAgentModel } from "../providers/registry.ts";
 import { buildAgentTools } from "./delegation.ts";
 import { isRecord } from "../utils/guards.ts";
 import { createSubagentsTool } from "./subagents-tool.ts";
@@ -115,7 +115,7 @@ import { telemetryBus } from "../telemetry.ts";
 import { ToolLogs, type ToolLogWriter } from "../session/tool-log.ts";
 import { clearSessionRouting, normalizeStructuredOutput } from "../providers.ts";
 import type { ModelSpec, StructuredOutputSpec } from "../types/model.ts";
-import type { ModelProviderInstance } from "../providers/registry.ts";
+import type { ModelProviderInstance, OwnConnection } from "../providers/registry.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { validateModelThinking, ensureModelCatalogFresh } from "../models/catalog.ts";
 import { buildSessionData, type PersistedAgentSession, type SessionTotals } from "../session/store.ts";
@@ -260,6 +260,8 @@ export class Agent {
   readonly apiKey?: string;
   /** Explicit provider endpoint override. */
   readonly baseUrl?: string;
+  /** The address and keys this Agent brings itself, read when its model string is resolved. @internal */
+  readonly ownConnection: OwnConnection;
   /** Headers applied to requests. */
   readonly customHeaders?: Record<string, string>;
   /** Mutable conversation context. */
@@ -388,12 +390,18 @@ export class Agent {
     // ModelProviderInstance {model,apiKey,...} and ModelSpec {id,provider}; no model = the choice saved in this home.
     const { modelStringOrSpec, rawModel } = resolveMainModel(config.model, this.home);
     this.modelStringOrSpec = modelStringOrSpec as string | ModelSpec;
-    checkModelAllowed(modelStringOrSpec); // fail at construction, not at the first run
+    const modelHelper = (
+      typeof rawModel === "object" && rawModel !== null && "model" in rawModel ? rawModel : undefined
+    ) as ModelProviderInstance | undefined; // a `ModelProvider.*` result carries its own key, endpoint and level
+    this.apiKey = modelHelper?.apiKey || config.apiKey;
+    this.baseUrl = modelHelper?.baseUrl || config.baseUrl;
+    this.ownConnection = { apiKey: this.apiKey, baseUrl: this.baseUrl, env: config.env };
+    checkModelAllowed(modelStringOrSpec, this.ownConnection); // fail at construction, not at the first run
     const dynRaw = config.dynamicSubagents;
     // Worker model: dynamicSubagents.model, else the saved or default worker model.
     const dynModel = resolveDynamicModelInput(dynRaw, this.home);
     this.subagentModel = dynModel;
-    if (dynRaw) checkModelAllowed(dynModel); // the developer's worker model must be on the list too
+    if (dynRaw) checkModelAllowed(dynModel, this.ownConnection); // the developer's worker model must be on the list too
     const dynEnabled = dynRaw ? (dynRaw.enabled ?? true) : false;
     if (dynRaw) {
       const dynTools = normalizeToolMap(
@@ -460,11 +468,6 @@ export class Agent {
           : {}),
       };
     }
-    const modelHelper = (
-      typeof rawModel === "object" && rawModel !== null && "model" in rawModel ? rawModel : undefined
-    ) as ModelProviderInstance | undefined; // a `ModelProvider.*` result carries its own key, endpoint and level
-    this.apiKey = modelHelper?.apiKey || config.apiKey;
-    this.baseUrl = modelHelper?.baseUrl || config.baseUrl;
     this.customHeaders = config.headers;
     this.maxTurns =
       config.maxTurns === undefined || config.maxTurns === 0 || config.maxTurns === Infinity
@@ -1719,7 +1722,7 @@ export class Agent {
     const toolRecords: SessionToolRecord[] = targetContext === this.context ? this.toolRecords : [];
     const task = (async (): Promise<AgentResponse> => {
       await ensureModelCatalogFresh();
-      const resolved = resolveModel(this.modelStringOrSpec);
+      const resolved = resolveAgentModel(this.modelStringOrSpec, this.ownConnection);
       const effectiveLevel = levelOfThinking(runOptions.thinking) || this.thinkingConfig?.level;
       if (effectiveLevel) {
         validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
@@ -1950,7 +1953,7 @@ export class Agent {
     options?: AgentRunOptions,
     seedSubagents?: SubAgentExecutionMetadata[]
   ): AssistantMessageEventStream {
-    const resolved = resolveModel(this.modelStringOrSpec);
+    const resolved = resolveAgentModel(this.modelStringOrSpec, this.ownConnection);
     const effectiveLevel = levelOfThinking(options?.thinking) || this.thinkingConfig?.level;
     if (effectiveLevel) {
       validateModelThinking(resolved.provider.id, resolved.modelId, effectiveLevel);
