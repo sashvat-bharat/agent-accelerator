@@ -225,11 +225,11 @@ describe("a sub-agent written as data: reports", () => {
     const res = await top.run("go");
     await top.waitForSubagents();
     expect(res.text).toBe("done");
-    expect(models.sort()).toEqual(["m", "m", "p", "p", "w"]);
+    expect(models.sort()).toEqual(["m", "m", "m", "p", "p", "w"]); // the middle one reads its sub-agent's answer
     const report = top.usageReport();
     expect(report.workers.map((w) => [w.id, w.status])).toEqual([["middle", "fixed"]]);
     expect(report.workers[0]!.workers.map((w) => [w.id, w.status, w.turns])).toEqual([["researcher", "fixed", 1]]);
-    expect(report.total.turns).toBe(5);
+    expect(report.total.turns).toBe(6);
   });
 
   it("mixes with an Agent and the { name, description, agent } form", () => {

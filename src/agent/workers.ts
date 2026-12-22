@@ -17,7 +17,7 @@ import { sessionDirFor, loadSessionDir } from "../session/store.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { hashSessionPart, newRunId, newTurnId, nowMs } from "../utils/session.ts";
 import { buildDynamicWorkerConfig, grantWorkerTools, sanitizeToolName } from "./worker.ts";
-import { endsWithStop } from "./loop.ts";
+import { WorkerRun, savedAnswer } from "./worker-run.ts";
 import {
   chargeBudgetUsage,
   createChildSessionId,
@@ -165,7 +165,8 @@ interface ActiveTask {
   wake?: boolean;
   /** The named session its result goes to; unset for the Agent's own session. */
   sessionId?: string;
-  pendingSteers: string[];
+  /** The task's turns, until the worker's own workers have answered. */
+  run: WorkerRun;
 }
 
 interface Entry {
@@ -192,20 +193,6 @@ function requireText(field: string, value: unknown): string {
 function newBackgroundTaskId(workerId: string): string {
   const rand = newRunId().replace(/^run_/, "").slice(0, 12);
   return `${workerId.slice(0, 48)}-${rand}`.slice(0, 64);
-}
-
-// The answer a worker gave before a crash: the text of its last assistant message, "stopped" when a tool ended the run right after it; undefined when the history does not end with an answer; in: a worker's history, out: a replayed call's reply.
-function savedAnswer(messages: Message[]): WorkerRunResult | undefined {
-  const stopped = endsWithStop(messages);
-  let i = messages.length - 1;
-  while (stopped && messages[i]?.role === "tool") i--;
-  const last = messages[i];
-  if (!last || last.role !== "assistant") return undefined;
-  const text =
-    typeof last.content === "string"
-      ? last.content
-      : last.content.map((p) => (p.type === "text" ? p.text : "")).join("");
-  return stopped ? { text, finishReason: "stopped" } : { text };
 }
 
 // Collects steers recorded in `<session>/background/<taskId>.json` that never flushed into the worker's history or held steers; in: recoverBackgroundTasks, out: unapplied steer prompts.
@@ -656,11 +643,7 @@ export class WorkerRegistry {
     }
     const taskId = entry.active.taskId;
     this.backgroundStore()?.appendSteer(taskId, clean, Date.now());
-    if (entry.agent.isBusy) {
-      void entry.agent.steer(clean);
-    } else {
-      entry.active.pendingSteers.push(clean);
-    }
+    entry.active.run.steer(clean);
     return {
       id: entry.meta.id,
       name: entry.meta.name,
@@ -689,8 +672,8 @@ export class WorkerRegistry {
     return count;
   }
 
-  // True when recovery is binding or any worker on this registry (or a nested child tree) is still running; in: waitAll, out: wait condition.
-  private hasActive(): boolean {
+  /** True when recovery is binding or any worker on this registry (or a nested child tree) is still running. @internal */
+  hasActive(): boolean {
     if (this.recoveryPromise) return true;
     for (const e of this.entries.values()) {
       if (e.active || e.agent?.workers.hasActive()) return true;
@@ -1131,7 +1114,7 @@ export class WorkerRegistry {
     agent.workerLineage = { runId: lineage.runId, rootRunId: runIds.rootRunId }; // for the workers it starts
 
     const abortController = new AbortController();
-    const pendingSteers: string[] = [...(params.recoveredSteers ?? [])];
+    const run = new WorkerRun(agent);
     const onAbort = (reason?: unknown): void => {
       if (!agent.isClosed) {
         agent.interrupt(reason instanceof Error ? reason : undefined);
@@ -1156,7 +1139,7 @@ export class WorkerRegistry {
       abortController,
       ...(params.wake !== undefined ? { wake: params.wake } : {}),
       ...(target ? { sessionId: target } : {}),
-      pendingSteers,
+      run,
     };
     entry.active = active;
 
@@ -1166,15 +1149,19 @@ export class WorkerRegistry {
       : params.replayed;
 
     let streamDetach: (() => void) | undefined;
-    let streamResultPromise: Promise<WorkerRunResult> | undefined;
-    if (!shouldResumeWorker && !abortController.signal.aborted && !params.signal?.aborted) {
-      const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
-      streamDetach = live.attachToStream(stream);
-      streamResultPromise = stream.result();
-      while (pendingSteers.length > 0 && agent.isBusy) {
-        const steerText = pendingSteers.shift();
-        if (steerText) void agent.steer(steerText);
+    const recovered = params.recoveredSteers ?? [];
+    const fresh = !shouldResumeWorker && !abortController.signal.aborted && !params.signal?.aborted;
+    if (fresh) {
+      let stream: ReturnType<Agent["stream"]>;
+      try {
+        stream = agent.stream(text, { onTurn: live.onWorkerTurn });
+      } catch (err) {
+        run.close(false);
+        throw err;
       }
+      streamDetach = live.attachToStream(stream);
+      run.add(stream.result());
+      for (const steer of recovered) run.steer(steer);
     }
 
     const promise = (async (): Promise<WorkerReply> => {
@@ -1185,39 +1172,18 @@ export class WorkerRegistry {
         if (abortController.signal.aborted || params.signal?.aborted) {
           throw new Error("aborted before the worker started");
         }
-        let resolved: WorkerRunResult | undefined;
-        if (streamResultPromise) {
-          try {
-            resolved = await streamResultPromise;
-            if (agent.isBusy || agent.pendingCount > 0) {
-              await agent.waitForIdle();
-              resolved = savedAnswer(agent.context.messages) ?? resolved;
-            }
-            while (pendingSteers.length > 0) {
-              const steerText = pendingSteers.shift();
-              if (steerText) resolved = await agent.run(steerText);
-            }
-          } finally {
-            streamDetach?.();
-          }
-        } else {
-          const resumed = agent.resume();
-          while (pendingSteers.length > 0 && agent.isBusy) {
-            const steerText = pendingSteers.shift();
-            if (steerText) void agent.steer(steerText);
-          }
-          resolved = await resumed;
-          if (agent.isBusy || agent.pendingCount > 0) {
-            await agent.waitForIdle();
-            resolved = savedAnswer(agent.context.messages) ?? resolved;
-          }
-          while (pendingSteers.length > 0) {
-            const steerText = pendingSteers.shift();
-            if (steerText) resolved = await agent.run(steerText);
-          }
-          resolved ??= savedAnswer(agent.context.messages);
-          if (!resolved) throw new Error("the worker had nothing to resume");
+        if (!fresh) {
+          run.add(agent.resume());
+          for (const steer of recovered) run.steer(steer);
         }
+        let resolved: WorkerRunResult | undefined;
+        try {
+          resolved = await run.settle(abortController.signal);
+        } finally {
+          streamDetach?.();
+        }
+        if (!resolved) throw new Error("the worker had nothing to resume");
+        run.close(false);
         if (resolved && !resolved.timing) {
           const lastTiming = agent.timings().at(-1);
           if (lastTiming) resolved = { ...resolved, timing: lastTiming };
@@ -1238,6 +1204,7 @@ export class WorkerRegistry {
         record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
         settledReply = { id: meta.id, taskId, text: reply, metadata };
       } catch (err) {
+        run.close(true);
         const message = err instanceof Error ? err.message : String(err);
         cancelled = Boolean(active.cancelled);
         if (onSettle) {

@@ -20,6 +20,7 @@
 - **A cancelled stream rejects once its run has stopped.** `stream.cancel()` failed the stream at once while the run was still working: a late hook or tool result could overwrite or mix into the next run's history, and the error had no `partial`. It now rejects when the run has stopped, with `err.partial`, the same as `run()`. An interrupted stream's error carries the interrupt's reason as its message, as `run()` does.
 - **A stop during `onYield` is an abort.** `interrupt()` while the hook ran could still give a normal result.
 - **A sub-agent's answer is no longer lost when the run it joined fails, or in a crash.** It was marked delivered before the history holding it was saved, and a rollback removed it. It now stays through a rollback and is marked only after saving. One a run could not take (a full steer inbox, or the run ended) gets a wake turn with `onWake`, instead of an error or a silent follow-up run.
+- **A sub-agent now reads the answers of its own sub-agents.** They were dropped: the nested calls were paid for, and you got the middle one's "waiting" reply. Its task now lasts until they answer, which costs it at least one more model turn and makes it take longer. A `steer` sent while it waits is no longer ignored.
 
 ## Upgrading to 1.6.0
 

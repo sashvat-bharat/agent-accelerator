@@ -194,15 +194,15 @@ describe("agent.usageReport()", () => {
     const top = await before.workers.spawn({ name: "top", instructions: "You are L1.", task: "start" });
     await before.workers.waitAll();
     const live = before.usageReport();
-    expect(live.workers[0]!.turns).toBe(2); // L1: the tool call and the final answer
+    expect(live.workers[0]!.turns).toBe(3); // L1: the tool call, the answer, and reading its worker's answer
     expect(live.workers[0]!.workers).toHaveLength(1);
     expect(live.workers[0]!.workers[0]!.turns).toBe(1);
-    expect(live.total.turns).toBe(3);
+    expect(live.total.turns).toBe(4);
 
     const after = mk(handler, { persist: { dir: root } }); // a new process: nothing is in memory
     const restored = after.usageReport();
     expect(restored.agent.turns).toBe(0);
-    expect(restored.workers[0]).toMatchObject({ id: top.id, turns: 2, model: "groq/w" });
+    expect(restored.workers[0]).toMatchObject({ id: top.id, turns: 3, model: "groq/w" });
     expect(restored.workers[0]!.workers[0]).toMatchObject({ turns: 1, status: "open" });
     expect(restored.total.cost.totalUsd).toBeCloseTo(live.total.cost.totalUsd!, 9);
   });
@@ -322,12 +322,12 @@ describe("workers started below a fixed worker", () => {
     await lead.waitForIdle();
 
     const report = lead.usageReport();
-    expect(report.total.turns).toBe(6); // lead 3 (spawn, reply, wake), the fixed worker 2, the worker the fixed worker started 1
-    expect(report.total.tokens.total).toBe(6 * 1200);
+    expect(report.total.turns).toBe(7); // lead 3 (spawn, reply, wake), the fixed worker 3 (spawn, reply, reading its worker's answer), that worker 1
+    expect(report.total.tokens.total).toBe(7 * 1200);
     expect(res.usage.totalTokens).toBeGreaterThanOrEqual(2 * 1200);
-    expect(report.total.cost.totalUsd).toBeCloseTo(6 * 0.004455, 9);
+    expect(report.total.cost.totalUsd).toBeCloseTo(7 * 0.004455, 9);
     const line = report.workers[0]!;
-    expect([line.id, line.status, line.turns, line.workers.length]).toEqual(["researcher", "fixed", 2, 1]);
+    expect([line.id, line.status, line.turns, line.workers.length]).toEqual(["researcher", "fixed", 3, 1]);
     expect(line.workers[0]).toMatchObject({ turns: 1, model: "groq/w" });
   });
 
@@ -348,12 +348,12 @@ describe("workers started below a fixed worker", () => {
     await lead.waitForIdle();
 
     const report = lead.usageReport();
-    expect(report.total.turns).toBe(9); // lead 3, two copies of 2, two workers of 1
-    expect(report.total.tokens.total).toBe(9 * 1200);
+    expect(report.total.turns).toBe(11); // lead 3, two copies of 3, two workers of 1
+    expect(report.total.tokens.total).toBe(11 * 1200);
     expect(res.usage.totalTokens).toBeGreaterThanOrEqual(2 * 1200);
-    expect(report.total.cost.totalUsd).toBeCloseTo(9 * 0.004455, 9);
+    expect(report.total.cost.totalUsd).toBeCloseTo(11 * 0.004455, 9);
     expect(report.workers).toHaveLength(1);
-    expect(report.workers[0]!.turns).toBe(4);
+    expect(report.workers[0]!.turns).toBe(6);
     expect(report.workers[0]!.workers.map((w) => w.turns)).toEqual([1, 1]);
     expect(new Set(report.workers[0]!.workers.map((w) => w.id)).size).toBe(2);
   });
@@ -376,12 +376,12 @@ describe("workers started below a fixed worker", () => {
     await lead.waitForIdle();
 
     const report = lead.usageReport();
-    expect(report.total.turns).toBe(8); // lead 3, alpha 2, beta 2, the worker 1
-    expect(report.total.tokens.total).toBe(8 * 1200);
+    expect(report.total.turns).toBe(10); // lead 3, alpha 3, beta 3, the worker 1
+    expect(report.total.tokens.total).toBe(10 * 1200);
     expect(res.usage.totalTokens).toBeGreaterThanOrEqual(2 * 1200);
     const a = report.workers[0]!;
     const b = a.workers[0]!;
-    expect([a.id, a.turns, b.id, b.turns, b.workers.length, b.workers[0]!.turns]).toEqual(["alpha", 2, "beta", 2, 1, 1]);
+    expect([a.id, a.turns, b.id, b.turns, b.workers.length, b.workers[0]!.turns]).toEqual(["alpha", 3, "beta", 3, 1, 1]);
   });
 
   it("keeps the list bounded: the oldest fold into one line and the total never changes", () => {
@@ -432,7 +432,7 @@ describe("fixed workers across a restart", () => {
     const res = await before.run("go");
     await before.waitForIdle();
     const live = before.usageReport();
-    expect(live.total.turns).toBe(6);
+    expect(live.total.turns).toBe(7);
 
     const journal = fs.readFileSync(path.join(sessionDirFor(root, "lead"), "journal.ndjson"), "utf8");
     expect(journal.match(/"t":"fixed"/g)?.length).toBeGreaterThanOrEqual(1);
@@ -440,8 +440,8 @@ describe("fixed workers across a restart", () => {
     const after = leadWithFixed(fixedHandler, { sessionId: "lead", persist: { dir: root } }); // a new process: nothing is in memory
     after.importSession(loadSessionDir(sessionDirFor(root, "lead"))!.session);
     const restored = after.usageReport();
-    expect(restored.total.turns).toBe(6);
-    expect(restored.total.tokens.total).toBe(6 * 1200);
+    expect(restored.total.turns).toBe(7);
+    expect(restored.total.tokens.total).toBe(7 * 1200);
     expect(res.usage.totalTokens).toBeGreaterThanOrEqual(2 * 1200);
     expect(restored.total.cost.totalUsd).toBeCloseTo(live.total.cost.totalUsd!, 9);
     expect(restored.workers).toEqual(live.workers);
@@ -458,7 +458,7 @@ describe("fixed workers across a restart", () => {
     const after = leadWithFixed(fixedHandler);
     after.importSession(loadSessionFile(file)!);
     expect(after.usageReport().workers).toEqual(before.usageReport().workers);
-    expect(after.usageReport().total.turns).toBe(6);
+    expect(after.usageReport().total.turns).toBe(7);
   });
 
   it("survive a reset and a later snapshot of the folder", async () => {
@@ -474,19 +474,19 @@ describe("fixed workers across a restart", () => {
     before.reset(); // the conversation is gone, the spending is not
     plain = true;
     await before.run("hello"); // a shorter history: the journal starts a new snapshot
-    expect(before.usageReport().total.turns).toBe(7); // 3 lead + 2 fixed + 1 inner + 1 hello after reset
+    expect(before.usageReport().total.turns).toBe(8); // 3 lead + 3 fixed + 1 inner + 1 hello after reset
 
     const after = leadWithFixed(fixedHandler);
     after.importSession(loadSessionDir(sessionDirFor(root, "lead"))!.session);
-    expect(after.usageReport().total.turns).toBe(7);
-    expect(after.usageReport().workers[0]).toMatchObject({ id: "researcher", turns: 2 });
+    expect(after.usageReport().total.turns).toBe(8);
+    expect(after.usageReport().workers[0]).toMatchObject({ id: "researcher", turns: 3 });
     expect(after.usageReport().workers[0]!.workers).toHaveLength(1);
 
     const copy = tmp(); // and saveSessionDir (which copies the agent too) keeps it
     saveSessionDir(copy, before);
     const again = leadWithFixed(fixedHandler);
     again.importSession(loadSessionDir(sessionDirFor(copy, "lead"))!.session);
-    expect(again.usageReport().total.turns).toBe(7);
+    expect(again.usageReport().total.turns).toBe(8);
   });
 
   it("are replaced, not added, when the same session is imported twice", async () => {
@@ -500,7 +500,7 @@ describe("fixed workers across a restart", () => {
     const after = leadWithFixed(fixedHandler);
     after.importSession(saved);
     after.importSession(saved);
-    expect(after.usageReport().total.turns).toBe(6);
+    expect(after.usageReport().total.turns).toBe(7);
     expect(after.usageReport().workers[0]!.workers).toHaveLength(1);
   });
 
@@ -516,12 +516,12 @@ describe("fixed workers across a restart", () => {
     const renamed = leadWithFixed(fixedHandler, {}, "analyst");
     renamed.importSession(saved);
     const report = renamed.usageReport();
-    expect(report.total.turns).toBe(6); // nothing lost
-    expect(report.workers.map((w) => [w.id, w.turns]).sort()).toEqual([["analyst", 0], ["researcher", 2]]);
+    expect(report.total.turns).toBe(7); // nothing lost
+    expect(report.workers.map((w) => [w.id, w.turns]).sort()).toEqual([["analyst", 0], ["researcher", 3]]);
 
     const next = leadWithFixed(fixedHandler, {}, "analyst");
     next.importSession(renamed.exportSession()); // the kept spending is saved again
-    expect(next.usageReport().total.turns).toBe(6);
+    expect(next.usageReport().total.turns).toBe(7);
     const original = leadWithFixed(fixedHandler);
     original.importSession(renamed.exportSession());
     expect(original.usageReport().workers).toEqual(before.usageReport().workers); // the name matches again

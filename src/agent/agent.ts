@@ -266,6 +266,8 @@ export class Agent {
   readonly customHeaders?: Record<string, string>;
   /** Mutable conversation context. */
   readonly context: AgentContext;
+  /** True while this Agent, a worker, is settling its task: the answers of its own workers are delivered to it. @internal */
+  collectingResults = false;
   /** Whether history is cleared around each run. */
   readonly stateless: boolean;
   /** Durable persistence target: session file rewritten after every step. */
@@ -518,8 +520,8 @@ export class Agent {
       get isClosed() {
         return self.closed;
       },
-      get isWorker() {
-        return self.parentSessionId !== undefined;
+      get takesResults() {
+        return self.parentSessionId === undefined || self.collectingResults;
       },
       prompts: this.prompts,
       get activeRunSession() {
@@ -660,6 +662,17 @@ export class Agent {
       this.workerRegistry = reg;
     }
     return this.workerRegistry;
+  }
+
+  /** True while a background sub-agent runs or its answer has not reached the conversation. @internal */
+  awaitsSubagents(): boolean {
+    return (this.workerRegistry?.hasActive() ?? false) || this.wakeController.hasPending();
+  }
+
+  /** Cancels every background sub-agent this agent has running. @internal */
+  cancelSubagents(): void {
+    for (const worker of this.workerRegistry?.list() ?? [])
+      if (worker.busy) void this.workerRegistry?.cancel(worker.id).catch(noop);
   }
 
   /** Waits until all active background sub-agents (both dynamic and fixed) finish and returns their settled replies. */
@@ -1817,7 +1830,7 @@ export class Agent {
       if (failedAttempts.length > 0) res = withFailedAttempts(res, failedAttempts);
       this.mergeSubagentTraces(res.subagents);
       this.persistNow();
-      if (this.stateless) {
+      if (this.stateless && !this.collectingResults) {
         targetContext.messages = [];
         targetContext.thoughtSignatures = [];
       }
@@ -1897,7 +1910,7 @@ export class Agent {
 
   // Resumes active background tasks and delivers finished-but-undelivered task records after restart/SIGKILL; in: resume(), out: wake/worker recovery.
   private recoverBackgroundWork(): void {
-    if (this.closed || this.parentSessionId !== undefined) return;
+    if (this.closed || (this.parentSessionId !== undefined && !this.collectingResults)) return;
     const store = this.backgroundTaskStore();
     if (!store) return;
     const undelivered = store.listUndelivered().filter((r) => r.wake === true && this.isOwnTask(r));
@@ -2049,7 +2062,7 @@ export class Agent {
         } catch {
           // why: cancelling or releasing something that is already closed is harmless.
         }
-        if (this.stateless) {
+        if (this.stateless && !this.collectingResults) {
           targetContext.messages = [];
           targetContext.thoughtSignatures = [];
         }
@@ -2181,7 +2194,7 @@ export class Agent {
       );
     }
     const ctx = target ?? this.getSessionContext(options?.sessionId || this.sessionId);
-    if (this.stateless) {
+    if (this.stateless && !this.collectingResults) {
       // Stateless runs use a fresh ephemeral context (never shared).
       ctx.messages = [];
       ctx.thoughtSignatures = [];

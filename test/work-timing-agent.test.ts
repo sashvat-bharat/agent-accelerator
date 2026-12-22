@@ -473,7 +473,7 @@ describe("the work span of an agent", () => {
     const host: BackgroundWakeHost = {
       sessionId: "s",
       isClosed: false,
-      isWorker: false,
+      takesResults: true,
       prompts: DEFAULT_PROMPTS,
       activeRunSession: undefined,
       backgroundStore: () => undefined,

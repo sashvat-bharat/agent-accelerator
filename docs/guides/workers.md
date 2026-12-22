@@ -149,6 +149,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 - Set a whole number of 1 or more to limit it. `1` keeps workers flat.
 - A worker that has levels left gets its own `subagents` tool. Its children get only tools that the worker itself was granted.
 - Each level is saved inside the one above it, so a restart rebuilds the whole tree.
+- A worker's task ends only after the workers it started have answered and it has read their answers, so the answer you get is its last one. This holds for dynamic workers, fixed sub-agents and `agentToTool`. Until then the worker counts as busy: `steer` reaches it, and cancelling it cancels the workers it started.
 
 **Spending.** `workerBudget: { maxCostUsd?, maxTotalTokens? }` caps each worker's own run.
 - A spawn or a message is one run. The usage of the worker's own workers counts toward it.

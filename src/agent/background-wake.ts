@@ -23,7 +23,8 @@ export interface WakeDeliveryItem {
 export interface BackgroundWakeHost {
   readonly sessionId: string;
   readonly isClosed: boolean;
-  readonly isWorker: boolean;
+  /** False for a worker whose task is over (or a copy the SDK did not start): answers of workers it started are dropped. */
+  readonly takesResults: boolean;
   readonly prompts: Prompts;
   /** The session of the run in flight, or undefined when no run is active. */
   readonly activeRunSession: string | undefined;
@@ -84,7 +85,7 @@ export class BackgroundWakeController {
 
   /** Handles one settled worker event from `WorkerRegistry.onCompletion`. */
   handleWorkerCompletion(event: WorkerCompletionEvent): void {
-    if (event.cancelled || this.host.isClosed || this.host.isWorker) return;
+    if (event.cancelled || this.host.isClosed || !this.host.takesResults) return;
     if (event.wake !== true) return;
     const message = formatBackgroundDelivery(this.host.prompts, {
       workerId: event.reply.id,
@@ -156,7 +157,7 @@ export class BackgroundWakeController {
   // Drains queued deliveries into the active run of their session, or starts one combined wake turn per session if idle; in: queueMicrotask, out: wake stream.
   private flushWake(): void {
     this.wakeScheduled = false;
-    if (this.host.isClosed || this.pending.length === 0) {
+    if (this.host.isClosed || !this.host.takesResults || this.pending.length === 0) {
       this.pending.length = 0;
       return;
     }
