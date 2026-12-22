@@ -364,7 +364,7 @@ export interface MidSessionConfig {
   whenBusy?: MidSessionMode;
   /** Max queued (follow-up) requests buffered while busy. Extra `queue()` calls throw. Defaults to 20. */
   maxQueued?: number;
-  /** Max steer prompts buffered for the active run. Extra `steer()` calls throw. Defaults to 20. */
+  /** Max steer prompts buffered for the active run. Extra `steer()` calls throw. Sub-agent results do not count. Defaults to 20. */
   maxSteers?: number;
 }
 

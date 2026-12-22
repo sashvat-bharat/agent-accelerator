@@ -16,10 +16,11 @@ afterEach(async () => {
 });
 
 const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
-const reply = (stream: boolean, content: string | null, toolCall = false): Response => {
-  const calls = [{ index: 0, id: "call_spawn", type: "function", function: { name: "subagents", arguments: '{"command":"spawn","name":"scout","instructions":"Scout.","task":"look"}' } }];
-  const message = { role: "assistant", content, ...(toolCall ? { tool_calls: calls } : {}) };
-  const finish = toolCall ? "tool_calls" : "stop";
+const reply = (stream: boolean, content: string | null, spawns = 0): Response => {
+  const args = '{"command":"spawn","name":"scout","instructions":"Scout.","task":"look"}';
+  const calls = Array.from({ length: spawns }, (_, index) => ({ index, id: `call_${index}`, type: "function", function: { name: "subagents", arguments: args } }));
+  const message = { role: "assistant", content, ...(spawns ? { tool_calls: calls } : {}) };
+  const finish = spawns ? "tool_calls" : "stop";
   if (stream)
     return new Response(`data: ${JSON.stringify({ id: "r", choices: [{ delta: message, finish_reason: finish }], usage })}\n\ndata: [DONE]\n\n`, {
       status: 200,
@@ -42,7 +43,7 @@ const inHistory = (agent: Agent): number => agent.context.messages.filter((m) =>
  * An agent that spawns a sub-agent in its first run and is then held busy in a second one. `finish()` lets the sub-agent
  * answer while that run waits for the model; `answer` says how the model calls after the held one go.
  */
-async function busyAgent(config: Partial<AgentConfig> = {}, afterwards: () => Response | undefined = () => undefined) {
+async function busyAgent(config: Partial<AgentConfig> = {}, afterwards: () => Response | undefined = () => undefined, spawns = 1) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-delivery-"));
   dirs.push(dir);
   const worker = gate();
@@ -67,7 +68,7 @@ async function busyAgent(config: Partial<AgentConfig> = {}, afterwards: () => Re
         return reply(stream, RESULT);
       }
       const last = body.messages.at(-1);
-      if (last.role === "user" && last.content === "spawn one") return reply(stream, null, true);
+      if (last.role === "user" && last.content === "spawn one") return reply(stream, null, spawns);
       if (last.role === "user" && last.content === "stay busy") {
         holding = true;
         entered.open();
@@ -105,15 +106,19 @@ describe("a sub-agent's answer that arrives while the agent is busy", () => {
       expect(t.record().status).toBe("delivered");
     });
 
-  it("gets a wake turn when the steer inbox has no room", async () => {
-    const t = await busyAgent({ midSession: { maxSteers: 0 } });
+  it("joins that run however many there are, without using up the room for your own steers", async () => {
+    const t = await busyAgent({ midSession: { maxSteers: 1 } }, undefined, 3);
     await t.finish();
+    await Bun.sleep(5); // three answers now wait, more than the steer limit
+    expect(t.agent.steerPendingCount).toBe(0); // they are not your steers
+    const steered = t.agent.steer("and be brief");
     t.release();
     await t.run;
+    await steered;
     await t.agent.waitForIdle();
-    expect(t.wakes).toHaveLength(1);
-    expect(inHistory(t.agent)).toBe(1);
-    expect(t.record().status).toBe("delivered");
+    expect(t.wakes).toHaveLength(0); // none had to wait for a turn of its own
+    expect(inHistory(t.agent)).toBe(3);
+    expect(BackgroundTaskStore.forSession(t.dir, t.agent.sessionId).list().map((r) => r.status)).toEqual(["delivered", "delivered", "delivered"]);
   });
 
   it("gets a wake turn when the run ends before it could take it", async () => {

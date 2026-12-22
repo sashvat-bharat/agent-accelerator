@@ -68,7 +68,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 |---|---|
 | `whenBusy` | `"steer"`, `"queue"` or `"auto"` (default). |
 | `maxQueued` | Waiting follow-ups. Default 20. |
-| `maxSteers` | Waiting steers. Default 20. |
+| `maxSteers` | Your own waiting steers. Default 20. Sub-agent results do not count. |
 
 ### Limits and caps
 

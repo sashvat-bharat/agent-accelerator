@@ -1338,9 +1338,9 @@ export class Agent {
     return this.rc.held.length + this.rc.queue.length;
   }
 
-  /** Number of steer messages buffered for injection into the active turn. */
+  /** Number of your steer messages buffered for injection into the active turn (sub-agent results waiting there are not counted). */
   get steerPendingCount(): number {
-    return this.rc.current?.steerInbox.length ?? 0;
+    return this.rc.current?.steerInbox.filter((entry) => !entry.result).length ?? 0;
   }
 
   /** Effective mid-session policy (`steer` | `queue` | `auto`). */
@@ -1949,7 +1949,8 @@ export class Agent {
     const active = this.rc.current;
     if (!active || active.sessionId !== sessionId) return false;
     const result = { saved: this.backgroundTaskStore() !== undefined, missed: on.missed };
-    return this.rc.injectResult(active, prompt, result, on.injected);
+    this.rc.injectResult(active, prompt, result, on.injected);
+    return true;
   }
 
   // Starts an automatic idle wake-up streaming turn with appended completion text and notifies `onWake` listeners synchronously; in: wakeController, out: stream.

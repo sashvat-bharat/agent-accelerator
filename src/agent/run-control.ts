@@ -67,24 +67,23 @@ export class RunControl {
   /** Throws when the steer inbox is at its bound. */
   assertSteerRoom(inbox: SteerEntry[]): void {
     const max = this.host.maxSteers ?? 20;
-    if (inbox.length >= max) {
+    const waiting = inbox.filter((entry) => !entry.result).length; // sub-agent results are not the caller's steers
+    if (waiting >= max) {
       throw new ValidationError(
-        `[Agent Accelerator] Steer inbox is full (${inbox.length}/${max}). Wait for the active run to drain or increase midSession.maxSteers.`
+        `[Agent Accelerator] Steer inbox is full (${waiting}/${max}). Wait for the active run to drain or increase midSession.maxSteers.`
       );
     }
   }
 
-  // Puts a sub-agent's result in the active run's steer inbox, false when there is no room; `injected` runs once it is in the history; in: the wake controller, out: a steer no caller waits on.
+  // Puts a sub-agent's result in the active run's steer inbox, outside the `maxSteers` limit on the caller's own messages; `injected` runs once it is in the history; in: the wake controller, out: a steer no caller waits on.
   injectResult(
     active: ActiveRun,
     prompt: string,
     result: NonNullable<SteerEntry["result"]>,
     injected: () => void
-  ): boolean {
-    if (active.steerInbox.length >= (this.host.maxSteers ?? 20)) return false;
+  ): void {
     active.steerInbox.push({ prompt, result, onInjected: injected });
     this.host.persistNow();
-    return true;
   }
 
   // Picks steer or queue for a call that arrives while busy: the developer's enforced `midSession.whenBusy` wins over the per-call request; in: run()/stream() `enqueue`, out: their busy branch.
