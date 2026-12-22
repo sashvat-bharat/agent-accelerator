@@ -22,6 +22,7 @@ import * as fs from "node:fs";
 import { beforeFirst } from "../utils/text.ts";
 import { mediaKeyOf, type MediaKey } from "../utils/media-part.ts";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 import type { Message, ContentPart } from "../types/message.ts";
 import { CACHE_OPTIONS, type TokenUsage, type CacheOption, type ServiceTier } from "../types/core.ts";
 import type { ModelSpec } from "../types/model.ts";
@@ -802,6 +803,11 @@ export function embeddedMedia(
   };
 }
 
+/** The file name of one saved media item under `media/`: its kind and a hash of its bytes, so a name never stands for other bytes. Used by `saveSessionDir` and the session journal. */
+export function mediaFileName(found: { key: MediaKey; bytes: Uint8Array; ext: string }): string {
+  return `${found.key}-h${createHash("sha256").update(found.bytes).digest("hex").slice(0, 16)}.${found.ext}`;
+}
+
 // Copy of the messages that keeps media bytes (structuredClone, else JSON); in: extractMediaToDir/resolveMediaPaths, out: a new array.
 function cloneMessages(messages: Message[]): Message[] {
   try {
@@ -842,7 +848,6 @@ export function extractMediaToDir(messages: Message[], sessionDir: string): { me
     throw new SecurityPolicyError("[Agent Accelerator] Media dir escapes session dir");
   }
   const wrote: string[] = [];
-  const counters: Record<string, number> = {};
 
   for (const msg of cloned) {
     if (!Array.isArray((msg as Message).content)) continue;
@@ -850,8 +855,7 @@ export function extractMediaToDir(messages: Message[], sessionDir: string): { me
       const found = embeddedMedia(part);
       if (!found) continue;
       const { key, bytes, mimeType } = found;
-      const n = (counters[key] = (counters[key] ?? 0) + 1);
-      const file = `${key}-${String(n).padStart(3, "0")}.${found.ext}`;
+      const file = mediaFileName(found);
       const dest = path.resolve(mediaDir, file);
       if (!dest.startsWith(mediaDir + path.sep)) continue;
       try {
@@ -873,10 +877,19 @@ export function extractMediaToDir(messages: Message[], sessionDir: string): { me
   return { messages: cloned, wrote };
 }
 
-/** Removes the media files this module wrote in earlier saves (`image-001.png` and so on) that the current snapshot no longer uses. Call it only after `session.json` was replaced. Never removes anything else. */
-function removeOrphanMedia(sessionDir: string, keep: readonly string[]): void {
+// The names the SDK gives saved media, and the numbered ones of saves before 1.7.5; in: removeOrphanMedia, out: matches.
+const SAVED_MEDIA = /(?:image|audio|video|file)-(?:\d+|h[0-9a-f]{16})\.[a-z0-9]{1,5}/g;
+
+/** Removes the saved media files that neither the new `session.json` nor the journal beside it names, whatever the path form. Call it only after `session.json` was replaced. Never removes anything else. */
+function removeOrphanMedia(sessionDir: string, snapshot: string): void {
   const mediaDir = path.resolve(sessionDir, "media");
-  const kept = new Set(keep.map((k) => path.basename(k)));
+  let journal = "";
+  try {
+    journal = fs.readFileSync(path.join(sessionDir, JOURNAL_FILE), "utf8");
+  } catch {
+    // why: no journal: the snapshot is the whole session.
+  }
+  const named = new Set(`${snapshot}\n${journal}`.match(SAVED_MEDIA) ?? []);
   let names: string[];
   try {
     names = fs.readdirSync(mediaDir);
@@ -884,7 +897,7 @@ function removeOrphanMedia(sessionDir: string, keep: readonly string[]): void {
     return; // why: no media folder, so there is nothing to remove.
   }
   for (const f of names) {
-    if (kept.has(f) || !/^(image|audio|video|file)-\d+\.[a-z0-9]{1,5}$/.test(f)) continue;
+    if (f.match(SAVED_MEDIA)?.[0] !== f || named.has(f)) continue;
     try {
       fs.unlinkSync(path.join(mediaDir, f));
     } catch {
@@ -959,12 +972,13 @@ export function saveSessionDir(
   // sessionDirFor already enforces assertValidSessionId.
   const sessionDir = sessionDirFor(rootDir, agent.sessionId);
   fs.mkdirSync(sessionDir, { recursive: true });
-  const { messages, wrote } = extractMediaToDir(agent.context.messages, sessionDir);
+  const { messages } = extractMediaToDir(agent.context.messages, sessionDir);
   const data = buildSessionData({ ...agent, context: { ...agent.context, messages } }, telemetry);
   const target = path.join(sessionDir, "session.json");
   quarantineIfCorrupt(target);
-  writeFileAtomic(target, serializeSession(data) + "\n");
-  removeOrphanMedia(sessionDir, wrote);
+  const snapshot = serializeSession(data) + "\n";
+  writeFileAtomic(target, snapshot);
+  removeOrphanMedia(sessionDir, snapshot);
   return sessionDir;
 }
 

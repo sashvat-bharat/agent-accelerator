@@ -305,19 +305,20 @@ describe("session directories with media/", () => {
       ];
       const dir = saveSessionDir(root, a, new SessionTelemetry());
       expect(fs.existsSync(path.join(dir, "session.json"))).toBe(true);
-      expect(fs.existsSync(path.join(dir, "media", "image-001.png"))).toBe(true);
-      expect(fs.existsSync(path.join(dir, "media", "file-001.pdf"))).toBe(true);
+      const [png, pdf] = fs.readdirSync(path.join(dir, "media")).sort().reverse() as [string, string];
+      expect(png).toMatch(/^image-h[0-9a-f]{16}\.png$/);
+      expect(pdf).toMatch(/^file-h[0-9a-f]{16}\.pdf$/);
 
       const stored = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8"));
       const mediaVals = stored.messages[0].content.filter((p: any) => p.type !== "text").map((p: any) => p.image ?? p.file);
-      expect(mediaVals[0]).toBe("media/image-001.png");
+      expect(mediaVals[0]).toBe(`media/${png}`);
       expect(mediaVals[1]).toBe("https://example.com/remote.png"); // remote refs untouched
-      expect(mediaVals[2]).toBe("media/file-001.pdf");
+      expect(mediaVals[2]).toBe(`media/${pdf}`);
 
       const loaded = loadSessionDir(dir);
       expect(loaded?.session.messages).toHaveLength(1);
       const reloaded = (loaded!.session.messages[0] as any).content[1];
-      expect(reloaded.image).toBe(path.join(dir, "media/image-001.png"));
+      expect(reloaded.image).toBe(path.join(dir, "media", png));
       expect(fs.existsSync(reloaded.image)).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
