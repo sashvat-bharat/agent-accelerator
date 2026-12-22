@@ -56,6 +56,8 @@ Move it with `setHome(dir)` (call it once, before you create agents) or with a p
 
 With `persist: { dir }` and the same `sessionId` after a restart, an agent notices a run that was cut off, or prompts that were still waiting, and carries on by itself.
 
+This covers the Agent's own `sessionId`. A run you start with another `sessionId` lives in memory only: its history and its waiting prompts are not saved, so they are gone after a restart.
+
 ```ts
 import { Agent } from "agent-accelerator";
 

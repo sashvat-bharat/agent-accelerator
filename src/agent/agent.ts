@@ -2283,15 +2283,17 @@ export class Agent {
     }
   }
 
-  /** Prompts still waiting (steers not yet injected, queued follow-ups), as the session journal saves them. @internal */
+  /** The Agent's own session's waiting prompts (steers not yet injected, queued follow-ups), as the journal saves them; a named session lives in memory only, so its prompts are never saved. @internal */
   pendingPrompts(): SessionPending {
+    const own = (sessionId: string | undefined) => !sessionId || sessionId === this.sessionId;
     const pack = (e: { prompt: string | ContentPart[]; options?: AgentRunOptions }) => ({
       prompt: e.prompt,
       ...(e.options?.additionalContext ? { additionalContext: e.options.additionalContext } : {}),
     });
     return {
-      steer: (this.rc.current?.steerInbox ?? []).map(pack),
-      queue: [...this.rc.held, ...this.rc.queue].map(pack),
+      // A steer only ever joins a run of its own session, so the running run's session is the steer's.
+      steer: own(this.rc.current?.sessionId) ? (this.rc.current?.steerInbox ?? []).map(pack) : [],
+      queue: [...this.rc.held, ...this.rc.queue].filter((e) => own(e.options?.sessionId)).map(pack),
     };
   }
 

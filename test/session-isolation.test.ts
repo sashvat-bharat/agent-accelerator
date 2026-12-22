@@ -36,6 +36,49 @@ const look = tool({
 });
 const call = (who: string, id: string) => ({ toolCalls: [{ name: "look", arguments: { who }, id }] });
 
+describe("a named session's waiting prompts are never saved", () => {
+  it("a restart cannot run them in the Agent's own session", async () => {
+    const dir = tempDir();
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const hang = tool({
+      name: "hang",
+      description: "Never ends.",
+      input: z.object({}),
+      execute: () => {
+        started();
+        return new Promise<string>(() => {});
+      },
+    });
+    const first = fauxProvider([{ toolCalls: [{ name: "hang", arguments: {}, id: "c1" }] }]);
+    const agent = new Agent({ ...first.config, tools: { hang }, sessionId: "alice", persist: { dir } });
+    // Bob's run sits in the tool: his next prompt waits in the queue and his steer in the inbox.
+    const bob = agent.run("bob first", { sessionId: "bob" });
+    await running;
+    const waiting = Promise.allSettled([
+      bob,
+      agent.run("BOB-QUEUED", { sessionId: "bob" }),
+      agent.steer("BOB-STEER", { sessionId: "bob" }),
+      agent.run("ALICE-NEXT"),
+    ]);
+    await Bun.sleep(30); // the save of the waiting prompts is coalesced
+    const disk = saved(sessionDirFor(dir, "alice"));
+    expect(disk).toContain("ALICE-NEXT");
+    expect(disk).not.toContain("BOB-QUEUED");
+    expect(disk).not.toContain("BOB-STEER");
+    await agent.close();
+    await waiting;
+
+    const second = fauxProvider(["ok"], { repeatLast: true });
+    const config = { ...second.config, tools: { hang }, sessionId: "alice", persist: { dir } };
+    const again = new Agent({ ...config, resume: "explicit" });
+    expect(again.interrupted().map((r) => r.prompt)).toEqual(["ALICE-NEXT"]);
+    await again.resume();
+    expect(JSON.stringify(again.context.messages)).not.toContain("BOB");
+    await again.close();
+  });
+});
+
 describe("a named session's tool results stay its own", () => {
   for (const mode of ["run", "stream"] as const) {
     it(`${mode}(): they never reach the default session's history or saved files`, async () => {

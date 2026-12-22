@@ -7,6 +7,7 @@
 1.6.1 fixes bugs. Nothing was removed or renamed.
 
 - **Tool results of one session stay in that session.** When one `Agent` served several `sessionId`s, a finished tool call of a named session was also saved with the Agent's own session, and could later answer a call with the same id there. A named session's results now stay with its own run and are not saved.
+- **Waiting prompts of another session are no longer saved.** A queued prompt or a waiting steer of a named session was saved without its `sessionId`, so after a restart `resume()` ran it in the Agent's own session. Only the Agent's own session's waiting prompts are saved now.
 
 ## Upgrading to 1.6.0
 
