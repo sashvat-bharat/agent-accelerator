@@ -85,7 +85,7 @@ telemetryBus.onEvent((e) => {
 - **Missed runs.** If your process was down at the time, or could not start a run until more than a minute after its delivery time (for example, the machine slept), the SDK emits `missed` once. By default nothing runs by itself. Call `agent.scheduled.run(id)` or `agent.scheduled.skip(id)`.
   - Set `onMissed` on an action to decide in advance. `"skip"` moves to the next time (a one-shot becomes `done`). `"run"` runs it when the program is back.
   - This also covers a run that a crash cut off.
-  - An action whose creating agent is gone stays `missed`.
+  - An action whose creating agent is gone becomes `missed`. Its `onMissed` rule is carried out when an `Agent` of that name is built again.
 
 ## Limits to know about
 
