@@ -30,6 +30,7 @@ The agent and everything that runs under it.
 - Hooks (`AgentConfig.hooks`): `beforeTool` fails closed (a throwing hook blocks the call) and runs before a concurrency slot is taken; `afterTool` failing keeps the original result; `beforeRequest` never changes saved history; `onYield` continues in the same run (bounded by `maxTurns`/budget). A change to where they are called goes into BOTH loops.
 - `runAgentLoop` and `streamAgentLoop` still duplicate the shape of a turn, but the repeated parts live once in helpers at the top of `loop.ts` (`buildTurnOptions`, `promoteThinkingIfAllowed`, `recordModelTurn`, `emitThinkingTrace`, `rollUpToolResults`, `partialProgress`, `newTurnUsage`): change those there, and any change to the turn order itself goes into both loops.
 - An `Agent` runs one thing at a time; delegation forks a copy per call so parallel calls never queue.
+- Finished tool results belong to the run that made them: the Agent's own session records into `toolRecords` (saved, reused on retry and resume), a named session into a private list that is never saved.
 - A worker is a plain `Agent` with a parent link and presets. Never duplicate logic between Agent and worker.
 - A worker is never less constrained than its parent (`inheritableConfig()`); its children draw only from the tools it was granted.
 - Exactly-once worker calls rest on the call key (parent run mark id + tool call id) and `meta.last`.

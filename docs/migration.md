@@ -2,6 +2,12 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.6.1
+
+1.6.1 fixes bugs. Nothing was removed or renamed.
+
+- **Tool results of one session stay in that session.** When one `Agent` served several `sessionId`s, a finished tool call of a named session was also saved with the Agent's own session, and could later answer a call with the same id there. A named session's results now stay with its own run and are not saved.
+
 ## Upgrading to 1.6.0
 
 1.6.0 reports the whole time a task took on its final answer. When an agent hands work to background sub-agents, the run that writes the answer is short, so its `timing.durationMs` hid the minutes the sub-agents worked. It is an additive release under `1.x` semantic versioning ([Versioning](versioning.md)): nothing was removed or renamed, and nothing changes for code that does not read the new field.

@@ -1078,10 +1078,10 @@ export class Agent {
     return run;
   }
 
-  // The finished tool calls of the current run as results the loop can reuse; in: toolRecords, out: loopConfig.resume.stored.
-  private storedToolResults(): Map<string, ToolResultRecord> {
+  // The finished tool calls of one run as results the loop can reuse; in: that run's records (default: the saved list of the Agent's own session), out: loopConfig.resume.stored.
+  private storedToolResults(records: readonly SessionToolRecord[] = this.toolRecords): Map<string, ToolResultRecord> {
     return new Map(
-      this.toolRecords.map((t) => [
+      records.map((t) => [
         t.id,
         {
           id: t.id,
@@ -1204,9 +1204,9 @@ export class Agent {
     this.doPersist();
   }
 
-  // Remembers a finished tool call and saves it at once (synchronously): the work is on disk before anything else can happen; in: the executor's per-call callback, out: toolRecords + journal.
-  private recordTool(result: ToolResultRecord): void {
-    this.toolRecords.push({
+  // Remembers a finished tool call in its run's records and saves at once (synchronously): the Agent's own session is on disk before anything else can happen, a named session's records are never saved; in: the executor's per-call callback and the run's records, out: records + journal.
+  private recordTool(result: ToolResultRecord, records: SessionToolRecord[]): void {
+    records.push({
       id: result.id,
       name: result.name,
       result: isSubagentResult(result.result) ? result.result.xml : result.result,
@@ -1711,6 +1711,8 @@ export class Agent {
     const runOptions: AgentRunOptions = { ...options, signal: mergedSignal };
     // Route to the named session context (default = this.context).
     const targetContext = this.getSessionContext(runOptions?.sessionId || this.sessionId);
+    // Finished tool calls: the saved list for the Agent's own session, a private one for a named session, so sessions never see each other's results.
+    const toolRecords: SessionToolRecord[] = targetContext === this.context ? this.toolRecords : [];
     const task = (async (): Promise<AgentResponse> => {
       await ensureModelCatalogFresh();
       const resolved = resolveModel(this.modelStringOrSpec);
@@ -1748,9 +1750,9 @@ export class Agent {
         onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
         workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
         onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
-        onToolResult: (r: ToolResultRecord) => this.recordTool(r),
+        onToolResult: (r: ToolResultRecord) => this.recordTool(r, toolRecords),
         openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
-        ...(resumeMark ? { resume: { stored: this.storedToolResults() } } : {}),
+        ...(resumeMark ? { resume: { stored: this.storedToolResults(toolRecords) } } : {}),
         steerInbox,
         onSteerInjected: () => this.persistNow(),
         onHistoryReplaced: (old: Message[], next: Message[]) => {
@@ -1770,7 +1772,7 @@ export class Agent {
       for (let attempt = 0; ; attempt++) {
         try {
           res = await runAgentLoop(
-            attempt === 0 ? loopConfig : { ...loopConfig, resume: { stored: this.storedToolResults() } }
+            attempt === 0 ? loopConfig : { ...loopConfig, resume: { stored: this.storedToolResults(toolRecords) } }
           );
           break;
         } catch (err) {
@@ -1933,6 +1935,8 @@ export class Agent {
     const targetContext = this.getSessionContext(options?.sessionId || this.sessionId);
     const mark = this.prepareTurn(prompt, options, targetContext);
     this.persistNow();
+    // Finished tool calls: the saved list for the Agent's own session, a private one for a named session (as in startNonStreamingRun).
+    const toolRecords: SessionToolRecord[] = targetContext === this.context ? this.toolRecords : [];
 
     this.resetBudgetState();
     const runController = new AbortController();
@@ -1960,7 +1964,7 @@ export class Agent {
       onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
       workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
       onTurnUsage: (u: TokenUsage, spec: Parameters<typeof priceUsage>[1]) => this.recordTurnUsage(u, spec),
-      onToolResult: (r: ToolResultRecord) => this.recordTool(r),
+      onToolResult: (r: ToolResultRecord) => this.recordTool(r, toolRecords),
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
       steerInbox,
       onSteerInjected: () => this.persistNow(),
