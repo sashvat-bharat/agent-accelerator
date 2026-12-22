@@ -9,6 +9,7 @@
 - **Tool results of one session stay in that session.** When one `Agent` served several `sessionId`s, a finished tool call of a named session was also saved with the Agent's own session, and could later answer a call with the same id there. A named session's results now stay with its own run and are not saved.
 - **Waiting prompts of another session are no longer saved.** A queued prompt or a waiting steer of a named session was saved without its `sessionId`, so after a restart `resume()` ran it in the Agent's own session. Only the Agent's own session's waiting prompts are saved now.
 - **A sub-agent's result goes back to the session that started it.** A result started by a named session was delivered into the Agent's own session, and could start a second run beside another session's. It is now delivered only into its own session, waiting while another session runs; `info.sessionId` in `onWake` says which. After a restart, results for a named session are dropped.
+- **The `fileAccess` check follows links as the file read does.** A path such as `root/link/../secret` passed the check while the read opened a file outside the roots; it is now refused. A file whose name starts with two dots (`..notes`) inside a root is no longer refused. A `data:` string that is not `data:<type>;base64,<data>` is refused and never read as a file path.
 
 ## Upgrading to 1.6.0
 
