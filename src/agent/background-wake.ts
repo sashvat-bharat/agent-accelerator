@@ -28,7 +28,10 @@ export interface BackgroundWakeHost {
   /** The session of the run in flight, or undefined when no run is active. */
   readonly activeRunSession: string | undefined;
   backgroundStore(): BackgroundTaskStore | undefined;
-  injectBusyCompletion(prompt: string, sessionId: string): boolean;
+  /** Puts a result into the run in flight of `sessionId`, false when it cannot join it. `injected` runs once it is in the history, `missed` when the run ends without it. */
+  injectBusyCompletion(prompt: string, sessionId: string, on: { injected: () => void; missed: () => void }): boolean;
+  /** Writes the conversation now, false when it could not be written. */
+  saveNow(): boolean;
   startWakeTurn(
     prompt: string,
     metadata: SubAgentExecutionMetadata[],
@@ -124,15 +127,22 @@ export class BackgroundWakeController {
     const mine = items.filter((item) => item.sessionId === session);
     if (session === undefined || mine.length === 0) return [...items];
     const prompt = mine.map((item) => item.message).join("\n\n");
-    if (!this.host.injectBusyCompletion(prompt, session)) return [...items];
-    this.markDelivered(mine);
+    const taken = this.host.injectBusyCompletion(prompt, session, {
+      injected: () => this.markDelivered(mine),
+      // The next waiting prompt starts first, so the result can join that run; with none it gets a turn of its own.
+      missed: () => {
+        this.pending.push(...mine);
+        queueMicrotask(() => this.scheduleFlush());
+      },
+    });
+    if (!taken) return [...items];
     return items.filter((item) => item.sessionId !== session);
   }
 
-  // Marks every delivered background task record on disk cleanly without throwing; in: delivered items, out: updated BackgroundTaskStore records.
+  // Marks the task records of results that are in the conversation, after it is saved: a crash in between delivers them again instead of losing them; in: delivered items, out: updated BackgroundTaskStore records.
   private markDelivered(items: readonly WakeDeliveryItem[]): void {
     const store = this.host.backgroundStore();
-    if (!store) return;
+    if (!store || !this.host.saveNow()) return;
     const now = Date.now();
     for (const item of items) {
       try {

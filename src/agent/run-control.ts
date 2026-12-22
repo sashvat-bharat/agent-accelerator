@@ -74,6 +74,19 @@ export class RunControl {
     }
   }
 
+  // Puts a sub-agent's result in the active run's steer inbox, false when there is no room; `injected` runs once it is in the history; in: the wake controller, out: a steer no caller waits on.
+  injectResult(
+    active: ActiveRun,
+    prompt: string,
+    result: NonNullable<SteerEntry["result"]>,
+    injected: () => void
+  ): boolean {
+    if (active.steerInbox.length >= (this.host.maxSteers ?? 20)) return false;
+    active.steerInbox.push({ prompt, result, onInjected: injected });
+    this.host.persistNow();
+    return true;
+  }
+
   // Picks steer or queue for a call that arrives while busy: the developer's enforced `midSession.whenBusy` wins over the per-call request; in: run()/stream() `enqueue`, out: their busy branch.
   resolveEnqueueMode(requested?: "steer" | "queue"): "steer" | "queue" {
     const enforced = this.host.midSessionConfig.whenBusy;
@@ -311,6 +324,9 @@ export class RunControl {
       leftover = [];
     }
     this.current = null;
+    // A sub-agent's result the run never took is not a prompt to queue: it goes back to be delivered on its own.
+    const missed = leftover.filter((entry) => entry.result);
+    leftover = leftover.filter((entry) => !entry.result);
     if (leftover.length > 0) {
       try {
         const max = this.host.midSessionConfig.maxQueued ?? 20;
@@ -353,5 +369,6 @@ export class RunControl {
     this.host.persistNow();
     // Defer pump so the completing run's .then handlers settle first.
     queueMicrotask(() => this.pumpQueue());
+    for (const entry of missed) entry.result?.missed();
   }
 }

@@ -478,6 +478,7 @@ describe("the work span of an agent", () => {
       activeRunSession: undefined,
       backgroundStore: () => undefined,
       injectBusyCompletion: () => false,
+      saveNow: () => true,
       startWakeTurn: () => ({ result: () => Promise.resolve({}) }) as never,
     };
     const controller = new BackgroundWakeController(host);

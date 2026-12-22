@@ -9,7 +9,8 @@ A sub-agent is a helper agent that a parent hands a task to. While one runs, the
 1. **Non-blocking start:** When the main agent calls a fixed worker tool or `subagents({ command: "spawn", ... })`, the SDK starts the worker in the background and immediately returns a launch message with the worker id and task id.
 2. **Continuous user chat + mid-run steering:** The main agent replies to the user right away. While workers run, the user can keep chatting with the main agent or redirect running workers mid-turn (`steer`).
 3. **Automatic delivery and idle wake-up:**
-   - If the main agent is busy mid-turn when a worker settles, the SDK injects the result into its `steerInbox` for the next turn boundary.
+   - If the main agent is busy mid-turn when a worker settles, the SDK injects the result into its `steerInbox` for the next turn boundary. If the run cannot take it (no room, or it ends first), the result gets a wake turn of its own, or joins the next waiting prompt's run.
+   - A result stays in the history even when the run it joined fails and `onFailure` rolls the run back. It is marked delivered only once the history holding it is saved, so a crash delivers it again instead of losing it.
    - If the main agent is idle, the SDK automatically coalesces completed deliveries and wakes it with `onWake` / `agent.onWake(...)`.
    - Call `await agent.waitForIdle()` to wait for active runs, background sub-agents, and automatic wake turns to finish.
    - A result only goes to the session that started the worker (the `sessionId` run option). The wake turn runs in that session and `info.sessionId` names it, so show the reply there. While another session's run is active the result waits for it to end. A named session lives in memory, so its pending results are dropped after a restart.

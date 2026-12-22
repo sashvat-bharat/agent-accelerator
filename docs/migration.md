@@ -19,6 +19,7 @@
 - **A tool call of a cut-off reply no longer runs with empty or half arguments.** After an output limit, a refusal or a content filter, a call whose arguments had not arrived ran with `{}` (all providers), and Claude ran a half-written call after a full context window. The model is now told to call again. A finished call that Claude followed with text is no longer skipped.
 - **A cancelled stream rejects once its run has stopped.** `stream.cancel()` failed the stream at once while the run was still working: a late hook or tool result could overwrite or mix into the next run's history, and the error had no `partial`. It now rejects when the run has stopped, with `err.partial`, the same as `run()`. An interrupted stream's error carries the interrupt's reason as its message, as `run()` does.
 - **A stop during `onYield` is an abort.** `interrupt()` while the hook ran could still give a normal result.
+- **A sub-agent's answer is no longer lost when the run it joined fails, or in a crash.** It was marked delivered before the history holding it was saved, and a rollback removed it. It now stays through a rollback and is marked only after saving. One a run could not take (a full steer inbox, or the run ended) gets a wake turn with `onWake`, instead of an error or a silent follow-up run.
 
 ## Upgrading to 1.6.0
 

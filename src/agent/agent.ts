@@ -526,7 +526,8 @@ export class Agent {
         return self.rc.current?.sessionId;
       },
       backgroundStore: () => this.backgroundTaskStore(),
-      injectBusyCompletion: (prompt, sessionId) => this.injectBackgroundCompletion(prompt, sessionId),
+      injectBusyCompletion: (prompt, sessionId, on) => this.injectBackgroundCompletion(prompt, sessionId, on),
+      saveNow: () => this.flushPersist(),
       startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
     });
     // Run limits (sub-agents inherit unless overridden).
@@ -1775,6 +1776,7 @@ export class Agent {
         openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
         ...(resumeMark ? { resume: { stored: this.storedToolResults(toolRecords) } } : {}),
         steerInbox,
+        kept: [] as Array<string | ContentPart[]>,
         onSteerInjected: () => this.persistNow(),
         onHistoryReplaced: (old: Message[], next: Message[]) => {
           if (targetContext === this.context) this.moveRunMarks(old, next);
@@ -1926,12 +1928,15 @@ export class Agent {
   }
 
   // Injects settled background worker output into the active steerInbox of its own session without mutating prefix history; in: wakeController, out: boolean.
-  private injectBackgroundCompletion(prompt: string, sessionId: string): boolean {
+  private injectBackgroundCompletion(
+    prompt: string,
+    sessionId: string,
+    on: { injected: () => void; missed: () => void }
+  ): boolean {
     const active = this.rc.current;
     if (!active || active.sessionId !== sessionId) return false;
-    // A named session is named on the steer too: if the run ends first, the follow-up runs in that session.
-    void this.rc.steerInto(active, prompt, sessionId === this.sessionId ? undefined : { sessionId });
-    return true;
+    const result = { saved: this.backgroundTaskStore() !== undefined, missed: on.missed };
+    return this.rc.injectResult(active, prompt, result, on.injected);
   }
 
   // Starts an automatic idle wake-up streaming turn with appended completion text and notifies `onWake` listeners synchronously; in: wakeController, out: stream.
@@ -2009,6 +2014,7 @@ export class Agent {
       onToolResult: (r: ToolResultRecord) => this.recordTool(r, toolRecords),
       openToolLog: (call: { name: string }, sid: string | undefined) => this.openToolLog(call, sid),
       steerInbox,
+      kept: [] as Array<string | ContentPart[]>,
       onSteerInjected: () => this.persistNow(),
       onHistoryReplaced: (old: Message[], next: Message[]) => {
         if (targetContext === this.context) this.moveRunMarks(old, next);
@@ -2128,8 +2134,8 @@ export class Agent {
   }
 
   /** Flushes persistence synchronously to disk (used after background fixed workers settle `fixedUsage`). @internal */
-  flushPersist(): void {
-    doPersist(this);
+  flushPersist(): boolean {
+    return doPersist(this);
   }
 
   /** Merges completed worker metadata (incl. steps) into this agent's trace registry. */
@@ -2334,7 +2340,10 @@ export class Agent {
     });
     return {
       // A steer only ever joins a run of its own session, so the running run's session is the steer's.
-      steer: own(this.rc.current?.sessionId) ? (this.rc.current?.steerInbox ?? []).map(pack) : [],
+      // A sub-agent's result is not saved here when its task record already holds it: a restart would deliver it twice.
+      steer: own(this.rc.current?.sessionId)
+        ? (this.rc.current?.steerInbox ?? []).filter((e) => !e.result?.saved).map(pack)
+        : [],
       queue: [...this.rc.held, ...this.rc.queue].filter((e) => own(e.options?.sessionId)).map(pack),
     };
   }

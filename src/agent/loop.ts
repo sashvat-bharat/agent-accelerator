@@ -75,6 +75,8 @@ export interface SteerEntry {
   stream?: AssistantMessageEventStream;
   /** @internal Called once the prompt is in the conversation: a streamed steer starts carrying the run's events there. */
   onInjected?: () => void;
+  /** @internal Set for a sub-agent's result (not something a caller typed): `saved` says its task record can deliver it again after a restart, `missed` is called when the run ends without having taken it. */
+  result?: { saved: boolean; missed: () => void };
 }
 
 interface AgentLoopConfig {
@@ -133,6 +135,8 @@ interface AgentLoopConfig {
    * Mutated in place by `agent.steer()` / `run(..., { enqueue: "steer" })`.
    */
   steerInbox?: SteerEntry[];
+  /** Filled with the sub-agent results that join this run: a rollback puts them back, since they happened whether or not the run did. */
+  kept?: Array<string | ContentPart[]>;
   /** Called after steer entries are injected (streaming loops also push `steer_injected` events). */
   onSteerInjected?: (injectedPrompts: string[]) => void;
   /** Called when `beforeRequest` replaced the saved history (`{ history }`), with the old list and the new one: the Agent moves its run marks. */
@@ -161,7 +165,8 @@ interface AgentLoopConfig {
  * streaming the run). Returns display previews for events/telemetry. Never throws: invalid
  * entries are skipped so one bad steer cannot fail the active turn.
  */
-function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: Prompts = DEFAULT_PROMPTS): string[] {
+function drainSteerInbox(config: AgentLoopConfig): string[] {
+  const { context, steerInbox: inbox, prompts = DEFAULT_PROMPTS } = config;
   if (!inbox || inbox.length === 0) return [];
   const injected: string[] = [];
   for (let entry = inbox.shift(); entry; entry = inbox.shift()) {
@@ -175,6 +180,7 @@ function drainSteerInbox(context: AgentContext, inbox?: SteerEntry[], prompts: P
         else prompt = [{ type: "text", text: prefix } as ContentPart, ...prompt];
       }
       context.addUserMessage(prompt);
+      if (entry.result) config.kept?.push(prompt);
       injected.push(previewPrompt(entry.prompt));
       entry.onInjected?.();
     } catch {
@@ -269,7 +275,9 @@ function settleFailedRun(
     }
     return;
   }
-  if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) context.rollback(checkpoint, sessionId);
+  if (!shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) return;
+  context.rollback(checkpoint, sessionId);
+  for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
 }
 
 // Calls the persistence checkpoint hook, never throwing, and records its elapsed ms on `turnDraft` when provided; in: both loops after each step, out: Agent.persistNow.
@@ -1298,9 +1306,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // current action finishes before redirection.
       // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
       const noToolSteered =
-        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns
-          ? drainSteerInbox(context, config.steerInbox, config.prompts)
-          : [];
+        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns ? drainSteerInbox(config) : [];
 
       // If no tool calls, generation is complete — unless steered, in which
       // case the injected message extends the SAME run (no new response).
@@ -1419,7 +1425,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Steer drain AFTER tool results so call/result pairs stay adjacent.
       // The next loop iteration sends the injected user message to the model
       // within the same run (same usage/turn budget). On the last turn the steer waits and becomes a follow-up run.
-      const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
+      const toolSteered = turns < maxTurns ? drainSteerInbox(config) : [];
       if (toolSteered.length > 0) {
         try {
           config.onSteerInjected?.(toolSteered);
@@ -1792,7 +1798,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
         const noToolSteered =
           (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) && turns < maxTurns
-            ? drainSteerInbox(context, config.steerInbox, config.prompts)
+            ? drainSteerInbox(config)
             : [];
         if (!turnResponse.toolCalls || turnResponse.toolCalls.length === 0) {
           emitTurn(runOptions, {
@@ -1943,7 +1949,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           break;
         }
         // On the last turn the steer waits and becomes a follow-up run: no turn is left to answer it.
-        const toolSteered = turns < maxTurns ? drainSteerInbox(context, config.steerInbox, config.prompts) : [];
+        const toolSteered = turns < maxTurns ? drainSteerInbox(config) : [];
         if (toolSteered.length > 0) {
           for (const preview of toolSteered) {
             try {
