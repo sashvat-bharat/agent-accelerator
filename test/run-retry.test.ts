@@ -138,6 +138,93 @@ describe("failed-run retry", () => {
     expect(bodies).toHaveLength(1);
   });
 
+  // A tool that counts its runs, and the roles of the saved history.
+  const sender = () => {
+    const state = { sent: 0 };
+    const send = tool({ description: "d", input: z.object({}), execute: async () => `sent ${++state.sent}` });
+    return { state, tools: { send } };
+  };
+  const roles = (agent: Agent) => agent.context.messages.map((m) => m.role);
+
+  it('with onFailure "rollback", a retry still does not run the tool again', async () => {
+    fastRetries();
+    const { state, tools } = sender();
+    const { agent, bodies } = agentWith([() => toolCall("send"), () => fail(503), () => text("done")], {
+      tools,
+      onFailure: "rollback",
+    });
+    expect((await agent.run("go")).text).toBe("done");
+    expect(state.sent).toBe(1);
+    expect(bodies[2].messages.filter((m: any) => m.role === "tool")).toHaveLength(1);
+  });
+
+  it('with onFailure "rollback", history is restored once the last attempt has failed', async () => {
+    fastRetries();
+    const { state, tools } = sender();
+    const { agent } = agentWith([() => toolCall("send"), () => fail(503)], { tools, onFailure: "rollback", runRetries: 2 });
+    await expect(agent.run("go")).rejects.toThrow(/503/);
+    expect(state.sent).toBe(1);
+    expect(roles(agent)).toEqual(["user"]);
+  });
+
+  it('"auto" remembers that a tool ran in an earlier attempt', async () => {
+    fastRetries();
+    const { tools } = sender();
+    const { agent } = agentWith([() => toolCall("send"), () => fail(503), () => fail(400)], { tools });
+    await expect(agent.run("go")).rejects.toThrow(/400/);
+    expect(roles(agent)).toEqual(["user", "assistant", "tool"]);
+  });
+
+  it("a message steered in during the run is still there for the retry", async () => {
+    fastRetries();
+    let steered: Promise<unknown> | undefined;
+    const holder: { agent?: Agent } = {};
+    const { agent, bodies } = agentWith([
+      () => {
+        steered = holder.agent!.steer("also say goodbye");
+        return text("hello");
+      },
+      () => fail(503),
+      () => text("hello and goodbye"),
+    ]);
+    holder.agent = agent;
+    expect((await agent.run("say hello")).text).toBe("hello and goodbye");
+    await steered;
+    expect(JSON.stringify(bodies[2].messages)).toContain("also say goodbye");
+    expect(roles(agent)).toEqual(["user", "assistant", "user", "assistant"]);
+  });
+
+  it("a failing onYield hook makes the retry ask for the answer again, not continue after it", async () => {
+    fastRetries();
+    let asked = 0;
+    const { agent, bodies } = agentWith([() => text("first"), () => text("second")], {
+      hooks: {
+        onYield: () => {
+          if (++asked === 1) throw Object.assign(new Error("judge is down"), { status: 503 });
+          return undefined;
+        },
+      },
+    });
+    expect((await agent.run("hello")).text).toBe("second");
+    expect(bodies[1].messages.map((m: any) => m.role)).toEqual(["user"]);
+    expect(roles(agent)).toEqual(["user", "assistant"]);
+  });
+
+  it('stream(), which never retries, applies onFailure "rollback" at its first failure', async () => {
+    const chunk = {
+      id: "r",
+      choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "send", arguments: "{}" } }] }, finish_reason: "tool_calls" }],
+      usage,
+    };
+    const streamedCall = () =>
+      new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const { state, tools } = sender();
+    const { agent } = agentWith([streamedCall, () => fail(503)], { tools, onFailure: "rollback" });
+    await expect(agent.stream("go").result()).rejects.toThrow(/503/);
+    expect(state.sent).toBe(1);
+    expect(roles(agent)).toEqual(["user"]);
+  });
+
   it("does not apply to stream()", async () => {
     fastRetries();
     const { agent, bodies } = agentWith([() => fail(503), () => text("late")]);

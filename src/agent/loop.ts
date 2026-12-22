@@ -97,6 +97,8 @@ interface AgentLoopConfig {
    * - `"keep"`: never restore it.
    */
   onFailure?: "auto" | "rollback" | "keep";
+  /** Set by a caller that retries a failed run, shared by its attempts: only the last failure applies `onFailure`. */
+  attempts?: RunAttempts;
   /** Run and network limits (see `AgentConfig.limits`); unset keys take their defaults. */
   limits?: AgentRunLimits;
   /** Wire-exchange capture policy for `AgentResponse.raw` (default `"redacted"`: no bodies). */
@@ -230,6 +232,41 @@ function shouldRollbackOnFailure(
   if (policy === "keep") return false;
   if (policy === "rollback") return true;
   return !toolsExecuted;
+}
+
+/** What the attempts of one retried run share. */
+export interface RunAttempts {
+  /** The history from before the first attempt: what a final rollback restores. */
+  checkpoint: ReturnType<AgentContext["checkpoint"]>;
+  /** A tool ran in an earlier attempt, so `"auto"` keeps the history. */
+  toolsExecuted: boolean;
+  /** True when the caller is going to retry after this error. */
+  willRetry: (error: unknown) => boolean;
+}
+
+// Applies `onFailure` to a failed run. A run that will be retried keeps its history (the tools it ran and the messages
+// steered into it) and only drops a finished answer, so it is asked for again; in: both loops' catch, out: the context.
+function settleFailedRun(
+  config: AgentLoopConfig,
+  error: unknown,
+  checkpoint: RunAttempts["checkpoint"],
+  sessionId: string | undefined,
+  isAbort: boolean,
+  toolsExecuted: boolean
+): void {
+  const { context, attempts } = config;
+  if (attempts) attempts.toolsExecuted = toolsExecuted;
+  if (!isAbort && attempts?.willRetry(error)) {
+    const last = context.messages[context.messages.length - 1];
+    const isAnswer =
+      last?.role === "assistant" && !(Array.isArray(last.content) && last.content.some((p) => p.type === "tool_call"));
+    if (isAnswer) {
+      const unanswered = { messages: context.messages.slice(0, -1), signatures: context.thoughtSignatures };
+      context.rollback(unanswered, sessionId);
+    }
+    return;
+  }
+  if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) context.rollback(checkpoint, sessionId);
 }
 
 // Calls the persistence checkpoint hook, never throwing, and records its elapsed ms on `turnDraft` when provided; in: both loops after each step, out: Agent.persistNow.
@@ -1140,7 +1177,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
   // Structured outputs: normalize once (throws ValidationError for bad shapes).
   const loopOutput = resolveLoopOutput(config);
   // Pre-run checkpoint for onFailure rollback.
-  const preRunCp = context.checkpoint();
+  const preRunCp = config.attempts?.checkpoint ?? context.checkpoint();
   const sessionIdForRollback = loopSessionId(config);
 
   // Partial-run state hoisted outside try so the catch block can attach
@@ -1160,7 +1197,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
   const allSubagents: SubAgentExecutionMetadata[] = [];
   let finalResult: ProviderGenerateResult | null = null;
   let turns = 0;
-  let toolsExecuted = false;
+  let toolsExecuted = config.attempts?.toolsExecuted ?? false;
   let stoppedByTool = false;
   let previousToolCallFingerprints = new Set<string>();
   const repeatCounts = new Map<string, number>();
@@ -1444,12 +1481,10 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     // checkpoint; opt out with onFailure: "keep").
     // Aborts are excluded so partial history survives interruption.
     const isAbort = (err as { name?: string } | null)?.name === "AbortError" || !!runOptions?.signal?.aborted;
-    if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) {
-      try {
-        context.rollback(preRunCp, sessionIdForRollback);
-      } catch {
-        // why: rollback is best-effort — the original error takes precedence.
-      }
+    try {
+      settleFailedRun(config, err, preRunCp, sessionIdForRollback, isAbort, toolsExecuted);
+    } catch {
+      // why: rollback is best-effort — the original error takes precedence.
     }
     if (activeTurnDraft) {
       recordTurnTiming(runTiming, finalizeTurnTiming(activeTurnDraft));
@@ -1527,7 +1562,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
   };
 
   // Per-run checkpoint + limits for the streaming loop.
-  const streamPreCp = config.context.checkpoint();
+  const streamPreCp = config.attempts?.checkpoint ?? config.context.checkpoint();
   const streamSessionId = loopSessionId(config);
   const streamFallbackMax = normalizeMaxTurns((config as { maxTurns?: number }).maxTurns);
   const streamLimits = resolveLoopLimits(config, streamFallbackMax);
@@ -1550,7 +1585,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
     const allToolCalls: ToolCallRecord[] = [];
     const allToolResults: ToolResultRecord[] = [];
     const allSubagents: SubAgentExecutionMetadata[] = config.seedSubagents ? [...config.seedSubagents] : [];
-    let toolsExecuted = false;
+    let toolsExecuted = config.attempts?.toolsExecuted ?? false;
     try {
       await ensureModelCatalogFresh();
       // Re-validate after refresh: Agent.stream() validates before the catalog
@@ -1999,15 +2034,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       // Streaming onFailure rollback (same policy as runAgentLoop;
       // aborts excluded so partial history survives).
       try {
-        if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) {
-          try {
-            config.context.rollback(streamPreCp, streamSessionId);
-          } catch {
-            // why: rollback is best-effort — the original error takes precedence.
-          }
-        }
+        settleFailedRun(config, err, streamPreCp, streamSessionId, isAbort, toolsExecuted);
       } catch {
-        // why: rollback policy itself must never mask the original error.
+        // why: rollback is best-effort — the original error takes precedence.
       }
       if (activeTurnDraft) {
         recordTurnTiming(runTiming, finalizeTurnTiming(activeTurnDraft));

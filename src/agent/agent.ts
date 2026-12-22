@@ -1739,9 +1739,17 @@ export class Agent {
 
       const providerOptions = buildProviderOptions(this.optionSource(), runOptions);
 
+      // One rule for both sides: the loop keeps the history exactly when the retry below is going to run.
+      let attempt = 0;
+      const willRetry = (err: unknown): boolean =>
+        attempt < this.runRetries && !runOptions.signal?.aborted && isRetryableRun(err);
+      const attempts =
+        this.runRetries > 0 ? { checkpoint: targetContext.checkpoint(), toolsExecuted: false, willRetry } : undefined;
+
       const loopConfig = {
         agentName: this.name,
         ...(mark ? { runId: mark.id } : {}),
+        ...(attempts ? { attempts } : {}),
         provider: resolved.provider,
         modelId: resolved.modelId,
         context: targetContext,
@@ -1776,14 +1784,14 @@ export class Agent {
       // finished tool calls are kept), holding the agent busy meanwhile; anything else fails at once.
       let res: AgentResponse;
       const failedAttempts: FailedAttempt[] = [];
-      for (let attempt = 0; ; attempt++) {
+      for (; ; attempt++) {
         try {
           res = await runAgentLoop(
             attempt === 0 ? loopConfig : { ...loopConfig, resume: { stored: this.storedToolResults(toolRecords) } }
           );
           break;
         } catch (err) {
-          if (attempt >= this.runRetries || runOptions?.signal?.aborted || !isRetryableRun(err)) throw err;
+          if (!willRetry(err)) throw err;
           const partial = (err as { partial?: FailedAttempt }).partial;
           if (partial?.usage) failedAttempts.push(partial);
           const delayMs = Math.max(
