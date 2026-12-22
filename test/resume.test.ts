@@ -112,6 +112,42 @@ describe("resume after a cut-off run", () => {
     }
   });
 
+  // Some models number their calls from 0 in every turn, so two turns of one run use the same id.
+  const sameId = (name: string, text: string, stream: boolean) => {
+    const calls = [{ index: 0, id: "call_0", type: "function", function: { name, arguments: "{}" } }];
+    const message = { role: "assistant", content: text, tool_calls: calls };
+    const choice = stream ? { delta: message, finish_reason: "tool_calls" } : { message, finish_reason: "tool_calls" };
+    const body = { id: "r", choices: [choice], usage };
+    if (!stream) return json(body);
+    return new Response(`data: ${JSON.stringify(body)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+
+  it("a cut-off call never gets the saved result of an earlier turn's call that had the same id", async () => {
+    // A very long second turn folds the journal into a whole snapshot, so both ways of saving a turn are covered.
+    for (const { stream, padding } of [
+      { stream: false, padding: 0 },
+      { stream: false, padding: 4_300_000 },
+      { stream: true, padding: 4_300_000 },
+    ]) {
+      const root = tmp();
+      let transfers = 0;
+      const tools = {
+        balance: tool({ description: "b", input: z.object({}), execute: async () => "100" }),
+        transfer: tool({ description: "t", input: z.object({}), replay: "safe", execute: async () => (++transfers === 1 ? never() : "moved") }),
+      };
+      let asked = 0;
+      const agent = mk(root, async () => (++asked === 1 ? sameId("balance", "", stream) : sameId("transfer", "x".repeat(padding), stream)), { tools, resume: "explicit" });
+      if (stream) agent.stream("pay").result().catch(() => {});
+      else agent.run("pay");
+      for (let i = 0; i < 200 && transfers === 0; i++) await settle(); // hangs in transfer
+      const seen: any[] = [];
+      const again = mk(root, async (body) => (seen.push(body), textReply("done")), { tools, resume: "explicit" });
+      await again.resume();
+      expect(transfers).toBe(2); // it ran again, as a replay-safe tool with no result does
+      expect(seen[0].messages.filter((m: any) => m.role === "tool").map((m: any) => m.content)).toEqual(["100", "moved"]);
+    }
+  });
+
   it("finishes only the tool calls that have no saved result", async () => {
     const root = tmp();
     const runs = { a: 0, b: 0 };

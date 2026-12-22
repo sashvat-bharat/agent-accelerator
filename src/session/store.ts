@@ -1036,6 +1036,11 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
         break;
       }
       session.messages.push(rec.m as Message);
+      // A turn that asks for tools makes the results kept so far history: with an id like `call_0` used again, one of
+      // them would answer a call of this turn that a crash left open.
+      const m = rec.m as Message;
+      if (m.role === "assistant" && Array.isArray(m.content) && m.content.some((c) => c.type === "tool_call"))
+        delete session.tools;
     } else if (
       rec.t === "run" &&
       typeof rec.id === "string" &&

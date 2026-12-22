@@ -116,6 +116,8 @@ interface AgentLoopConfig {
   onTurnUsage?: (usage: TokenUsage, spec: ModelSpec | undefined) => void;
   /** Called the moment each tool call finishes, before the rest of its batch (the crash-proof record of finished work). */
   onToolResult?: (result: ToolResultRecord) => void;
+  /** Called when a model turn asked for tools, before any runs: earlier turns' results are in the history, so a saved result of theirs must not answer one of these calls (some models reuse ids like `call_0`). */
+  onToolBatch?: () => void;
   /** Opens the log file of one tool call (see `ToolLogs`); unset when the Agent does not persist to a folder. */
   openToolLog?: ExecuteToolsOptions["openToolLog"];
   /**
@@ -1348,6 +1350,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Execute tool calls — always parallel (model-driven)
       // Check abort before tools (throws AbortError with partial).
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
+      config.onToolBatch?.();
       emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
       allToolCalls.push(...genResult.toolCalls);
       // Per-run tool-call budget.
@@ -1841,6 +1844,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         }
 
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
+        config.onToolBatch?.();
         emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
         allToolCalls.push(...turnResponse.toolCalls);
         if (allToolCalls.length > streamLimits.maxToolCallsPerRun) {
