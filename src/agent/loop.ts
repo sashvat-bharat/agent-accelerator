@@ -92,6 +92,8 @@ interface AgentLoopConfig {
   maxTurns?: number;
   /** Local-file policy: media paths must resolve inside `roots` (see `AgentConfig.fileAccess`). */
   fileAccess?: { roots?: string[] };
+  /** The session folder's `media/`, which `roots` never refuses in the conversation: restored pictures are paths into it. */
+  ownMediaDir?: string;
   /**
    * What to do with the conversation when a run fails (not aborts):
    * - `"auto"` (default): roll back to the pre-run checkpoint, UNLESS a tool
@@ -757,6 +759,13 @@ function buildTurnOptions(
   return providerOptions;
 }
 
+// Refuses local media outside `fileAccess.roots`; the session's own `media/` folder counts as inside; in: both loops before each model call, out: nothing or a SecurityPolicyError.
+async function checkFileAccess(config: AgentLoopConfig): Promise<void> {
+  const roots = config.fileAccess?.roots;
+  if (!roots) return;
+  await enforceFileAccess(config.context.messages, config.ownMediaDir ? [...roots, config.ownMediaDir] : roots);
+}
+
 // Moves an empty-text turn's reasoning into its answer, only when the caller opted in; in: a finished model turn, out: that turn's text and thinking.
 function promoteThinkingIfAllowed(
   turn: { text: string; thinking?: string; toolCalls?: unknown[] },
@@ -1248,7 +1257,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       config.enforceBudget?.();
       // Repair orphan tool pairs before every request.
       ensureToolPairing(context, config.prompts);
-      if (config.fileAccess?.roots) await enforceFileAccess(context.messages, config.fileAccess.roots);
+      await checkFileAccess(config);
       turns++;
       const turnDraft = beginTurnTiming(turns);
       activeTurnDraft = turnDraft;
@@ -1657,7 +1666,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         checkDeadline(streamStartTime, streamLimits.deadlineMs);
         config.enforceBudget?.();
         ensureToolPairing(context, config.prompts);
-        if (config.fileAccess?.roots) await enforceFileAccess(context.messages, config.fileAccess.roots);
+        await checkFileAccess(config);
         turns++;
         const turnDraft = beginTurnTiming(turns);
         activeTurnDraft = turnDraft;

@@ -10,6 +10,7 @@
 - `saveSessionDir` names media files by a hash of their bytes, such as `media/image-h3fa1….png`, not `image-001.png`. Before, saving a loaded session deleted the pictures it still used, and a crash while saving could show one picture in the place of another. Sessions saved earlier load as before.
 - Costs for long inputs now follow the catalog's price tiers. Before, a tier below 200,000 tokens was ignored (`claude-haiku-5-5` was charged a fifth of its price from 100,000 to 200,000 tokens), a tier at 272,000 started at 200,000 (current OpenAI models were charged double in between), and cache writes kept the base price. Budgets and `usage.cost` follow the corrected figures.
 - A scheduled action is no longer lost when its agent is late. A process without that `Agent` now waits until more than a minute past the delivery time before it marks the action `missed`, and the owner carries out `onMissed` on an action marked that way. Before, the mark came the moment delivery was due and `onMissed` never ran. Actions already stuck in `missed` with an `onMissed` rule are resolved the next time their agent runs.
+- A restored conversation with pictures now works with `fileAccess.roots` set and after its folder is moved. Before, the run after a restart failed with a path outside the roots, and a saved folder that was moved still pointed at the old place. The agent's own session `media/` folder is now always allowed in its conversation.
 
 ## Upgrading to 1.7.0
 

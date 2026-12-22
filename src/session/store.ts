@@ -808,6 +808,17 @@ export function mediaFileName(found: { key: MediaKey; bytes: Uint8Array; ext: st
   return `${found.key}-h${createHash("sha256").update(found.bytes).digest("hex").slice(0, 16)}.${found.ext}`;
 }
 
+/** The `media/…` reference of a part that points at a file in the session folder's own `media/`, as loading left it, so a saved session keeps working when its folder moves. Used by `saveSessionDir` and the session journal. */
+export function ownMediaRef(part: ContentPart, sessionDir: string): { key: MediaKey; ref: string } | undefined {
+  const key = mediaKeyOf(part);
+  if (!key) return undefined;
+  const value: unknown = Reflect.get(part, key);
+  if (typeof value !== "string" || !path.isAbsolute(value)) return undefined;
+  const rel = path.relative(path.resolve(sessionDir, "media"), value);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
+  return { key, ref: `media/${rel.split(path.sep).join("/")}` };
+}
+
 // Copy of the messages that keeps media bytes (structuredClone, else JSON); in: extractMediaToDir/resolveMediaPaths, out: a new array.
 function cloneMessages(messages: Message[]): Message[] {
   try {
@@ -834,26 +845,28 @@ function writeMediaFile(dest: string, bytes: Uint8Array): void {
 }
 
 /**
- * Embedded binary media (bytes, data URLs, base64) of `messages` is written to `<sessionDir>/media/` and those parts are rewritten to
- * relative `media/…` paths. Remote URLs and filesystem paths stay references. Nothing is deleted here and a file whose bytes are
+ * Embedded binary media (bytes, data URLs, base64) of `messages` is written to `<sessionDir>/media/` and those parts, and paths
+ * into that folder, are rewritten to relative `media/…` paths. Remote URLs and other filesystem paths stay references. Nothing is deleted here and a file whose bytes are
  * unchanged is not rewritten, so the previous `session.json` keeps working until the new one is in place; call `removeOrphanMedia`
  * after it. A file that cannot be written keeps its media inline in the session (nothing is lost) and sends a
  * `session.media_write_failed` warning.
  */
-export function extractMediaToDir(messages: Message[], sessionDir: string): { messages: Message[]; wrote: string[] } {
+export function extractMediaToDir(messages: Message[], sessionDir: string): Message[] {
   const cloned = cloneMessages(messages);
   const root = path.resolve(sessionDir);
   const mediaDir = path.resolve(root, "media");
   if (!mediaDir.startsWith(root + path.sep) && mediaDir !== root) {
     throw new SecurityPolicyError("[Agent Accelerator] Media dir escapes session dir");
   }
-  const wrote: string[] = [];
-
   for (const msg of cloned) {
     if (!Array.isArray((msg as Message).content)) continue;
     for (const part of (msg as Message).content as ContentPart[]) {
       const found = embeddedMedia(part);
-      if (!found) continue;
+      if (!found) {
+        const own = ownMediaRef(part, root);
+        if (own) Reflect.set(part, own.key, own.ref);
+        continue;
+      }
       const { key, bytes, mimeType } = found;
       const file = mediaFileName(found);
       const dest = path.resolve(mediaDir, file);
@@ -870,11 +883,10 @@ export function extractMediaToDir(messages: Message[], sessionDir: string): { me
       }
       Reflect.set(part, key, `media/${file}`);
       if (mimeType) Reflect.set(part, "mimeType", mimeType);
-      wrote.push(`media/${file}`);
     }
   }
 
-  return { messages: cloned, wrote };
+  return cloned;
 }
 
 // The names the SDK gives saved media, and the numbered ones of saves before 1.7.5; in: removeOrphanMedia, out: matches.
@@ -972,7 +984,7 @@ export function saveSessionDir(
   // sessionDirFor already enforces assertValidSessionId.
   const sessionDir = sessionDirFor(rootDir, agent.sessionId);
   fs.mkdirSync(sessionDir, { recursive: true });
-  const { messages } = extractMediaToDir(agent.context.messages, sessionDir);
+  const messages = extractMediaToDir(agent.context.messages, sessionDir);
   const data = buildSessionData({ ...agent, context: { ...agent.context, messages } }, telemetry);
   const target = path.join(sessionDir, "session.json");
   quarantineIfCorrupt(target);

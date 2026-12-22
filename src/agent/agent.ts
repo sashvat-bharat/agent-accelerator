@@ -714,6 +714,12 @@ export class Agent {
     return (this.scheduledActions ??= new ScheduledActions(this));
   }
 
+  // The `media/` folder of this Agent's session folder (`persist.dir` only), where loading puts saved pictures; in: the loop configs, out: `ownMediaDir` or nothing.
+  private ownMediaDir(): { ownMediaDir?: string } {
+    const folder = this.persistConfig?.dir ? this.persistFolderFor(this.sessionId) : undefined;
+    return folder ? { ownMediaDir: path.join(folder, "media") } : {};
+  }
+
   // The folder this Agent persists to for `sessionId`: its session folder, or the folder of a single `persist.file`; undefined when it saves nothing (or the id is not usable as a folder name, so nothing is saved under it either); in: lockSessionFolder and leaveSession, out: a folder path.
   private persistFolderFor(sessionId: string): string | undefined {
     const cfg = this.persistConfig;
@@ -1820,6 +1826,7 @@ export class Agent {
         runOptions,
         maxTurns: this.maxTurns,
         ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
+        ...this.ownMediaDir(),
         onFailure: this.onFailure,
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
         ...(this.budget || this.chat || this.budgetParent
@@ -2063,6 +2070,7 @@ export class Agent {
       runOptions,
       maxTurns: this.maxTurns,
       ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
+      ...this.ownMediaDir(),
       onFailure: this.onFailure,
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
       ...(this.budget || this.chat || this.budgetParent

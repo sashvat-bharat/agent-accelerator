@@ -15,6 +15,7 @@ import {
   buildSessionData,
   embeddedMedia,
   mediaFileName,
+  ownMediaRef,
   quarantineIfCorrupt,
   serializeSession,
   stripRedundantRawArguments,
@@ -315,7 +316,12 @@ export class SessionJournal {
       let changed = false;
       const content = (slim.content as ContentPart[]).map((part) => {
         const found = embeddedMedia(part);
-        if (!found) return part;
+        if (!found) {
+          const own = ownMediaRef(part, this.dir);
+          if (!own) return part;
+          changed = true;
+          return { ...part, [own.key]: own.ref } as ContentPart;
+        }
         const file = mediaFileName(found);
         const dest = path.join(this.dir, "media", file);
         if (!fs.existsSync(dest)) writeFileDurable(dest, found.bytes, { backup: false });
