@@ -14,6 +14,7 @@
 - With several sessions on one `Agent` (the `sessionId` run option), a sub-agent now belongs to the session that started it. Before, any session's model could list, message and steer it, a named session could copy the Agent's own conversation into a sub-agent with `history`, and a named session's sub-agent answers were saved in the Agent's own session file. `agent.workers` in your code still sees them all.
 - A very long error message from a tool no longer freezes the process. Before, the scrub that removes URL passwords took about 12 seconds on 80,000 letters in a row, during which no timeout or abort could fire.
 - A `generateDecision` call that times out now cancels its request. Before, the request went on being retried in the background after you had the `TimeoutError`, and each attempt could be billed.
+- `generateVideo` sends the request that starts a video again only after a 429 or a connection that was never made. Before, a timeout, a 500 or a 502 sent it again although the provider may have accepted it, so two videos could be billed. Such an error now reaches you, and the video may still be made at the provider.
 
 ## Upgrading to 1.7.0
 

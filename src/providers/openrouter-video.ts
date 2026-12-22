@@ -24,7 +24,7 @@ import { openRouterSetting } from "../config/settings.ts";
 import { sniffMimeType } from "../utils/media.ts";
 import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { withRetries } from "../utils/retry.ts";
+import { withRetries, startedNothing } from "../utils/retry.ts";
 import { ConfigError, TimeoutError, isAbortError } from "../types/errors.ts";
 import { pollJob, withJobId } from "../video/poll.ts";
 import {
@@ -112,13 +112,15 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
   const retry = { ...retryOptionsFrom(options), signal: options?.signal, label: { providerId: "openrouter", modelId } };
 
   // One HTTP call under the request timeout (a timer that fires is a TimeoutError, the caller's abort stays an AbortError); in: submit, poll and download, out: the reply.
-  const call = async (target: string, init: RequestInit, what: string): Promise<Response> => {
+  const call = async (target: string, init: RequestInit, what: string, note?: string): Promise<Response> => {
     const { signal, cleanup } = combinedSignal(options?.signal, timeoutMs);
     try {
       return await doFetch(target, { ...init, signal });
     } catch (err) {
       if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && timeoutMs !== undefined)
-        throw new TimeoutError(`[Agent Accelerator] ${what} timed out after ${timeoutMs} ms.`);
+        throw new TimeoutError(
+          `[Agent Accelerator] ${what} timed out after ${timeoutMs} ms${note ? `; ${note}` : ""}.`
+        );
       throw err;
     } finally {
       cleanup();
@@ -128,9 +130,10 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
   const jsonCall = async (
     target: string,
     init: RequestInit,
-    what: string
+    what: string,
+    note?: string
   ): Promise<{ reply: JobReply; res: Response }> => {
-    const res = await call(target, init, what);
+    const res = await call(target, init, what, note);
     const text = await readTextCapped(res, BULK_REPLY_LIMIT);
     throwOpenRouterHttpError(res.status, target, text, modelId, headersToRecord(res.headers), "video");
     let reply: JobReply;
@@ -153,7 +156,10 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
   };
   // One request under the retry rules; each attempt holds a `concurrency` slot only while it runs, never across the waits; in: submit, poll and download, out: its value.
   const attempt = <T>(fn: () => Promise<T>): Promise<T> => withRetries(slot ? () => slot(fn) : fn, retry);
-  return { baseUrl, headers, getHeaders, attempt, call, jsonCall, signal: options?.signal };
+  // The request that starts a paid job: sent again only when nothing can have started; in: the submit call, out: its value.
+  const submit = <T>(fn: () => Promise<T>): Promise<T> =>
+    withRetries(slot ? () => slot(fn) : fn, { ...retry, only: startedNothing });
+  return { baseUrl, headers, getHeaders, attempt, submit, call, jsonCall, signal: options?.signal };
 }
 
 // Polls a job to its end, then downloads the first file; in: a submitted job or a resumed one, out: the video, its cost and the last status reply for the audit.
@@ -282,8 +288,13 @@ export async function openrouterGenerateVideo(
     headers: redactedHeaders({ ...c.headers, Authorization: "[REDACTED]" }),
     body,
   };
-  const submitted = await c.attempt(() =>
-    c.jsonCall(url, { method: "POST", headers: c.headers, body: JSON.stringify(body) }, "The OpenRouter video request")
+  const submitted = await c.submit(() =>
+    c.jsonCall(
+      url,
+      { method: "POST", headers: c.headers, body: JSON.stringify(body) },
+      "The OpenRouter video request",
+      "the video may still be made at OpenRouter (job id not known)"
+    )
   );
   const jobId = submitted.reply.id;
   if (!jobId)
