@@ -74,7 +74,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 
 | Key | Meaning |
 |---|---|
-| `budget` | Per run, workers included: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
+| `budget` | Per run and the sub-agents it starts: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
 | `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (300 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
 | `usageLimit` | The whole chat for its whole life, workers included: `maxCostUsd`, `maxTotalTokens`. Throws `BudgetExceededError` ("Usage limit reached"). |
 

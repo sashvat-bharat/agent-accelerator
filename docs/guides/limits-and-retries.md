@@ -53,13 +53,15 @@ Every cap below is off by default, so a run never stops because of a limit you d
 | `limits.deadlineMs` | Wall-clock time of one run. |
 | `limits.maxToolCallsPerRun` | Tool calls in one run. |
 | `limits.maxTotalTokens` | Tokens in one run, its workers' included. Checked after every model call and every tool batch, so workers that pass it stop the run before another model call. |
-| `budget` | One run of this agent, workers included. |
+| `budget` | One piece of work of this agent: a run, the sub-agents it starts and the turns that read their answers. |
 | `usageLimit` | The whole chat for its whole life, workers included. |
 | `dynamicSubagents.workerBudget` | The run of each chat worker (a spawn or a message). |
 | `dynamicSubagents.scheduledActionBudget` | The run of each scheduled action, retries included. |
 | `dynamicSubagents.maxSpawn` | Workers open at the same time. |
 | `dynamicSubagents.maxDepth` | Levels of workers below the agent. |
 | `dynamicSubagents.workerTimeoutMs` | How long one scheduled-action run may take. An action's own `timeoutMs` can only be shorter. |
+
+**`budget` and background sub-agents.** A sub-agent a run started is checked against the `budget` after each of its turns, at any depth. A prompt sent while it is still out joins the same count: only `maxDurationMs` starts again for that prompt. The counters start afresh with the next run after everything has settled. One you start from code, outside a run, is counted when it settles and is not stopped by the `budget`: cap it with `workerBudget`.
 
 Unlimited also means unbounded cost and memory if a model keeps starting workers. For unattended runs, set `usageLimit`, `workerBudget`, `scheduledActionBudget`, `maxSpawn` or `maxDepth`.
 

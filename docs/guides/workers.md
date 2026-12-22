@@ -159,7 +159,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 
 **Other limits.**
 - `maxSpawn` caps the open dynamic workers at once (active fixed calls do not consume `maxSpawn`). Close one to open another.
-- `budget.maxTotalSubagents` counts the spawns in one run. A spawn that was refused, or whose worker could not be made, does not count.
+- `budget.maxTotalSubagents` counts the sub-agents started in one piece of work, fixed ones included (see [Limits and retries](limits-and-retries.md#what-is-limited-by-default)). A spawn that was refused, or whose worker could not be made, does not count.
 - Workers use the parent's key, `baseUrl` and `headers` only when both models name the same provider (`gemini/` and `google/` count as one, and a model object counts by its `provider`). A model written without a provider gets none of them. They inherit limits, retry, env, fetch, `googleTier`, `fileAccess`, `captureRaw` and `hooks`.
 - Workers started with the `subagents` tool and `agent.workers` have no timeouts.
 - A missing worker model throws `SubAgentModelError`. Set `dynamicSubagents.model`, or a default worker model with `setModels` and `setSubAgentModel`.

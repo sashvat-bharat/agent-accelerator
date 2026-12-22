@@ -19,10 +19,10 @@ import { hashSessionPart, newRunId, newTurnId, nowMs } from "../utils/session.ts
 import { buildDynamicWorkerConfig, grantWorkerTools, sanitizeToolName } from "./worker.ts";
 import { WorkerRun, savedAnswer } from "./worker-run.ts";
 import {
-  chargeBudgetUsage,
   createChildSessionId,
   createFixedChildSessionId,
   openWorkerTrace,
+  chargeBudgetUsage,
   reserveSpawn,
   workerMetadata,
   type WorkerRunResult,
@@ -439,6 +439,7 @@ export class WorkerRegistry {
       };
     }
 
+    reserveSpawn(this.parent, 1); // a fixed sub-agent counts toward `maxTotalSubagents` too
     const subSessionId = createChildSessionId(this.parent.sessionId, slug);
     const worker: Agent =
       typeof req.template.fork === "function"
@@ -1112,6 +1113,9 @@ export class WorkerRegistry {
     });
     const lineage = { ...lineageBase, displayId: live.displayId };
     agent.workerLineage = { runId: lineage.runId, rootRunId: runIds.rootRunId }; // for the workers it starts
+    // A sub-agent a run started is part of that run's work: every turn counts against the parent's `budget`, which can stop it. One started from code outside a run is only counted, when it settles.
+    const ofRun = this.parent.isBusy;
+    agent.budgetParent = ofRun ? this.parent : undefined;
 
     const abortController = new AbortController();
     const run = new WorkerRun(agent);
@@ -1200,7 +1204,7 @@ export class WorkerRegistry {
           result: finalResult,
           steps: live.steps(),
         });
-        if (this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
+        if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
         record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
         settledReply = { id: meta.id, taskId, text: reply, metadata };
       } catch (err) {
@@ -1226,7 +1230,7 @@ export class WorkerRegistry {
           steps: live.steps(),
           ...(partialTiming ? { timing: partialTiming } : {}),
         });
-        if (this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
+        if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
         record = cancelled
           ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })
           : store?.markFailed(taskId, message, {

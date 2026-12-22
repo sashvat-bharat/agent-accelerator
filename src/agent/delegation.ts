@@ -572,6 +572,8 @@ export function chargeBudgetUsage(parentAgent: Agent, usage: unknown): BudgetSta
  */
 export function reserveSpawn(parentAgent: Agent, count = 1): BudgetState {
   const state = ensureBudgetState(parentAgent);
+  // From code, outside any run and with nothing left out, an earlier run's time limit does not apply.
+  if (!parentAgent.isBusy && !parentAgent.awaitsSubagents()) state.startedAtMs = nowMs();
   const budget = readBudget(parentAgent);
   const next = state.spawned + Math.max(0, Math.floor(count));
   if (budget?.maxTotalSubagents !== undefined && next > budget.maxTotalSubagents) {

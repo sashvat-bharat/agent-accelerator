@@ -506,9 +506,9 @@ export interface Budget {
   maxCostUsd?: number;
   /** Maximum total tokens across this agent + spawned workers. */
   maxTotalTokens?: number;
-  /** Maximum wall/monotonic duration in ms since budget tracking started. */
+  /** Maximum duration in ms of one piece of work: the run, its sub-agents and the turns that read their answers. */
   maxDurationMs?: number;
-  /** Maximum total dynamic sub-agents spawned in one run (`subagents` tool or `agent.workers.spawn`). */
+  /** Maximum sub-agents started in one piece of work: fixed `subagents`, the `subagents` tool or `agent.workers.spawn`. */
   maxTotalSubagents?: number;
 }
 
