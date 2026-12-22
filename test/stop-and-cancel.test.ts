@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { z } from "zod";
-import { Agent, tool, type AgentResponse, type AssistantMessageEventStream } from "../src/index.ts";
+import { Agent, tool, getProvider, AssistantMessageEventStream, type AgentResponse } from "../src/index.ts";
 
 // Stopping a run: the next run must not overlap the stopped one, the failure says what was done, and a stop is never
 // reported as a normal finish.
@@ -124,6 +124,23 @@ describe("stopping a streamed run", () => {
     await sleep(15);
     queued.cancel();
     expect((await stopped).partial.toolCalls.map((c: any) => c.name)).toEqual(["slow"]);
+  });
+
+  it("settles when the stop lands while the provider stream is being made, whatever that stream does", async () => {
+    const provider = getProvider("google");
+    const real = provider.stream;
+    const holder: { agent?: Agent } = {};
+    provider.stream = () => {
+      holder.agent!.interrupt(); // before the run has the stream in hand
+      return new AssistantMessageEventStream(); // never ends by itself, and no signal reaches it
+    };
+    try {
+      const agent = new Agent({ model: "google/gemini-3.5-flash-lite", apiKey: "k", runRetries: 0 });
+      holder.agent = agent;
+      await expect(agent.stream("go").result()).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      provider.stream = real;
+    }
   });
 
   it("does not wait for a hook that never answers", async () => {

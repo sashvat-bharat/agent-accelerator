@@ -1681,6 +1681,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
             providerOptions
           );
           currentInner = innerStream as AssistantMessageEventStream;
+          // A stop that landed while the stream was being made: the abort listener ran before there was one to cancel.
+          if (linked.signal.aborted) currentInner.cancel();
 
           // First-byte + idle timeouts around SSE (tolerate reasoning).
           // Implemented as races on the inner iterator so a hung provider
