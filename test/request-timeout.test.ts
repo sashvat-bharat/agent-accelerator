@@ -175,7 +175,23 @@ describe("a provider request that times out", () => {
     expect(calls.some((c) => c.endsWith("/cancel"))).toBe(false);
   });
 
-  it("google long answer: a status check that times out with no retry left is a TimeoutError, and the job keeps running", async () => {
+  it("google long answer: one status check that times out never ends the job", async () => {
+    const calls: string[] = [];
+    let checks = 0;
+    const fetch = (async (url: string, init: RequestInit) => {
+      calls.push(`${init.method} ${url}`);
+      if (init.method === "POST") return jsonOf({ id: "v1_bg", status: "in_progress" });
+      if (++checks > 1) return jsonOf({ id: "v1_bg", status: "completed", steps: [{ type: "model_output", content: [{ type: "text", text: "done" }] }] });
+      return await new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }));
+    }) as unknown as typeof globalThis.fetch;
+    const p = new GoogleInteractionsProvider();
+    p.pollDelaysMs = [1, 1];
+    const res = await p.generate("gemini-4-argon", ctx, { apiKey: "k", fetch, maxOutputTokens: 262_144, timeoutMs: 40, ...retries(0) } as never);
+    expect(res.text).toBe("done");
+    expect(calls.some((c) => c.endsWith("/cancel"))).toBe(false);
+  });
+
+  it("google long answer: status checks that keep timing out give up with a TimeoutError and cancel the job", async () => {
     const calls: string[] = [];
     const fetch = (async (url: string, init: RequestInit) => {
       calls.push(`${init.method} ${url}`);
@@ -192,7 +208,8 @@ describe("a provider request that times out", () => {
     );
     expect((err as Error).name).toBe("TimeoutError");
     await new Promise((r) => setTimeout(r, 5));
-    expect(calls.some((c) => c.endsWith("/cancel"))).toBe(false); // one slow check never cancels the whole job
+    expect(calls.filter((c) => c.startsWith("GET"))).toHaveLength(6); // the first failed check and five more
+    expect(calls.some((c) => c.endsWith("/cancel"))).toBe(true);
   });
 
   it("a generator called directly reports a TimeoutError (here: embeddings), and retries it", async () => {
