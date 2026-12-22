@@ -1381,11 +1381,42 @@ function toDollars(microUSD: number): number {
   return microUSD / 1_000_000;
 }
 
+// One long-context price of a catalog model (`cost.tiers[]`, or `cost.context_over_200k`): it holds for a request whose input is above the tier's size.
+type PriceTier = {
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+  tier?: { type?: string; size?: number };
+};
+
+// The token count a tier starts above; in: longContextPrice, out: the size, or Infinity for an entry that states none.
+function tierSize(tier: PriceTier): number {
+  return typeof tier?.tier?.size === "number" ? tier.tier.size : Number.POSITIVE_INFINITY;
+}
+
+// The long-context price for this input: the highest catalog tier below it, or `context_over_200k` when the model lists no tier; in: resolveEffectivePricing, out: the prices and their label, or undefined for the base prices.
+function longContextPrice(
+  spec: ModelSpec | undefined,
+  inputTokens: number
+): { prices: PriceTier; label: string } | undefined {
+  const listed: unknown = spec?.cost?.tiers;
+  const tiers = (Array.isArray(listed) ? (listed as PriceTier[]) : []).filter((t) => {
+    const type = String(t?.tier?.type ?? "").toLowerCase();
+    return Number.isFinite(tierSize(t)) && (!type || type.includes("context"));
+  });
+  if (tiers.length > 0) {
+    const [highest] = tiers.filter((t) => tierSize(t) < inputTokens).sort((a, b) => tierSize(b) - tierSize(a));
+    return highest ? { prices: highest, label: `tiers:${tierSize(highest)}` } : undefined;
+  }
+  const over = spec?.cost?.context_over_200k as PriceTier | undefined;
+  if (inputTokens <= 200_000 || !over || !(over.input || over.output || over.cache_read)) return undefined;
+  return { prices: over, label: "context_over_200k" };
+}
+
 /**
- * Resolves effective per-1M pricing for a usage snapshot. When
- * `usage.inputTokens > 200_000` and the catalog carries `cost.tiers` or
- * `cost.context_over_200k`, the over-200k tier prices apply; otherwise base
- * `pricing.*` applies, else the catalog's own `cost.*` (a registered spec may carry only one of them).
+ * Resolves effective per-1M pricing for a usage snapshot: a long-context price (`longContextPrice`) when the input is
+ * large enough for one, else `pricing.*`, else the catalog's own `cost.*` (a registered spec may carry only one of them).
  */
 // Cache prices stay undefined when the catalog has none: priceUsage then bills those tokens at the input rate (never free).
 function resolveEffectivePricing(
@@ -1407,47 +1438,16 @@ function resolveEffectivePricing(
     audio:
       spec?.pricing?.inputAudioPerMillion ?? (spec?.cost as { input_audio?: number } | undefined)?.input_audio ?? 0,
   };
-  if (!spec || inputTokens <= 200_000) return { ...base, tier: "base" };
-  const over = spec.cost?.context_over_200k as { input?: number; output?: number; cache_read?: number } | undefined;
-  if (over && (over.input || over.output || over.cache_read)) {
-    return {
-      input: over.input ?? base.input,
-      output: over.output ?? base.output,
-      cacheRead: over.cache_read ?? base.cacheRead,
-      cacheWrite: base.cacheWrite,
-      audio: base.audio,
-      tier: "context_over_200k",
-    };
-  }
-  const tiers = spec.cost?.tiers;
-  if (Array.isArray(tiers) && tiers.length > 0) {
-    let best: { input: number; output: number; cache_read?: number; size: number } | undefined;
-    for (const t of tiers as Array<{
-      tier?: { type?: string; size?: number };
-      input?: number;
-      output?: number;
-      cache_read?: number;
-    }>) {
-      const size = typeof t?.tier?.size === "number" ? t.tier.size : undefined;
-      if (size === undefined || size > inputTokens) continue;
-      const type = String(t?.tier?.type ?? "").toLowerCase();
-      if (type && type !== "context" && !type.includes("context")) continue;
-      if (!best || size > best.size) {
-        best = { input: t.input ?? base.input, output: t.output ?? base.output, cache_read: t.cache_read, size };
-      }
-    }
-    if (best) {
-      return {
-        input: best.input,
-        output: best.output,
-        cacheRead: best.cache_read ?? base.cacheRead,
-        cacheWrite: base.cacheWrite,
-        audio: base.audio,
-        tier: `tiers:${best.size}`,
-      };
-    }
-  }
-  return { ...base, tier: "base" };
+  const long = longContextPrice(spec, inputTokens);
+  if (!long) return { ...base, tier: "base" };
+  return {
+    input: long.prices.input ?? base.input,
+    output: long.prices.output ?? base.output,
+    cacheRead: long.prices.cache_read ?? base.cacheRead,
+    cacheWrite: long.prices.cache_write ?? base.cacheWrite,
+    audio: base.audio,
+    tier: long.label,
+  };
 }
 
 /**
