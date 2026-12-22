@@ -54,6 +54,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.
 import { normalizeMediaInput } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
+import { withRetries } from "../utils/retry.ts";
 import { assertModalitiesSupported } from "./modalities.ts";
 import { ConfigError, isAbortError, abortError } from "../types/errors.ts";
 import { DEFAULT_PROMPTS } from "../prompts/prompts.ts";
@@ -846,15 +847,23 @@ export class OpenRouterChatCompletionsProvider implements Provider {
     context: ProviderContext,
     options?: ProviderRequestOptions
   ): Promise<ProviderGenerateResult> {
-    // The whole call stays bounded by `timeoutMs`; the stream's own timer only covers the wait for its first byte.
-    const { signal, cleanup } = combinedSignal(options?.signal, timeoutFor(options));
+    // One attempt is one request under its own `timeoutMs` timer, which covers the whole reply: the stream's timer only covers the wait for its first byte. Retries happen here, as in the other adapters' generate(), so the stream does none of its own.
+    const attempt = async (): Promise<AgentResponse> => {
+      const { signal, cleanup } = combinedSignal(options?.signal, timeoutFor(options));
+      try {
+        // Nobody reads the deltas here, so the stream keeps none (a burst of frames would overflow its buffer for nothing).
+        const events = this.streamInto(new AssistantMessageEventStream({ buffer: false }), model, context, {
+          ...options,
+          signal,
+          maxRetries: 0,
+        });
+        return await events.result();
+      } finally {
+        cleanup();
+      }
+    };
     try {
-      // Nobody reads the deltas here, so the stream keeps none (a burst of frames would overflow its buffer for nothing).
-      const events = this.streamInto(new AssistantMessageEventStream({ buffer: false }), model, context, {
-        ...options,
-        signal,
-      });
-      const res = await events.result();
+      const res = await withRetries(attempt, { ...retryOptionsFrom(options), signal: options?.signal });
       return {
         text: res.text,
         thinking: res.thinking,
@@ -876,8 +885,6 @@ export class OpenRouterChatCompletionsProvider implements Provider {
         throw abortError(reason.message);
       }
       throw err;
-    } finally {
-      cleanup();
     }
   }
 

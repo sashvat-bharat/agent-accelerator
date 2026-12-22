@@ -97,7 +97,7 @@ These are the only limits that are on by default. They are not budgets. They mak
 
 | Option | Default | What it waits for |
 |---|---|---|
-| `limits.requestTimeoutMs` | 300,000 (300 s) | One provider call. For `run()` it is the whole call. For a stream it is the time to open the stream. |
+| `limits.requestTimeoutMs` | 300,000 (300 s) | One provider call. For `run()` it is the whole call, retries included: the request is cancelled and nothing more is sent. For a stream it is the time to open the stream. |
 | `limits.firstByteTimeoutMs` | 120,000 (120 s) | Streaming only: how long the stream may take to start. |
 | `limits.streamIdleTimeoutMs` | 300,000 (300 s) | Streaming only: the longest silence between two events. |
 
@@ -126,7 +126,7 @@ There are two layers.
 
 **`retry`** retries one provider call.
 
-- It retries transient failures: HTTP 408, 425, 429, 500, 502, 503 and 504, network error codes, a request that outlived `limits.requestTimeoutMs` (a `TimeoutError`; the provider may still bill the attempt that timed out), a reply that cannot be used (HTTP 200 with an empty object, a list or no `choices`), an error sent inside a reply or a stream whose code is a status number or names a temporary failure (`rate_limit_exceeded`, `resource_exhausted`, `unavailable`, `overloaded`, `internal`, `server_error`, `gateway_timeout`, `deadline_exceeded`, in any case), `finish_reason: "error"` (counted as a 502), and `transient` or `retryable` flags. It never looks at message text. Your own abort is never retried.
+- It retries transient failures: HTTP 408, 425, 429, 500, 502, 503 and 504, network error codes, a request that outlived its `timeoutMs` (a `TimeoutError`; the provider may still bill the attempt that timed out; on `run()` the time limit covers the whole call, so `runRetries` tries it again instead), a reply that cannot be used (HTTP 200 with an empty object, a list or no `choices`), an error sent inside a reply or a stream whose code is a status number or names a temporary failure (`rate_limit_exceeded`, `resource_exhausted`, `unavailable`, `overloaded`, `internal`, `server_error`, `gateway_timeout`, `deadline_exceeded`, in any case), `finish_reason: "error"` (counted as a 502), and `transient` or `retryable` flags. It never looks at message text. Your own abort is never retried.
 - `Retry-After` is honored within `budgetMs`. Streams are retried only before the first byte.
 - On Anthropic, 529 (overloaded) is retried too. The monthly spend-cap 429 (`enforced_spend_limit_reached`, no `Retry-After`) never is.
 - On OpenRouter, a 402 from the in-flight spending budget (`limit_source: openrouter_in_flight_budget`) is retried, for chat and for the one-call functions (images, embeddings, decisions, video). A 402 for missing credits is not.

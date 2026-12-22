@@ -5,6 +5,7 @@ import { OpenRouterChatCompletionsProvider } from "../src/providers/openrouter.t
 import { AnthropicMessagesProvider } from "../src/providers/anthropic.ts";
 import { GoogleInteractionsProvider, clearInteractionChains } from "../src/providers/google.ts";
 import { openaiEmbed } from "../src/providers/openai-embedding.ts";
+import { Agent } from "../src/index.ts";
 import type { Provider } from "../src/types/model.ts";
 
 // A provider request that outlives its `timeoutMs` is a retryable TimeoutError, retried like a 5xx; the caller's own abort stays an AbortError.
@@ -105,10 +106,7 @@ describe("a provider request that times out", () => {
         return mode === "generate" ? p.generate("m", ctx, options) : p.stream("m", ctx, options).result();
       };
 
-      // OpenRouter's generate() streams under ONE timer for the whole call: a first attempt that uses all of it leaves no time to retry.
-      const wholeCall = a.name === "openrouter" && mode === "generate";
-      if (!wholeCall)
-        it(`${a.name} ${mode}(): is retried, and a good second answer recovers the call`, async () => {
+      it(`${a.name} ${mode}(): is retried, and a good second answer recovers the call`, async () => {
         const { fn, seen } = hanging(mode === "generate" ? a.json : a.sse);
         const res = await call(fn, retries(1));
         expect(res.text).toBe("hi");
@@ -132,6 +130,35 @@ describe("a provider request that times out", () => {
     expect(res.text).toBe("hi");
     expect(seen.signals.map((s) => s.aborted)).toEqual([true, false]);
     expect((seen.signals[0]!.reason as Error).name).toBe("TimeoutError");
+  });
+
+  it("openrouter generate(): each attempt has its own timer, also while the reply is still arriving", async () => {
+    const provider = new OpenRouterChatCompletionsProvider();
+    let calls = 0;
+    // The first reply sends its headers and one delta, then stays silent; only its signal can end it.
+    const fetch = (async (_url: string, init: RequestInit) => {
+      if (++calls > 1) return ADAPTERS[2]!.json();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"index":0,"delta":{"content":"cut "}}]}\n\n'));
+          init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof globalThis.fetch;
+    const res = await provider.generate("m", ctx, { apiKey: "k", fetch, timeoutMs: 40, ...retries(1) } as never);
+    expect([res.text, calls]).toEqual(["hi", 2]);
+  });
+
+  it("openrouter generate(): a busy server is asked maxRetries times, not maxRetries times over", async () => {
+    let calls = 0;
+    const fetch = (async () => {
+      calls++;
+      return new Response('{"error":{"message":"busy","code":503}}', { status: 503 });
+    }) as unknown as typeof globalThis.fetch;
+    const provider = new OpenRouterChatCompletionsProvider();
+    const err = await settle(provider.generate("m", ctx, { apiKey: "k", fetch, ...retries(2) } as never));
+    expect([(err as Record<string, unknown>)["status"], calls]).toEqual([503, 3]);
   });
 
   it("the caller's own abort stays an AbortError and is not retried", async () => {
@@ -221,5 +248,45 @@ describe("a provider request that times out", () => {
     const again = hanging(reply);
     const res = await openaiEmbed("m", { items } as never, { apiKey: "k", fetch: again.fn, timeoutMs: 40, ...retries(1) } as never);
     expect([res.vectors, again.seen.calls]).toEqual([[[0.5]], 2]);
+  });
+});
+
+describe("a run whose request times out", () => {
+  const MODELS: Record<string, string> = {
+    openai: "openai/gpt-5.5",
+    "openai-compat": "groq/test-model",
+    openrouter: "openrouter/openai/gpt-5.5",
+    anthropic: "anthropic/claude-sonnet-4-5",
+    google: "google/gemini-3.5-flash-lite",
+  };
+  const agentFor = (name: string, fetch: typeof globalThis.fetch, requestTimeoutMs: number) => {
+    clearInteractionChains();
+    return new Agent({
+      model: MODELS[name]!,
+      apiKey: "k",
+      fetch,
+      runRetries: 0,
+      ...(name === "openai-compat" ? { baseUrl: "https://x.test/v1" } : {}),
+      retry: { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 2 },
+      limits: { requestTimeoutMs },
+    });
+  };
+
+  for (const a of ADAPTERS) {
+    it(`${a.name}: cancels the request and sends no more after run() has failed`, async () => {
+      const { fn, seen } = hanging(a.json, 9);
+      const err = await settle(agentFor(a.name, fn, 40).run("x"));
+      expect((err as Error).name).toBe("TimeoutError");
+      await new Promise((r) => setTimeout(r, 150)); // longer than the adapter's own timer and its backoff
+      expect([seen.calls, seen.signals[0]!.aborted]).toEqual([1, true]);
+    });
+  }
+
+  it("still cancels the request when the caller aborts the run", async () => {
+    const { fn, seen } = hanging(ADAPTERS[1]!.json, 9);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    const err = await settle(agentFor("openai-compat", fn, 5_000).run("x", { signal: controller.signal }));
+    expect([(err as Error).name, seen.calls, seen.signals[0]!.aborted]).toEqual(["AbortError", 1, true]);
   });
 });

@@ -554,14 +554,22 @@ function checkDeadline(startTime: number, deadlineMs: number): void {
   }
 }
 
-// Races one provider call against the request timeout (a TimeoutError), clearing its timer either way; in: runAgentLoop, out: the call's result.
-async function generateWithTimeout<T>(task: () => Promise<T>, timeoutMs: number): Promise<T> {
-  if (!isTimerDelay(timeoutMs)) return task(); // off: 0, Infinity, or longer than a timer can wait
+// Runs one provider call under the request timeout: the call gets its own signal, which the timer (and the run's abort) aborts, so its request and retries stop with it, and a call that ignores it is left behind; in: runAgentLoop, out: the call's result or a TimeoutError.
+async function generateWithTimeout<T>(
+  task: (signal: AbortSignal | undefined) => Promise<T>,
+  runSignal: AbortSignal | undefined,
+  timeoutMs: number
+): Promise<T> {
+  if (!isTimerDelay(timeoutMs)) return task(runSignal); // off: 0, Infinity, or longer than a timer can wait
+  const call = new AbortController();
+  const signal = runSignal ? AbortSignal.any([runSignal, call.signal]) : call.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeoutP = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        reject(new TimeoutError(`[Agent Accelerator] Request timed out after ${timeoutMs}ms.`));
+        const error = new TimeoutError(`[Agent Accelerator] Request timed out after ${timeoutMs}ms.`);
+        reject(error); // first, so this error wins over whatever the cancelled call rejects with
+        call.abort(error);
       }, timeoutMs);
       try {
         timer.unref?.();
@@ -569,7 +577,7 @@ async function generateWithTimeout<T>(task: () => Promise<T>, timeoutMs: number)
         // why: cancelling or releasing something that is already closed is harmless.
       }
     });
-    return await Promise.race([task(), timeoutP]);
+    return await Promise.race([task(signal), timeoutP]);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -1266,15 +1274,16 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         const slotAcquiredAt = monotonicNowMs();
         turnDraft.concurrencyWaitMs = elapsedSince(slotRequestStart, slotAcquiredAt);
         const res = await generateWithTimeout(
-          () =>
+          (signal) =>
             provider.generate(
               wireModel,
               {
                 systemPrompt: wire.systemPrompt,
                 messages: wire.messages,
               },
-              providerOptions
+              { ...providerOptions, signal }
             ),
+          runOptions?.signal,
           longRunning ? Infinity : limits.requestTimeoutMs
         );
         const reqDoneAt = monotonicNowMs();
