@@ -17,6 +17,8 @@
 - **A forced `toolChoice` is not forced again on a retry or a resume.** `"required"` and `{ tool }` were applied to the first turn of every retried or resumed run, so a tool that had already run was called again. Once the run has called a tool, the model now decides.
 - **A resumed call is no longer answered with an earlier call's result.** Saved results were matched by call id across a whole run, and some models use `call_0` again in each turn. After a crash the new call was skipped and the model got the old result. Saved results now cover only the turn that was cut off.
 - **A tool call of a cut-off reply no longer runs with empty or half arguments.** After an output limit, a refusal or a content filter, a call whose arguments had not arrived ran with `{}` (all providers), and Claude ran a half-written call after a full context window. The model is now told to call again. A finished call that Claude followed with text is no longer skipped.
+- **A cancelled stream rejects once its run has stopped.** `stream.cancel()` failed the stream at once while the run was still working: a late hook or tool result could overwrite or mix into the next run's history, and the error had no `partial`. It now rejects when the run has stopped, with `err.partial`, the same as `run()`. An interrupted stream's error carries the interrupt's reason as its message, as `run()` does.
+- **A stop during `onYield` is an abort.** `interrupt()` while the hook ran could still give a normal result.
 
 ## Upgrading to 1.6.0
 

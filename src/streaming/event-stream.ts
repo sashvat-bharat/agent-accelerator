@@ -67,6 +67,9 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
   private listenerError: Error | null = null;
   /** Count of events dropped by bounds (buffer cap / oversize / unbuffered). */
   private droppedEvents = 0;
+  private producerSettles = false;
+  /** What `cancel()` stops the stream with; a producer that settles the stream itself aborts its work with it. @internal */
+  cancelError?: Error;
 
   /**
    * Creates an empty event stream. `Agent.stream()` creates and completes
@@ -111,7 +114,8 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
 
   /** Publishes an event to listeners and async iterators. */
   push(event: StreamEvent): void {
-    if (this.finished) return;
+    // A cancelled stream carries nothing more but its failure.
+    if (this.finished || (this.cancelled && event.type !== "error")) return;
 
     // 1MB oversize guard — drop a delta whose new text is oversized (no console); the answer so far is not counted.
     if (approxEventBytes(event) > this.maxEventBytes) {
@@ -215,6 +219,10 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
   /** Completes the stream and resolves result() with the final response. */
   end(finalResponse?: AgentResponse): void {
     if (this.finished) return;
+    if (this.cancelled) {
+      this.fail(this.cancelError ?? abortError("Stream aborted")); // a cancelled run never ends as a normal one
+      return;
+    }
     if (!finalResponse) {
       // Never hang result() — ending without a response is a
       // programming error, so fail loudly instead of leaving consumers
@@ -260,11 +268,21 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
     };
   }
 
-  /** Cancels the stream: stops background work and rejects result() with AbortError.
-   * Safe to call multiple times. Breaking out of for-await calls this automatically. */
+  /**
+   * The producer of this stream ends it itself after `cancel()`, once its work has stopped, so nothing of it is still
+   * running when `result()` rejects and the failure can say what was done. @internal
+   */
+  awaitProducer(): void {
+    this.producerSettles = true;
+  }
+
+  /** Cancels the stream: stops background work and rejects result() with AbortError. A run's stream rejects once the run
+   * has stopped, with `err.partial`. Safe to call multiple times. Breaking out of for-await calls this automatically. */
   cancel(reason?: unknown): void {
     if (this.finished || this.cancelled) return;
     this.cancelled = true;
+    const err = reason instanceof Error ? reason : null;
+    this.cancelError = err && err.name === "AbortError" ? err : abortError("Stream aborted");
     for (const h of [...this.cancelHandlers]) {
       try {
         h();
@@ -273,9 +291,7 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
       }
     }
     this.cancelHandlers.clear();
-    const err = reason instanceof Error ? reason : null;
-    const abortErr: Error = err && err.name === "AbortError" ? err : abortError("Stream aborted");
-    this.fail(abortErr);
+    if (!this.producerSettles) this.fail(this.cancelError);
   }
 
   /** Registers a listener for an event type or `*`. */

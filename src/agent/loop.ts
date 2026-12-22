@@ -9,6 +9,7 @@ import type { ToolDefinition, ToolCallRecord, ToolResultRecord, StandardToolDecl
 import type { TokenUsage } from "../types/core.ts";
 import type { AgentHooks, AgentRunLimits, AgentRunOptions } from "../types/agent.ts";
 import type { ContentPart, Message } from "../types/message.ts";
+import { raceAbort } from "../utils/abort.ts";
 import {
   AgentResponse,
   normalizeFinishReason,
@@ -36,7 +37,7 @@ import {
 import { getModelFromCatalog, ensureModelCatalogFresh, validateModelThinking } from "../models/catalog.ts";
 import { enforceFileAccess } from "../utils/safe-io.ts";
 import { isSubagentResult, normalizeSubagentMetadata, type SubagentBackgroundRef } from "../tools/subagent-result.ts";
-import { BudgetExceededError, TimeoutError, ToolError } from "../types/errors.ts";
+import { BudgetExceededError, TimeoutError, ToolError, abortError } from "../types/errors.ts";
 import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { previewPrompt } from "../utils/session.ts";
 import { DEFAULT_PROMPTS, fillPrompt, type Prompts } from "../prompts/prompts.ts";
@@ -1535,9 +1536,10 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
   if (userSignal?.aborted) forwardUserAbort();
   else userSignal?.addEventListener("abort", forwardUserAbort, { once: true });
   let currentInner = null as AssistantMessageEventStream | null; // assigned inside the provider-slot closure, so no narrowing to null
+  outerStream.awaitProducer(); // a cancel aborts `linked`; the stream fails once this loop has stopped
   const removeOuterCancel = outerStream.onCancel(() => {
     try {
-      linked.abort();
+      linked.abort(outerStream.cancelError);
     } catch {
       // why: cancelling or releasing something that is already closed is harmless.
     }
@@ -1590,7 +1592,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
     const allSubagents: SubAgentExecutionMetadata[] = config.seedSubagents ? [...config.seedSubagents] : [];
     let toolsExecuted = config.attempts?.toolsExecuted ?? false;
     try {
-      await ensureModelCatalogFresh();
+      await raceAbort(ensureModelCatalogFresh(), linked.signal, () => abortError("Stream aborted"));
       // Re-validate after refresh: Agent.stream() validates before the catalog
       // is guaranteed fresh, so a cold cache validates permissively. A mismatch
       // discovered here fails the stream instead of reaching the provider.
@@ -2066,6 +2068,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         outerStream.fail(raw);
       }
     } finally {
+      // Whatever path led here, a cancelled stream is never left unsettled (a settled one ignores this).
+      if (outerStream.isCancelled()) outerStream.fail(outerStream.cancelError ?? abortError("Stream aborted"));
       try {
         currentInner?.cancel();
       } catch {

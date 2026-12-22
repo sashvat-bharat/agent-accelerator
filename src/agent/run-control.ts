@@ -235,6 +235,7 @@ export class RunControl {
       try {
         const real = this.host.startStreamingRun(next.prompt, next.options);
         pipedStreams.add(deferred);
+        deferred.awaitProducer(); // the run piped in ends it, also after a cancel
         const forward = (e: StreamEvent) => {
           try {
             deferred.push(e);
