@@ -15,6 +15,7 @@
 - A very long error message from a tool no longer freezes the process. Before, the scrub that removes URL passwords took about 12 seconds on 80,000 letters in a row, during which no timeout or abort could fire.
 - A `generateDecision` call that times out now cancels its request. Before, the request went on being retried in the background after you had the `TimeoutError`, and each attempt could be billed.
 - `generateVideo` sends the request that starts a video again only after a 429 or a connection that was never made. Before, a timeout, a 500 or a 502 sent it again although the provider may have accepted it, so two videos could be billed. Such an error now reaches you, and the video may still be made at the provider.
+- A run that fails after `beforeRequest` replaced the history now gets its run records back along with its messages. Before, earlier runs' records and timings were deleted, and the failed run pointed at the wrong message.
 
 ## Upgrading to 1.7.0
 

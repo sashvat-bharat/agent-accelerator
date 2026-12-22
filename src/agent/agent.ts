@@ -74,6 +74,7 @@ import { resolveHooks } from "./hooks.ts";
 import { applyEditable, toEditableConfig } from "./config-blocks.ts";
 import { assertNoToolCollisions } from "../tools/executor.ts";
 import {
+  type AgentLoopConfig,
   runAgentLoop,
   streamAgentLoop,
   unfinishedToolCalls,
@@ -1843,9 +1844,7 @@ export class Agent {
         steerInbox,
         kept: [] as Array<string | ContentPart[]>,
         onSteerInjected: () => this.persistNow(),
-        onHistoryReplaced: (old: Message[], next: Message[]) => {
-          if (targetContext === this.context) this.moveRunMarks(old, next);
-        },
+        ...this.runMarkHooks(targetContext === this.context),
         // Loop enforces these (plus local timeout races).
         limits: { ...this.runLimits },
         prompts: this.prompts,
@@ -2086,9 +2085,7 @@ export class Agent {
       steerInbox,
       kept: [] as Array<string | ContentPart[]>,
       onSteerInjected: () => this.persistNow(),
-      onHistoryReplaced: (old: Message[], next: Message[]) => {
-        if (targetContext === this.context) this.moveRunMarks(old, next);
-      },
+      ...this.runMarkHooks(targetContext === this.context),
       // Loop enforces these (plus local timeout races).
       limits: { ...this.runLimits },
       prompts: this.prompts,
@@ -2273,6 +2270,23 @@ export class Agent {
     const mark = ctx === this.context ? this.markRunStart(ctx) : undefined;
     ctx.addUserMessage(prompt);
     return mark;
+  }
+
+  // Keeps the run marks in step with one run's history: they follow a `beforeRequest` replacement and go back if the failed run is rolled back (only the Agent's own session has marks); in: a run's loop config, out: its two history hooks.
+  private runMarkHooks(own: boolean): Pick<AgentLoopConfig, "onHistoryReplaced" | "onRolledBack"> {
+    let before: Array<[SessionRunMark, number]> | undefined;
+    return {
+      onHistoryReplaced: (old, next) => {
+        if (!own) return;
+        before ??= this.runMarks.map((mark) => [mark, mark.i]);
+        this.moveRunMarks(old, next);
+      },
+      onRolledBack: () => {
+        if (before)
+          this.runMarks.splice(0, this.runMarks.length, ...before.map(([mark, i]) => Object.assign(mark, { i })));
+        before = undefined;
+      },
+    };
   }
 
   // Moves each run mark to where its run now starts after `beforeRequest` replaced the history: the first of the run's old messages that the new history still holds (the same object). A finished run with none left is dropped (its turn is gone); the running one is kept, at the start if nothing of it is left; in: the loop's onHistoryReplaced, out: runMarks.

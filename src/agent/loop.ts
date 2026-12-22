@@ -80,7 +80,7 @@ export interface SteerEntry {
   result?: { saved: boolean; missed: () => void };
 }
 
-interface AgentLoopConfig {
+export interface AgentLoopConfig {
   agentName?: string;
   runId?: string;
   provider: Provider;
@@ -144,6 +144,8 @@ interface AgentLoopConfig {
   onSteerInjected?: (injectedPrompts: string[]) => void;
   /** Called when `beforeRequest` replaced the saved history (`{ history }`), with the old list and the new one: the Agent moves its run marks. */
   onHistoryReplaced?: (old: Message[], next: Message[]) => void;
+  /** A failed run's history was put back as it was before the run: what `onHistoryReplaced` moved goes back too. */
+  onRolledBack?: () => void;
   /** Called once at the end of each turn with its finalized {@link TurnTimingTrace}. */
   onTurnTiming?: (turn: TurnTimingTrace) => void;
   /** Called when the run's timing is finalized (also for a failed or aborted run): returns the `work` the run belongs to (see {@link WorkTimingTrace}) so the response, the stream's `done` event and a failure's `partial` all carry it. Must be pure: a retried run calls it again. */
@@ -280,6 +282,11 @@ function settleFailedRun(
   }
   if (!shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) return;
   context.rollback(checkpoint, sessionId);
+  try {
+    config.onRolledBack?.();
+  } catch {
+    // why: restoring the run marks is bookkeeping; the run's own error takes precedence.
+  }
   for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
 }
 
