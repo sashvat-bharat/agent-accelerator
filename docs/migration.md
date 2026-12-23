@@ -4,7 +4,16 @@
 
 ## Upgrading to 1.7.5
 
-1.7.5 fixes more bugs. No public name, option or file format changes.
+1.7.5 fixes more bugs, most of them about wrong or doubled charges, lost history and sessions that share one `Agent`. No public name, option or file format changes.
+
+A few fixes change what a program sees. Check these before you upgrade:
+
+- A run that passes `limits.deadlineMs` or another run limit now fails in cases where it used to succeed.
+- `reset()` and `importSession()` throw a `ValidationError` during a run.
+- With several `sessionId`s on one `Agent`, a sub-agent is visible only to the session that started it.
+- Costs for long inputs change, so a `budget` may stop work sooner or later than before.
+
+All the fixes:
 
 - A `run()` whose request times out now cancels that request and sends nothing more. Before, the provider code went on retrying after the run had failed, and each of those requests could be billed. OpenRouter's `generate()`, called directly, now gives `timeoutMs` to each attempt and retries a timed-out one, as the other providers do. Before, one timer covered the whole call.
 - `saveSessionDir` names media files by a hash of their bytes, such as `media/image-h3fa1….png`, not `image-001.png`. Before, saving a loaded session deleted the pictures it still used, and a crash while saving could show one picture in the place of another. Sessions saved earlier load as before.
