@@ -25,6 +25,7 @@
 - `limits.deadlineMs` now stops a model call or tool that is still running, and the run fails with `BudgetExceededError`. Before, it was checked only between turns, so a slow call ran past it and could still succeed.
 - `workers.cancel()` on a sub-agent whose own run has just ended now cancels it: the task is saved as cancelled and nothing is delivered. Before, it was recorded as completed and woke the main agent.
 - Two `workers.message()` calls made at once to a worker that is not loaded now start one task and refuse the other with a `ValidationError`; before, both ran and one conversation was lost. A `spawn()` or `message()` overtaken by `close()` now fails instead of starting a paid model call.
+- `close()` now saves what a running fixed sub-agent has spent, and marks running background tasks cancelled, before it lets go of the session folder. Before, that spending vanished from the totals after reopening, and the task records were written later.
 
 ## Upgrading to 1.7.0
 

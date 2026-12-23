@@ -777,6 +777,7 @@ export class Agent {
       this.endWork(closeWorkTiming(this.workSpan, Date.now())); // nothing will run any more
       this.persistNow();
     }
+    this.workerRegistry?.recordBeforeClose(); // while the session can still be saved
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
     this.wakeController.cancelPending();

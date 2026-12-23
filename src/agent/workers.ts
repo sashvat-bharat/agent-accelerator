@@ -182,6 +182,8 @@ interface Entry {
   lastReply?: WorkerReply;
   /** The named session that started a fixed sub-agent; a dynamic worker's own session id says who started it. */
   owner?: string;
+  /** Adds what a fixed sub-agent's copy spent to its template and saves it, once; at its end, or when the parent closes. */
+  absorb?: () => void;
 }
 
 const META_FILE = "worker.json";
@@ -511,6 +513,17 @@ export class WorkerRegistry {
     template: Agent,
     ownsCopy: boolean
   ): () => Promise<void> {
+    if (ownsCopy) {
+      fixedEntry.absorb = () => {
+        // Counted once: after a crash the same run can end again, and its totals hold everything it spent.
+        if (template.hasCountedRun(fixedEntry.meta.id)) return;
+        template.absorbUsage(worker.usageTotals);
+        template.absorbWorkers(worker.startedWorkerNodes());
+        template.absorbImageUsage(worker);
+        template.countRun(fixedEntry.meta.id); // saved in the same write as what it adds
+        this.parent.flushPersist();
+      };
+    }
     return async () => {
       if (ownsCopy) {
         try {
@@ -519,14 +532,7 @@ export class WorkerRegistry {
           // why: nested waits should not block absorbing spent usage before teardown.
         }
         try {
-          // Counted once: after a crash the same run can end again, and its totals hold everything it spent.
-          if (!template.hasCountedRun(fixedEntry.meta.id)) {
-            template.absorbUsage(worker.usageTotals);
-            template.absorbWorkers(worker.startedWorkerNodes());
-            template.absorbImageUsage(worker);
-            template.countRun(fixedEntry.meta.id); // saved in the same write as what it adds
-            this.parent.flushPersist();
-          }
+          fixedEntry.absorb?.();
         } catch {
           // why: bookkeeping must never fail settlement.
         }
@@ -738,6 +744,20 @@ export class WorkerRegistry {
     entry.agent?.interrupt(err);
     entry.agent?.cancelSubagents(); // its own workers too: nobody would read their answers
     return active.promise;
+  }
+
+  /** Saves what is still running while the parent's session folder is still locked: a fixed sub-agent's spending, and every running task as cancelled. Synchronous; used by `close()`. @internal */
+  recordBeforeClose(): void {
+    const store = this.backgroundStore();
+    for (const entry of this.entries.values()) {
+      if (!entry.active) continue;
+      try {
+        entry.absorb?.();
+        store?.markCancelled(entry.active.taskId, { error: "Agent closed" });
+      } catch {
+        // why: bookkeeping of one task must never stop the close.
+      }
+    }
   }
 
   /** Cancels the running tasks one session started (used by `reset()`). @internal */

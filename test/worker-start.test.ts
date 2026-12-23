@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import path from "node:path";
-import { Agent, ValidationError, fauxProvider } from "../src/index.ts";
+import { z } from "zod";
+import { Agent, BackgroundTaskStore, ValidationError, fauxProvider, tool } from "../src/index.ts";
 
 // Starting a worker's task: one task at a time however the calls arrive, and none after the parent is closed.
 
@@ -59,4 +60,47 @@ describe("starting a worker's task", () => {
       expect(faux.calls.length).toBe(calls);
     });
   }
+});
+
+describe("closing while a fixed sub-agent is working", () => {
+  it("saves what it spent and records its task as cancelled before close() returns", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-start-"));
+    dirs.push(dir);
+    let reached!: () => void;
+    const working = new Promise<void>((resolve) => (reached = resolve));
+    const hang = tool({
+      name: "hang",
+      description: "Never ends.",
+      input: z.object({}),
+      execute: () => {
+        reached();
+        return new Promise<string>(() => {});
+      },
+    });
+    const usage = { inputTokens: 7_000, outputTokens: 3_000, totalTokens: 10_000 };
+    const faux = fauxProvider([
+      { toolCalls: [{ name: "helper", arguments: { task: "dig" }, id: "c1" }] },
+      "started",
+    ]);
+    const work = fauxProvider([{ toolCalls: [{ name: "hang", arguments: {}, id: "h1" }], usage }]);
+    const make = () =>
+      new Agent({
+        ...faux.config,
+        sessionId: "lead",
+        persist: { dir },
+        subagents: [new Agent({ ...work.config, name: "helper", tools: { hang } })],
+      });
+    const tokens = (a: Agent) => a.usageReport().total.tokens.input + a.usageReport().total.tokens.output;
+    const lead = make();
+    await lead.run("go");
+    await working;
+    const own = tokens(lead); // the running helper is not in the report yet
+    lead.close(); // not awaited: everything is on disk when it returns
+    expect(BackgroundTaskStore.forSession(dir, "lead").list().map((t) => t.status)).toEqual(["cancelled"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const again = make();
+    expect(tokens(again)).toBe(own + 10_000);
+    await again.close();
+  });
 });
