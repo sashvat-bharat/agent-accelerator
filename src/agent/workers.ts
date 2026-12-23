@@ -12,6 +12,7 @@ import type { SubAgentExecutionMetadata } from "../types/response.ts";
 import type { Message } from "../types/message.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { writeFileDurable } from "../utils/durable.ts";
+import { noop } from "../utils/noop.ts";
 import { BackgroundTaskStore } from "../session/background.ts";
 import { sessionDirFor, loadSessionDir } from "../session/store.ts";
 import { telemetryBus } from "../telemetry.ts";
@@ -529,6 +530,10 @@ export class WorkerRegistry {
         }
         try {
           if (!fixedEntry.dir) worker.reset();
+        } catch {
+          // why: clearing a one-shot copy's history is best-effort.
+        }
+        try {
           worker.close();
         } catch {
           // why: releasing worker folder locks on completion is best-effort.
@@ -561,6 +566,7 @@ export class WorkerRegistry {
       for (const record of pending) {
         if (this.parent.isClosed) return;
         if (this.entries.get(record.workerId)?.active) continue;
+        if (this.backgroundStore()?.get(record.id)?.status !== "running") continue; // cancelled meanwhile (`reset()`)
         try {
           if (record.kind === "fixed") {
             const template = this.parent.fixedWorker(record.workerName);
@@ -729,6 +735,14 @@ export class WorkerRegistry {
     active.abortController.abort(err);
     entry.agent?.interrupt(err);
     return active.promise;
+  }
+
+  /** Cancels the running tasks one session started (used by `reset()`). @internal */
+  cancelSession(sessionId: string | undefined): void {
+    for (const entry of this.entries.values()) {
+      if (entry.active && this.startedBy(entry.meta.id, sessionId))
+        void this.cancel(entry.meta.id, "The conversation was reset").catch(noop);
+    }
   }
 
   /** Closes an idle worker: it can no longer be messaged, its session stays on disk (and in `usageReport`). */

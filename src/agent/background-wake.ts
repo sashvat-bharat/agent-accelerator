@@ -83,6 +83,13 @@ export class BackgroundWakeController {
     this.wakeScheduled = false;
   }
 
+  /** Drops the results still waiting for one session (used by `reset()`). */
+  dropSession(sessionId: string): void {
+    const rest = this.pending.filter((item) => item.sessionId !== sessionId);
+    this.pending.length = 0;
+    this.pending.push(...rest);
+  }
+
   /** Handles one settled worker event from `WorkerRegistry.onCompletion`. */
   handleWorkerCompletion(event: WorkerCompletionEvent): void {
     if (event.cancelled || this.host.isClosed || !this.host.takesResults) return;

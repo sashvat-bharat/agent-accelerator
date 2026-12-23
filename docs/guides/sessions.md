@@ -23,7 +23,7 @@ const res = await agent.run("Continue our conversation.");
 console.log(res.text);
 ```
 
-With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. The example above finds the latest session when you do not know its id.
+With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. `reset()` saves the empty conversation at once, cancels its running sub-agents and drops their results. It throws while a run of this conversation is active, and `importSession()` throws while any run is active. The example above finds the latest session when you do not know its id.
 
 Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), and a `media/` folder for images and audio. Each file there is named after a hash of its bytes.
 

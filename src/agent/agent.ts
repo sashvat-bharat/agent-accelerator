@@ -1277,9 +1277,18 @@ export class Agent {
     return out || undefined;
   }
 
-  /** Starts a fresh conversation: clears messages, signatures, run marks and the run's saved tool results, keeps config and spending totals. */
+  /**
+   * Starts a fresh conversation: clears messages, signatures, run marks and the run's saved tool results, cancels the
+   * sub-agents this conversation has running and drops their results, and saves at once. Keeps config, spending totals
+   * and open workers. Throws a `ValidationError` while a run of this conversation is active.
+   */
   reset(): void {
     const sid = this.sessionId;
+    if (this.rc.current?.sessionId === sid)
+      throw new ValidationError(
+        "[Agent Accelerator] reset() during a run would break it: wait for it (waitForIdle()) or interrupt() it first."
+      );
+    this.dropBackgroundWork();
     this.context.messages = [];
     this.context.thoughtSignatures = [];
     this.context.systemPrompt = this.getFullInstructions();
@@ -1297,6 +1306,23 @@ export class Agent {
       clearSessionRouting(sid);
     } catch {
       // why: clearing provider state is best effort; what is left expires by itself.
+    }
+    this.flushPersist(); // a restart must not bring the old conversation back
+  }
+
+  // Ends what the cleared conversation still had going: its running sub-agents are cancelled and their results, waiting or saved, are dropped; in: reset, out: cancelled tasks and task records.
+  private dropBackgroundWork(): void {
+    this.workerRegistry?.cancelSession(undefined);
+    this.wakeController.dropSession(this.sessionId);
+    const store = this.backgroundTaskStore();
+    if (!store) return;
+    for (const record of [...store.listUndelivered(), ...store.listActive()]) {
+      if (!this.isOwnTask(record)) continue;
+      try {
+        store.markCancelled(record.id, { error: "the conversation was reset" });
+      } catch {
+        // why: a task that settled this instant keeps its own ending; the reset itself must not fail.
+      }
     }
   }
 
@@ -2231,6 +2257,10 @@ export class Agent {
    */
   importSession(data?: PersistedAgentSession | null): void {
     this.assertOpen();
+    if (this.isBusy)
+      throw new ValidationError(
+        "[Agent Accelerator] importSession() during a run would break it: wait for it (waitForIdle()) or interrupt() it first."
+      );
     importSessionInto(this, data);
   }
 
