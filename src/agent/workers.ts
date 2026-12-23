@@ -734,6 +734,7 @@ export class WorkerRegistry {
     const err = new Error(reason);
     active.abortController.abort(err);
     entry.agent?.interrupt(err);
+    entry.agent?.cancelSubagents(); // its own workers too: nobody would read their answers
     return active.promise;
   }
 
@@ -1261,7 +1262,6 @@ export class WorkerRegistry {
         const reply = finalResult.text.trim()
           ? finalResult.text
           : `(the worker produced no text${finalResult.finishReason ? `; finish reason: ${finalResult.finishReason}` : ""})`;
-        live.finish(finalResult);
         const metadata = workerMetadata({
           ...lineage,
           durationMs: Math.max(0, nowMs() - startTime),
@@ -1269,8 +1269,25 @@ export class WorkerRegistry {
           steps: live.steps(),
         });
         if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
-        record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
-        settledReply = { id: meta.id, taskId, text: reply, metadata };
+        // Cancelled after its run had ended, while the result was not yet recorded: it is still a cancelled task.
+        cancelled = Boolean(active.cancelled) || abortController.signal.aborted;
+        if (cancelled) {
+          const message = String((abortController.signal.reason as Error | undefined)?.message ?? "Worker cancelled");
+          const errorText = `Error in worker ${meta.id}: ${message}`;
+          live.fail(message);
+          record = store?.markCancelled(taskId, { error: message, timing: finalResult.timing });
+          settledReply = {
+            id: meta.id,
+            taskId,
+            text: errorText,
+            error: message,
+            metadata: Object.assign(metadata, { isError: true, error: message, text: errorText }),
+          };
+        } else {
+          live.finish(finalResult);
+          record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
+          settledReply = { id: meta.id, taskId, text: reply, metadata };
+        }
       } catch (err) {
         run.close(true);
         const message = err instanceof Error ? err.message : String(err);
