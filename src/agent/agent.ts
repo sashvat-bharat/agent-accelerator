@@ -2517,14 +2517,7 @@ export class Agent {
     const runOpts: AgentRunOptions = typeof optionsOrStream === "object" ? optionsOrStream : { stream: isStream };
 
     if (isStream) {
-      const stream = this.stream(prompt, runOpts);
-      // If callbacks are used, proxy them through string stream as well
-      if (runOpts.onDelta || runOpts.onThinkingDelta || runOpts.onEvent) {
-        if (runOpts.onEvent) stream.on("*", runOpts.onEvent);
-        const { onDelta, onThinkingDelta } = runOpts;
-        if (onDelta) stream.on("text_delta", (e) => onDelta(e.delta ?? "", e));
-        if (onThinkingDelta) stream.on("thinking_delta", (e) => onThinkingDelta(e.thinkingDelta ?? "", e));
-      }
+      const stream = this.stream(prompt, runOpts); // wires the callbacks of runOpts
       const stringStream = {
         [Symbol.asyncIterator]: async function* () {
           try {

@@ -17,6 +17,7 @@
 - `generateVideo` sends the request that starts a video again only after a 429 or a connection that was never made. Before, a timeout, a 500 or a 502 sent it again although the provider may have accepted it, so two videos could be billed. Such an error now reaches you, and the video may still be made at the provider.
 - A run that fails after `beforeRequest` replaced the history now gets its run records back along with its messages. Before, earlier runs' records and timings were deleted, and the failed run pointed at the wrong message.
 - With `output`, a streamed answer that does not parse is now rolled back as on `run()`. Before, the bad answer stayed in the history, whatever `onFailure` said.
+- `ask(prompt, { stream: true, onDelta })` calls `onDelta` and `onThinkingDelta` once for each piece. Before, both were called twice.
 
 ## Upgrading to 1.7.0
 
