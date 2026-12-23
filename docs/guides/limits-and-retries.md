@@ -135,7 +135,8 @@ There are two layers.
 
 - It applies when a run failed for a transient reason after `retry` gave up: the provider is down, a timeout, a cut stream.
 - The run continues from where it stopped, after 5 s, 15 s, 45 s and then 60 s. Each retry emits `agent.run_retry`.
-- The prompt is not added again, and finished tool calls are not repeated. Messages steered into the run stay. The final response includes the failed attempts' tool calls and usage.
+- The prompt is not added again, and finished tool calls are not repeated. Messages steered into the run stay. The final response includes the failed attempts' tool calls and usage, and so does `err.partial` when the last attempt fails too.
+- The run limits (`maxTurns`, `deadlineMs`, `maxToolCallsPerRun`, `maxTotalTokens`) hold over all the attempts together. A request that failed is not a turn. When no turn is left, the run is not retried.
 - The agent stays busy meanwhile, so queued prompts wait. `interrupt()` or a signal ends the wait.
 - Never retried: aborts, HTTP 400, 401, 403 and 404, bad config or input, budgets and limits.
 - It works for `run()` and queued runs, not for `stream()`.

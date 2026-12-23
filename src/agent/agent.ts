@@ -75,6 +75,7 @@ import { applyEditable, toEditableConfig } from "./config-blocks.ts";
 import { assertNoToolCollisions } from "../tools/executor.ts";
 import {
   type AgentLoopConfig,
+  type RunAttempts,
   runAgentLoop,
   streamAgentLoop,
   unfinishedToolCalls,
@@ -1832,14 +1833,19 @@ export class Agent {
       // One rule for both sides: the loop keeps the history exactly when the retry below is going to run.
       let attempt = 0;
       const willRetry = (err: unknown): boolean =>
-        attempt < this.runRetries && !runOptions.signal?.aborted && isRetryableRun(err);
+        attempt < this.runRetries && !attempts.used.outOfTurns && !runOptions.signal?.aborted && isRetryableRun(err);
       // A resumed run may have called a tool before it was cut off.
       const calledTool =
         !!resumeMark &&
         targetContext.messages
           .slice(resumeMark.i)
           .some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === "tool_call"));
-      const attempts = { checkpoint: targetContext.checkpoint(), toolsExecuted: calledTool, willRetry };
+      const attempts: RunAttempts = {
+        checkpoint: targetContext.checkpoint(),
+        toolsExecuted: calledTool,
+        willRetry,
+        used: { turns: 0, toolCalls: 0, totalTokens: 0, outOfTurns: false },
+      };
 
       const loopConfig = {
         agentName: this.name,
@@ -1889,7 +1895,7 @@ export class Agent {
           );
           break;
         } catch (err) {
-          if (!willRetry(err)) throw err;
+          if (!willRetry(err)) throw addFailedAttempts(err, failedAttempts);
           const partial = (err as { partial?: FailedAttempt }).partial;
           if (partial?.usage) failedAttempts.push(partial);
           const delayMs = Math.max(
@@ -1901,7 +1907,11 @@ export class Agent {
             `[Agent Accelerator] Run failed (${err instanceof Error ? err.message : String(err)}); retry ${attempt + 1} of ${this.runRetries} in ${delayMs} ms.`,
             { sessionId: this.sessionId, attempt: attempt + 1, of: this.runRetries, delayMs }
           );
-          await sleep(delayMs, runOptions?.signal);
+          try {
+            await sleep(delayMs, runOptions?.signal);
+          } catch (aborted) {
+            throw addFailedAttempts(aborted, failedAttempts);
+          }
         }
       }
       if (failedAttempts.length > 0) res = withFailedAttempts(res, failedAttempts);
@@ -2712,6 +2722,25 @@ export class Agent {
 
 /** What a failed run attempt got done before it failed (the `partial` the loop attaches to its error). */
 type FailedAttempt = Partial<AgentResponse> & { usage: TokenUsage };
+
+// Adds what earlier failed attempts did to the `partial` of the error a run ends with, so it reports every action and token; in: the retry loop's last error + each earlier attempt's `err.partial`, out: the same error.
+function addFailedAttempts(error: unknown, failed: FailedAttempt[]): unknown {
+  if (failed.length === 0 || error === null || typeof error !== "object") return error;
+  const last = (Reflect.get(error, "partial") ?? {}) as Partial<FailedAttempt>;
+  const all = [...failed, last];
+  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  for (const attempt of all) if (attempt.usage) accumulateUsage(usage, attempt.usage);
+  Reflect.set(error, "partial", {
+    ...last,
+    usage,
+    cost: usage.cost,
+    turns: all.reduce((n, attempt) => n + (attempt.turns ?? 0), 0),
+    toolCalls: all.flatMap((attempt) => attempt.toolCalls ?? []),
+    toolResults: all.flatMap((attempt) => attempt.toolResults ?? []),
+    subagents: all.flatMap((attempt) => attempt.subagents ?? []),
+  });
+  return error;
+}
 
 // Adds what failed attempts already did (tool calls, results, workers, turns, token usage) to the response of the attempt that finally worked, so a retry never hides side effects or cost; in: the final response + each failed attempt's `err.partial`, out: the run's AgentResponse.
 function withFailedAttempts(res: AgentResponse, failed: FailedAttempt[]): AgentResponse {

@@ -19,6 +19,8 @@
 - With `output`, a streamed answer that does not parse is now rolled back as on `run()`. Before, the bad answer stayed in the history, whatever `onFailure` said.
 - `ask(prompt, { stream: true, onDelta })` calls `onDelta` and `onThinkingDelta` once for each piece. Before, both were called twice.
 - `reset()` now saves at once, and cancels the conversation's running sub-agents and drops results not yet delivered. Before, a restart could bring the old conversation back, and an old sub-agent's answer arrived in the new one. `reset()` during a run of that conversation, and `importSession()` during any run, now throw a `ValidationError`; before, they broke the run.
+- The run limits (`maxTurns`, `deadlineMs`, `maxToolCallsPerRun`, `maxTotalTokens`) now hold over a whole run, automatic retries included, and `durationMs` and the turn timings cover every attempt. Before, each retry started them again, so a run could use several times its limits. A request that failed does not count as a turn.
+- When every retry fails, `err.partial` now reports the tool calls, results, sub-agents, turns and tokens of all attempts. Before, it held the last attempt's only.
 
 ## Upgrading to 1.7.0
 

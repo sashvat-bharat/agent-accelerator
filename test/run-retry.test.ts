@@ -292,3 +292,66 @@ describe("a structured answer that does not parse", () => {
     });
   }
 });
+
+describe("the limits and the error of a retried run count every attempt", () => {
+  const send = tool({ name: "send", description: "Sends.", input: z.object({}), execute: () => "sent" });
+  const failure = (p: Promise<unknown>) => p.then(() => undefined, (e: any) => e);
+
+  it("maxTurns and maxToolCallsPerRun are not started again by a retry", async () => {
+    fastRetries();
+    const calls = agentWith([() => toolCall("send"), () => fail(503), () => toolCall("send")], {
+      tools: { send },
+      limits: { maxTurns: 3, maxToolCallsPerRun: 1 },
+    });
+    const err = await failure(calls.agent.run("q"));
+    expect([err.name, calls.bodies.length]).toEqual(["BudgetExceededError", 3]);
+    expect(err.partial.toolCalls).toHaveLength(2); // both attempts
+
+    const turns = agentWith([() => toolCall("send"), () => fail(503), () => toolCall("send"), () => text("never")], {
+      tools: { send },
+      limits: { maxTurns: 2 },
+    });
+    const res = await turns.agent.run("q");
+    expect([res.finishReason, turns.bodies.length]).toEqual(["max_turns", 3]); // two answers, one failed request
+  });
+
+  it("a failed request is not a turn: maxTurns 1 is still retried", async () => {
+    fastRetries();
+    const { agent } = agentWith([() => fail(503), () => text("ok")], { limits: { maxTurns: 1 } });
+    expect((await agent.run("q")).text).toBe("ok");
+  });
+
+  it("maxTotalTokens counts the tokens of earlier attempts", async () => {
+    fastRetries();
+    const { agent } = agentWith([() => toolCall("send"), () => fail(503), () => text("ok")], {
+      tools: { send },
+      limits: { maxTotalTokens: Math.floor(usage.total_tokens * 1.5) },
+    });
+    expect((await failure(agent.run("q"))).name).toBe("BudgetExceededError");
+  });
+
+  it("turns are numbered on from the earlier attempts, and the run's time covers them", async () => {
+    fastRetries();
+    RUN_RETRY_DELAYS_MS.splice(0, RUN_RETRY_DELAYS_MS.length, 60);
+    const { agent } = agentWith([() => toolCall("send"), () => fail(503), () => text("ok")], { tools: { send } });
+    const res = await agent.run("q");
+    expect(res.timing!.turns.map((t) => t.turn)).toEqual([1, 2, 3]);
+    expect(agent.runMarks[0]!.timing!.turns).toHaveLength(3);
+    expect(res.durationMs).toBeGreaterThanOrEqual(55);
+  });
+
+  it("the error of the last attempt carries what the earlier ones did, also after an abort", async () => {
+    fastRetries();
+    const failed = agentWith([() => toolCall("send"), () => fail(503)], { tools: { send }, runRetries: 2 });
+    const err = await failure(failed.agent.run("q"));
+    expect(err.partial.toolCalls.map((c: { name: string }) => c.name)).toEqual(["send"]);
+    expect([err.partial.usage.totalTokens, err.partial.turns]).toEqual([usage.total_tokens, 4]);
+
+    RUN_RETRY_DELAYS_MS.splice(0, RUN_RETRY_DELAYS_MS.length, 5_000);
+    const stopped = agentWith([() => toolCall("send"), () => fail(503)], { tools: { send } });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 60);
+    const aborted = await failure(stopped.agent.run("q", { signal: controller.signal }));
+    expect([aborted.name, aborted.partial.toolCalls.length]).toEqual(["AbortError", 1]);
+  });
+});

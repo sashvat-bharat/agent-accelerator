@@ -256,6 +256,17 @@ export interface RunAttempts {
   toolsExecuted: boolean;
   /** True when the caller is going to retry after this error. */
   willRetry: (error: unknown) => boolean;
+  /** What the attempts have used so far: the run's limits, turn numbers and time go on from it. The loop adds to it. */
+  used: {
+    /** Turns the model answered, which is what `maxTurns` counts: a request that failed is not one. */
+    turns: number;
+    toolCalls: number;
+    totalTokens: number;
+    /** True once `maxTurns` leaves no turn for another attempt. */
+    outOfTurns: boolean;
+    /** The one timing record of the run, which every attempt adds its turns to. */
+    timing?: RunTimingCollector;
+  };
 }
 
 // Applies `onFailure` to a failed run. A run that will be retried keeps its history (the tools it ran and the messages
@@ -546,11 +557,11 @@ function throwIfAborted(
   }
 }
 
-// Throws BudgetExceededError when the run's tokens pass limits.maxTotalTokens; in: both loops after usage changes, out: nothing or a thrown error.
-function checkTokenLimit(usage: TokenUsage, maxTotalTokens: number): void {
-  if (Number.isFinite(maxTotalTokens) && usage.totalTokens > maxTotalTokens) {
+// Throws BudgetExceededError when the run's tokens (those of earlier attempts too) pass limits.maxTotalTokens; in: both loops after usage changes, out: nothing or a thrown error.
+function checkTokenLimit(usage: TokenUsage, maxTotalTokens: number, earlier = 0): void {
+  if (Number.isFinite(maxTotalTokens) && usage.totalTokens + earlier > maxTotalTokens) {
     throw new BudgetExceededError(
-      `Token limit exceeded: ${usage.totalTokens} > limits.maxTotalTokens ${maxTotalTokens}.`,
+      `Token limit exceeded: ${usage.totalTokens + earlier} > limits.maxTotalTokens ${maxTotalTokens}.`,
       { context: { partial: { usage, turns: 0 } } }
     );
   }
@@ -810,7 +821,7 @@ function recordModelTurn(
     // why: a callback or listener of yours must never break the run.
   }
   config.enforceBudget?.({ ...usage, cost: computeCostFromPricing(usage, spec, serviceTier) });
-  checkTokenLimit(accumulated, maxTotalTokens);
+  checkTokenLimit(accumulated, maxTotalTokens, config.attempts?.used.totalTokens);
 }
 
 // Finalizes a turn draft, records it in the run timing collector, and notifies `onTurnTiming`; in: both loops at turn end, out: TurnTimingTrace.
@@ -1219,14 +1230,22 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
   // Partial-run state hoisted outside try so the catch block can attach
   // {usage,cost,turns,toolCalls,toolResults,text,timing} to ANY thrown error.
-  const startTime = Date.now();
+  // Earlier attempts of this run: the limits, turn numbers and time count over all of them.
+  const used = config.attempts?.used;
+  const turnsLeft = maxTurns - (used?.turns ?? 0);
   const loopStartMono = monotonicNowMs();
-  const runTiming = createRunTiming({
-    runId: config.runId,
-    sessionId: sessionIdForRollback,
-    startedAt: startTime,
-    startedMonoMs: loopStartMono,
-  });
+  const runTiming =
+    used?.timing ??
+    createRunTiming({
+      runId: config.runId,
+      sessionId: sessionIdForRollback,
+      startedAt: Date.now(),
+      startedMonoMs: loopStartMono,
+    });
+  if (used) used.timing = runTiming;
+  const startTime = runTiming.startedAt;
+  const earlierTurnRecords = runTiming.turns.length;
+  let answeredTurns = 0;
   let activeTurnDraft: TurnTimingDraft | undefined;
   const accumulatedUsage: TokenUsage = newTurnUsage();
   const allToolCalls: ToolCallRecord[] = [];
@@ -1255,9 +1274,9 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         }
       }
     }
-    runTiming.setupMs = elapsedSince(loopStartMono);
+    runTiming.setupMs ??= elapsedSince(loopStartMono);
 
-    while (!stoppedByTool && turns < maxTurns) {
+    while (!stoppedByTool && turns < turnsLeft) {
       // Fail fast on abort (throws AbortError with partial).
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: finalResult?.text });
       checkDeadline(startTime, limits.deadlineMs);
@@ -1266,7 +1285,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       ensureToolPairing(context, config.prompts);
       await checkFileAccess(config);
       turns++;
-      const turnDraft = beginTurnTiming(turns);
+      const turnDraft = beginTurnTiming(earlierTurnRecords + turns);
       activeTurnDraft = turnDraft;
 
       const spec = getModelFromCatalog(provider.id, modelId);
@@ -1309,6 +1328,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       });
 
       finalResult = genResult;
+      answeredTurns++;
 
       // Canonical session routing: lets adapters detect provider switches.
       noteProviderTurn(runOptions?.sessionId || options?.sessionId, provider.id);
@@ -1333,7 +1353,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // current action finishes before redirection.
       // A steer is taken only while a turn is left to answer it; on the last turn it waits and becomes a follow-up run.
       const noToolSteered =
-        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < maxTurns ? drainSteerInbox(config) : [];
+        (!genResult.toolCalls || genResult.toolCalls.length === 0) && turns < turnsLeft ? drainSteerInbox(config) : [];
 
       // If no tool calls, generation is complete — unless steered, in which
       // case the injected message extends the SAME run (no new response).
@@ -1360,7 +1380,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         // `onYield`: the hook may keep the run going with a new user message (same budget and turn limit). It is not
         // asked on the last allowed turn: no turn is left to answer its message.
         let more: string | ContentPart[] | undefined;
-        if (turns < maxTurns) {
+        if (turns < turnsLeft) {
           const yieldStartMono = config.hooks?.onYield ? monotonicNowMs() : undefined;
           more = await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
             text: genResult.text,
@@ -1388,9 +1408,10 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
       allToolCalls.push(...genResult.toolCalls);
       // Per-run tool-call budget.
-      if (allToolCalls.length > limits.maxToolCallsPerRun) {
+      const runToolCalls = allToolCalls.length + (used?.toolCalls ?? 0);
+      if (runToolCalls > limits.maxToolCallsPerRun) {
         throw new BudgetExceededError(
-          `[Agent Accelerator] maxToolCallsPerRun exceeded (${allToolCalls.length} > ${limits.maxToolCallsPerRun}).`
+          `[Agent Accelerator] maxToolCallsPerRun exceeded (${runToolCalls} > ${limits.maxToolCallsPerRun}).`
         );
       }
       toolsExecuted = true;
@@ -1429,7 +1450,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
       allToolResults.push(...sanitizedResults);
       context.addToolResults(sanitizedResults);
-      checkTokenLimit(accumulatedUsage, limits.maxTotalTokens);
+      checkTokenLimit(accumulatedUsage, limits.maxTotalTokens, used?.totalTokens);
       // Results are stored BEFORE the cancellation check so an abort
       // never drops executed tool work from history.
       throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
@@ -1452,7 +1473,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // Steer drain AFTER tool results so call/result pairs stay adjacent.
       // The next loop iteration sends the injected user message to the model
       // within the same run (same usage/turn budget). On the last turn the steer waits and becomes a follow-up run.
-      const toolSteered = turns < maxTurns ? drainSteerInbox(config) : [];
+      const toolSteered = turns < turnsLeft ? drainSteerInbox(config) : [];
       if (toolSteered.length > 0) {
         try {
           config.onSteerInjected?.(toolSteered);
@@ -1473,7 +1494,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     // results above were never sent back, so the run is truncated — surface
     // it via finishReason + warning instead of silently returning.
     const pendingCalls = finalResult?.toolCalls ?? [];
-    const truncatedByMaxTurns = !stoppedByTool && turns >= maxTurns && pendingCalls.length > 0;
+    const truncatedByMaxTurns = !stoppedByTool && turns >= turnsLeft && pendingCalls.length > 0;
     if (truncatedByMaxTurns) {
       warnMaxTurnsHit(
         agentName,
@@ -1518,6 +1539,12 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     // checkpoint; opt out with onFailure: "keep").
     // Aborts are excluded so partial history survives interruption.
     const isAbort = (err as { name?: string } | null)?.name === "AbortError" || !!runOptions?.signal?.aborted;
+    if (used) {
+      used.turns += answeredTurns;
+      used.toolCalls += allToolCalls.length;
+      used.totalTokens += accumulatedUsage.totalTokens;
+      used.outOfTurns = used.turns >= maxTurns; // set before `willRetry` is asked
+    }
     try {
       settleFailedRun(config, err, preRunCp, sessionIdForRollback, isAbort, toolsExecuted);
     } catch {
