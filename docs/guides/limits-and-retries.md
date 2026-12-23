@@ -50,7 +50,7 @@ Every cap below is off by default, so a run never stops because of a limit you d
 | Setting | Caps |
 |---|---|
 | `maxTurns` | Model and tool turns in one run. |
-| `limits.deadlineMs` | Wall-clock time of one run. |
+| `limits.deadlineMs` | Wall-clock time of one run. A model call or tool still running then is cancelled (a tool sees `ctx.signal` abort) and the run fails with `BudgetExceededError`. |
 | `limits.maxToolCallsPerRun` | Tool calls in one run. |
 | `limits.maxTotalTokens` | Tokens in one run, its workers' included. Checked after every model call and every tool batch, so workers that pass it stop the run before another model call. |
 | `budget` | One piece of work of this agent: a run, the sub-agents it starts and the turns that read their answers. |

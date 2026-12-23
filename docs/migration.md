@@ -22,6 +22,7 @@
 - The run limits (`maxTurns`, `deadlineMs`, `maxToolCallsPerRun`, `maxTotalTokens`) now hold over a whole run, automatic retries included, and `durationMs` and the turn timings cover every attempt. Before, each retry started them again, so a run could use several times its limits. A request that failed does not count as a turn.
 - When every retry fails, `err.partial` now reports the tool calls, results, sub-agents, turns and tokens of all attempts. Before, it held the last attempt's only.
 - A `run()` or `stream()` made right after an answer now goes behind the prompts already waiting. Before, it could start first, ahead of queued prompts, late steers and `interrupt` messages.
+- `limits.deadlineMs` now stops a model call or tool that is still running, and the run fails with `BudgetExceededError`. Before, it was checked only between turns, so a slow call ran past it and could still succeed.
 
 ## Upgrading to 1.7.0
 

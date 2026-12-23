@@ -567,10 +567,28 @@ function checkTokenLimit(usage: TokenUsage, maxTotalTokens: number, earlier = 0)
   }
 }
 
+// The error of a run that outlived limits.deadlineMs; in: checkDeadline and armDeadline, out: the error.
+function deadlineError(deadlineMs: number): BudgetExceededError {
+  return new BudgetExceededError(`[Agent Accelerator] Run deadline exceeded after ${deadlineMs}ms.`);
+}
+
+// A timer for limits.deadlineMs, so a slow model call or tool is cancelled when the time is up, not only the next turn held back; in: both loops at the start, out: the signal that aborts then, its error and the timer's release, or undefined with no deadline.
+function armDeadline(
+  startTime: number,
+  deadlineMs: number
+): { signal: AbortSignal; error: BudgetExceededError; release: () => void } | undefined {
+  if (!isTimerDelay(deadlineMs)) return undefined;
+  const error = deadlineError(deadlineMs);
+  const controller = new AbortController();
+  // Not unref'd: a tool that never settles must not let the process exit before the run has failed.
+  const timer = setTimeout(() => controller.abort(error), Math.max(0, startTime + deadlineMs - Date.now()));
+  return { signal: controller.signal, error, release: () => clearTimeout(timer) };
+}
+
 // Throws when the run has been going longer than limits.deadlineMs; in: both loops each turn, out: nothing or a thrown error.
 function checkDeadline(startTime: number, deadlineMs: number): void {
   if (Number.isFinite(deadlineMs) && deadlineMs !== Infinity && Date.now() - startTime > deadlineMs) {
-    throw new BudgetExceededError(`[Agent Accelerator] Run deadline exceeded after ${deadlineMs}ms.`);
+    throw deadlineError(deadlineMs);
   }
 }
 
@@ -1257,6 +1275,14 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
   let stoppedByTool = false;
   let previousToolCallFingerprints = new Set<string>();
   const repeatCounts = new Map<string, number>();
+  const deadline = armDeadline(startTime, limits.deadlineMs);
+  const userSignal = runOptions?.signal;
+  // What stops this run's calls and tools: the caller's signal, or the deadline.
+  const signal = deadline
+    ? userSignal
+      ? AbortSignal.any([userSignal, deadline.signal])
+      : deadline.signal
+    : userSignal;
 
   try {
     const standardTools = toStandardToolDeclarations(tools);
@@ -1278,7 +1304,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
     while (!stoppedByTool && turns < turnsLeft) {
       // Fail fast on abort (throws AbortError with partial).
-      throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: finalResult?.text });
+      throwIfAborted(signal, { usage: accumulatedUsage, turns, text: finalResult?.text });
       checkDeadline(startTime, limits.deadlineMs);
       config.enforceBudget?.();
       // Repair orphan tool pairs before every request.
@@ -1293,7 +1319,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       const providerOptions = buildTurnOptions(
         config,
         standardTools,
-        runOptions?.signal,
+        signal,
         turns === 1 && !toolsExecuted,
         loopOutput.spec,
         limits.requestTimeoutMs
@@ -1302,25 +1328,27 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       // A long-running call (e.g. Google long decode) times each HTTP request itself: no whole-call race.
       const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
-      const wire = await requestWire(config, runOptions?.signal, turns);
+      const wire = await requestWire(config, signal, turns);
       if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
       const slotRequestStart = monotonicNowMs();
-      const genResult = await withProviderSlot(provider.id, runOptions?.signal, async () => {
+      const genResult = await withProviderSlot(provider.id, signal, async () => {
         const slotAcquiredAt = monotonicNowMs();
         turnDraft.concurrencyWaitMs = elapsedSince(slotRequestStart, slotAcquiredAt);
-        const res = await generateWithTimeout(
-          (signal) =>
+        const call = generateWithTimeout(
+          (callSignal) =>
             provider.generate(
               wireModel,
               {
                 systemPrompt: wire.systemPrompt,
                 messages: wire.messages,
               },
-              { ...providerOptions, signal }
+              { ...providerOptions, signal: callSignal }
             ),
-          runOptions?.signal,
+          signal,
           longRunning ? Infinity : limits.requestTimeoutMs
         );
+        // A provider that ignores its signal is left behind at the deadline.
+        const res = await raceAbort(call, deadline?.signal, () => abortError("Run deadline exceeded"));
         const reqDoneAt = monotonicNowMs();
         turnDraft.providerRequestMs = elapsedSince(slotAcquiredAt, reqDoneAt);
         turnDraft.firstByteMs = turnDraft.providerRequestMs;
@@ -1382,7 +1410,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         let more: string | ContentPart[] | undefined;
         if (turns < turnsLeft) {
           const yieldStartMono = config.hooks?.onYield ? monotonicNowMs() : undefined;
-          more = await applyOnYield(config.hooks, hookContext(config, runOptions?.signal, turns), {
+          more = await applyOnYield(config.hooks, hookContext(config, signal, turns), {
             text: genResult.text,
             thinking: genResult.thinking,
             turns,
@@ -1403,7 +1431,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
       // Execute tool calls — always parallel (model-driven)
       // Check abort before tools (throws AbortError with partial).
-      throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
+      throwIfAborted(signal, { usage: accumulatedUsage, turns, text: genResult.text });
       config.onToolBatch?.();
       emitProgress(config, turnDraft); // the calls are on record BEFORE they run, so a crash can finish them instead of forgetting them
       allToolCalls.push(...genResult.toolCalls);
@@ -1422,7 +1450,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         previousFingerprints: previousToolCallFingerprints,
         repeatCounts,
         agentName,
-        signal: runOptions?.signal,
+        signal,
         sessionId: runOptions?.sessionId || options?.sessionId,
         onResult: config.onToolResult,
         openToolLog: config.openToolLog,
@@ -1453,7 +1481,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       checkTokenLimit(accumulatedUsage, limits.maxTotalTokens, used?.totalTokens);
       // Results are stored BEFORE the cancellation check so an abort
       // never drops executed tool work from history.
-      throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: genResult.text });
+      throwIfAborted(signal, { usage: accumulatedUsage, turns, text: genResult.text });
       emitTurn(runOptions, {
         turns,
         text: genResult.text,
@@ -1487,7 +1515,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
       // Abort always throws AbortError with partial attached (never
       // silently breaks).
-      throwIfAborted(runOptions?.signal, { usage: accumulatedUsage, turns, text: finalResult?.text });
+      throwIfAborted(signal, { usage: accumulatedUsage, turns, text: finalResult?.text });
     }
 
     // maxTurns exhausted while the model still requested tools: the tool
@@ -1534,11 +1562,15 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       raw: applyCaptureRaw(finalResult?.raw, config.captureRaw) as ProviderRawData,
       turns,
     });
-  } catch (err) {
+  } catch (caught) {
+    // The deadline's own abort is a limit the run hit, not the caller aborting it.
+    const expired = deadline?.signal.aborted && !runOptions?.signal?.aborted ? deadline.error : undefined;
+    const err: unknown = expired ?? caught;
     // Run-level onFailure rollback (default restores pre-run
     // checkpoint; opt out with onFailure: "keep").
     // Aborts are excluded so partial history survives interruption.
-    const isAbort = (err as { name?: string } | null)?.name === "AbortError" || !!runOptions?.signal?.aborted;
+    const isAbort =
+      !expired && ((err as { name?: string } | null)?.name === "AbortError" || !!runOptions?.signal?.aborted);
     if (used) {
       used.turns += answeredTurns;
       used.toolCalls += allToolCalls.length;
@@ -1567,6 +1599,8 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     if (isAbort) throw abortWithProgress(err, partial);
     attachPartial(err, partial);
     throw err;
+  } finally {
+    deadline?.release();
   }
 }
 
@@ -1632,6 +1666,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
   const streamFallbackMax = normalizeMaxTurns((config as { maxTurns?: number }).maxTurns);
   const streamLimits = resolveLoopLimits(config, streamFallbackMax);
   const streamStartTime = startTime;
+  const streamDeadline = armDeadline(streamStartTime, streamLimits.deadlineMs);
+  streamDeadline?.signal.addEventListener("abort", () => linked.abort(streamDeadline.error), { once: true });
 
   (async () => {
     // Hoisted for catch-block partial reporting.
@@ -2080,9 +2116,13 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       });
 
       outerStream.end(finalAgentResponse);
-    } catch (err) {
+    } catch (caught) {
+      // The deadline's own abort is a limit the run hit, not the caller aborting it (as in runAgentLoop).
+      const expired =
+        streamDeadline && linked.signal.reason === streamDeadline.error ? streamDeadline.error : undefined;
+      const err: unknown = expired ?? caught;
       const raw = err instanceof Error ? err : new Error(String(err));
-      const isAbort = linked.signal.aborted || outerStream.isCancelled() || raw.name === "AbortError";
+      const isAbort = !expired && (linked.signal.aborted || outerStream.isCancelled() || raw.name === "AbortError");
       // Streaming onFailure rollback (same policy as runAgentLoop;
       // aborts excluded so partial history survives).
       try {
@@ -2116,6 +2156,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
     } finally {
       // Whatever path led here, a cancelled stream is never left unsettled (a settled one ignores this).
       if (outerStream.isCancelled()) outerStream.fail(outerStream.cancelError ?? abortError("Stream aborted"));
+      streamDeadline?.release();
       try {
         currentInner?.cancel();
       } catch {
