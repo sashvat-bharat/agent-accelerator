@@ -271,3 +271,37 @@ describe("a busy agent keeps each session's prompts in that session", () => {
     expect(prompts).toEqual([["start A"], ["start A"], ["B's question"]]);
   });
 });
+
+describe("a waiting prompt keeps its place", () => {
+  const prompts = (agent: Agent): string[] =>
+    agent.context.messages.filter((m) => m.role === "user").map((m) => String(m.content));
+
+  for (const mode of ["run", "stream"] as const) {
+    it(`${mode}() made right after an answer goes behind the prompts already waiting`, async () => {
+      const { Agent: AgentClass, fauxProvider } = await import("../src/index.ts");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const faux = fauxProvider(
+        [
+          async (r) => {
+            if (r.lastUserText === "first") await gate;
+            return `re: ${r.lastUserText}`;
+          },
+        ],
+        { repeatLast: true }
+      );
+      const agent = new AgentClass(faux.config);
+      let third: Promise<{ text: string }> | undefined;
+      const first = agent.run("first").then((res) => {
+        third = mode === "run" ? agent.run("third") : agent.stream("third").result();
+        return res;
+      });
+      const second = agent.queue("second");
+      release();
+      expect((await first).text).toBe("re: first");
+      expect((await second).text).toBe("re: second");
+      expect((await third!).text).toBe("re: third");
+      expect(prompts(agent)).toEqual(["first", "second", "third"]);
+    });
+  }
+});

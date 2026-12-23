@@ -2515,20 +2515,22 @@ export class Agent {
       return this.submitOnce(options.requestId, prompt, () => this.run(prompt, { ...options, requestId: undefined }));
 
     // Mid-session: busy agent serializes via steer (same turn) or queue (next turn), or stops the active run and starts this prompt (interrupt).
-    if (this.rc.current) {
+    // Between a run and the next waiting prompt the agent is still busy: a new prompt must not go ahead of those waiting.
+    if (this.rc.current || this.rc.queue.length > 0) {
       if (options?.enqueue === "interrupt") {
         return new Promise<AgentResponse>((resolve, reject) =>
           this.rc.queueUrgent({ prompt, options, isStream: false, resolve, reject })
         );
       }
-      // A prompt for another session never joins the running conversation: it waits for its own run.
+      // A prompt for another session never joins the running conversation: it waits for its own run. With no run
+      // active (waiting prompts are about to start) there is nothing to join, so it lines up too.
       if (!this.isActiveSession(options)) {
         this.assertPromptValid(prompt);
         return this.enqueueFollowUp(prompt, options);
       }
       this.assertEnqueueAllowed(options?.enqueue);
       const mode = this.rc.resolveEnqueueMode(options?.enqueue);
-      if (mode === "steer") {
+      if (mode === "steer" && this.rc.current) {
         this.assertPromptValid(prompt);
         return this.rc.steerInto(this.rc.current, prompt, options);
       }
@@ -2608,14 +2610,14 @@ export class Agent {
       throw new ValidationError(
         "[Agent Accelerator] requestId works with run(), queue(), steer() and ask(), not with stream(): a stream cannot be shared between two callers."
       );
-    // Mid-session: busy agent serializes via steer (same turn) or queue (next turn).
-    if (this.rc.current) {
+    // Mid-session: busy agent serializes via steer (same turn) or queue (next turn). As in run(), waiting prompts count.
+    if (this.rc.current || this.rc.queue.length > 0) {
       const urgent = options?.enqueue === "interrupt"; // stops the active run and goes first, in every mode and whatever the queue holds
       const requestedStream = options?.enqueue === "interrupt" ? undefined : options?.enqueue;
       const otherSession = !this.isActiveSession(options); // never joins the running conversation: it waits for its own run
       if (!otherSession) this.assertEnqueueAllowed(requestedStream);
       const mode = urgent || otherSession ? "queue" : this.rc.resolveEnqueueMode(requestedStream);
-      if (mode === "steer") {
+      if (mode === "steer" && this.rc.current) {
         this.assertPromptValid(prompt);
         // Its own stream: the run's events from the moment the steer joins, or the follow-up run that answers it.
         const own = new AssistantMessageEventStream();
