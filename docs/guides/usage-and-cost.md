@@ -37,7 +37,7 @@ Cached tokens are always a part of input. Anthropic reports them outside its own
 ## How cost is worked out
 
 - If the provider reports a total cost (OpenRouter does), that is the cost.
-- Otherwise the SDK prices each turn from the catalog, in whole micro-dollars. Fresh input, cache reads and cache writes each use their own price. A missing cache price uses the input price. Tiered prices above 200,000 context tokens and service-tier multipliers (flex 0.5x, priority 2x) are included.
+- Otherwise the SDK prices each turn from the catalog, in whole micro-dollars. Fresh input, cache reads and cache writes each use their own price. A missing cache price uses the input price. A model whose price rises for long inputs is charged the highest catalog tier that the turn's input tokens are above, cache writes included. Service-tier multipliers (flex 0.5x, priority 2x) are included too.
 - **Unknown pricing stays unknown.** The cost is `undefined`, never a made-up zero. A model you describe with `registerModel` has a known price.
 
 ## An agent and its workers

@@ -228,6 +228,26 @@ describe("generateDecision", () => {
     await expect(generateDecision({ ...base, timeoutMs: 20 })).rejects.toBeInstanceOf(TimeoutError);
   });
 
+  it("cancels the request when the call times out, so nothing more is sent", async () => {
+    let posts = 0;
+    let signal: AbortSignal | undefined;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      posts++;
+      signal ??= init.signal ?? undefined;
+      return await new Promise<Response>((_, reject) =>
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+      );
+    }) as unknown as typeof globalThis.fetch;
+    for (const model of ["google/gemini-decision-1", "openai/gpt-6-luna"]) {
+      posts = 0;
+      signal = undefined;
+      const call = generateDecision({ ...base, model, timeoutMs: 30, fetch, retry: { baseDelayMs: 1 } });
+      await expect(call).rejects.toBeInstanceOf(TimeoutError);
+      await new Promise((r) => setTimeout(r, 150)); // longer than the adapter's own timer and its backoff
+      expect([model, posts, signal!.aborted]).toEqual([model, 1, true]);
+    }
+  });
+
   it("waits for a provider slot when a concurrency limit is set", async () => {
     setGovernorLimits({ maxRequests: 1 });
     let running = 0;

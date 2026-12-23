@@ -372,11 +372,18 @@ export class Scheduler {
     return { live, pending, owners };
   }
 
-  // True while anything keeps the clock useful (a run in flight, a saved delivery, a waiting or cooking action); in: ensureRunning and tick, out: start/stop of the interval.
+  // True while anything keeps the clock useful (a run in flight, a saved delivery, a waiting or cooking action, a missed one whose rule we owe); in: ensureRunning and tick, out: start/stop of the interval.
   private hasPending(): boolean {
     const { live, pending } = this.snapshot();
     return (
-      this.running.size > 0 || pending.length > 0 || live.some((t) => t.state === "waiting" || t.state === "cooking")
+      this.running.size > 0 ||
+      pending.length > 0 ||
+      live.some(
+        (t) =>
+          t.state === "waiting" ||
+          t.state === "cooking" ||
+          (t.state === "missed" && !!t.schedule.onMissed && this.ownsHere(t.agent))
+      )
     );
   }
 
@@ -480,8 +487,20 @@ export class Scheduler {
       { id, name, reason, ...(policy ? { onMissed: policy } : {}) },
       "warn"
     );
-    if (policy === "skip") this.skip(id);
-    else if (policy === "run") this.startCook(id, true);
+    if (policy) this.applyOnMissed(id, policy);
+  }
+
+  // Carries out a missed run's `onMissed` rule, only while the action is still missed, so a listener or another process that got there first wins; in: markMissed and startDue, out: the next time, or a started run.
+  private applyOnMissed(id: string, policy: "skip" | "run"): void {
+    if (policy === "run") {
+      this.startCook(id, true, true);
+      return;
+    }
+    try {
+      this.skip(id);
+    } catch (err) {
+      if (readTask(this.home, id)?.state === "missed") throw err; // else it was resolved or deleted meanwhile
+    }
   }
 
   // ----- delivery ----------------------------------------------------------
@@ -537,20 +556,23 @@ export class Scheduler {
 
   // ----- starting runs -----------------------------------------------------
 
-  // Starts waiting actions whose cook time has come, marks one whose delivery time passed over a minute ago missed (its onMissed rule applies, as after a restart), and skips the overlap of those still cooking; in: tick, out: startCook/markMissed/skipOverlap calls.
+  // Starts waiting actions whose cook time has come, marks one whose delivery time passed over a minute ago missed (its onMissed rule applies, as after a restart), carries out a rule still owed, and skips the overlap of those still cooking; in: tick, out: startCook/markMissed/applyOnMissed/skipOverlap calls.
   private startDue(now: Date): void {
     for (const t of this.snapshot().live) {
+      const overdue = !!t.nextDeliverAt && now.getTime() - parseLocalIso(t.nextDeliverAt).getTime() > OVERDUE_MS;
       if (!this.ownsHere(t.agent)) {
-        // Nobody here can run it. Another process may own it, so only once its delivery time has passed with no run started is it missed.
-        if (t.state === "waiting" && t.nextDeliverAt && parseLocalIso(t.nextDeliverAt).getTime() <= now.getTime()) {
-          this.markMissed(t.id, "no_agent", "waiting");
-        }
+        // Nobody here can run it. Another process may own it and has a minute past the delivery time to start, so only after that is it missed.
+        if (t.state === "waiting" && overdue) this.markMissed(t.id, "no_agent", "waiting");
+        continue;
+      }
+      // Still missed although it has a rule: whoever marked it could not run it, so the owner carries the rule out.
+      if (t.state === "missed" && t.schedule.onMissed) {
+        this.applyOnMissed(t.id, t.schedule.onMissed);
         continue;
       }
       if (!t.nextCookAt || parseLocalIso(t.nextCookAt).getTime() > now.getTime()) continue;
       if (t.state === "waiting") {
         // Over a minute past its delivery time (the machine slept): missed as after a restart, with the same reason, so the event contract is unchanged.
-        const overdue = t.nextDeliverAt && now.getTime() - parseLocalIso(t.nextDeliverAt).getTime() > OVERDUE_MS;
         if (overdue) this.markMissed(t.id, "process_down", "waiting", t.schedule.onMissed);
         else this.startCook(t.id, false);
       } else if (t.state === "cooking") this.skipOverlap(t.id, now);
@@ -571,7 +593,7 @@ export class Scheduler {
    * the worker without awaiting it. `manual` (run_now) delivers at `now` and
    * leaves the schedule alone, except that it consumes a missed occurrence.
    */
-  private startCook(id: string, manual: boolean): ScheduledActionRecord | undefined {
+  private startCook(id: string, manual: boolean, onlyIfMissed = false): ScheduledActionRecord | undefined {
     const now = this.now();
     const ctx: { agent?: Agent; noAgent?: boolean; replacesMissed?: boolean } = {};
     const started = updateTask(this.home, id, (t) => {
@@ -581,7 +603,7 @@ export class Scheduler {
         this.warnInvalid(id, problem);
         return undefined;
       }
-      if (t.state === "cooking") return undefined;
+      if (t.state === "cooking" || (onlyIfMissed && t.state !== "missed")) return undefined;
       // Another process may have started (and even finished) this run since the caller looked: a scheduled start needs the action to be waiting and due right now.
       if (!manual && (t.state !== "waiting" || !t.nextCookAt || parseLocalIso(t.nextCookAt).getTime() > now.getTime()))
         return undefined;

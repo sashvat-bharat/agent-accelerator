@@ -12,6 +12,7 @@ import type { SubAgentExecutionMetadata } from "../types/response.ts";
 import type { Message } from "../types/message.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { writeFileDurable } from "../utils/durable.ts";
+import { noop } from "../utils/noop.ts";
 import { BackgroundTaskStore } from "../session/background.ts";
 import { sessionDirFor, loadSessionDir } from "../session/store.ts";
 import { telemetryBus } from "../telemetry.ts";
@@ -179,6 +180,10 @@ interface Entry {
   busy: boolean;
   active?: ActiveTask;
   lastReply?: WorkerReply;
+  /** The named session that started a fixed sub-agent; a dynamic worker's own session id says who started it. */
+  owner?: string;
+  /** Adds what a fixed sub-agent's copy spent to its template and saves it, once; at its end, or when the parent closes. */
+  absorb?: () => void;
 }
 
 const META_FILE = "worker.json";
@@ -283,6 +288,8 @@ export class WorkerRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly completionListeners = new Set<(event: WorkerCompletionEvent) => void>();
   private recoveryPromise?: Promise<void>;
+  /** True once the parent let go of these workers (close, or a move to another session): nothing starts after that. */
+  private released = false;
 
   constructor(private readonly parent: Agent) {
     this.load();
@@ -378,9 +385,9 @@ export class WorkerRegistry {
     for (let n = 0; ; n++) {
       id = `${slug}-${hashSessionPart(n === 0 ? (key ?? globalThis.crypto.randomUUID()) : `${key ?? globalThis.crypto.randomUUID()}#${n}`)}`;
       entry = this.entries.get(id);
-      if (!entry || this.isReplay(entry, key, task)) break;
+      if (!entry || (this.startedBy(id, opts.sessionId) && this.isReplay(entry, key, task))) break;
     }
-    entry ??= await this.create(id, name, task, key, spec);
+    entry ??= await this.create(id, name, task, key, spec, opts.sessionId);
     return this.launch(entry, task, key, opts);
   }
 
@@ -419,7 +426,9 @@ export class WorkerRegistry {
       const seed = key ? (n === 0 ? key : `${key}#${n}`) : globalThis.crypto.randomUUID();
       id = `${slug}-${hashSessionPart(seed)}`;
       entry = this.entries.get(id);
-      if (!entry || (entry.meta.kind === "fixed" && this.isReplay(entry, key, cleanTask))) break;
+      if (!entry) break;
+      if (entry.meta.kind === "fixed" && this.startedBy(id, req.sessionId) && this.isReplay(entry, key, cleanTask))
+        break;
     }
 
     if (entry?.busy && entry.active && this.isReplay(entry, key, cleanTask)) {
@@ -471,11 +480,13 @@ export class WorkerRegistry {
       createdAt: Date.now(),
       ...(key ? { last: { key, text: hashSessionPart(cleanTask), marks: 0 } } : {}),
     };
+    const owner = this.namedSession(req.sessionId);
     const fixedEntry: Entry = {
       meta,
       ...(workersDir ? { dir: path.join(workersDir, subSessionId) } : {}),
       agent: worker,
       busy: false,
+      ...(owner ? { owner } : {}),
     };
     this.entries.set(id, fixedEntry);
     this.save(fixedEntry);
@@ -502,6 +513,17 @@ export class WorkerRegistry {
     template: Agent,
     ownsCopy: boolean
   ): () => Promise<void> {
+    if (ownsCopy) {
+      fixedEntry.absorb = () => {
+        // Counted once: after a crash the same run can end again, and its totals hold everything it spent.
+        if (template.hasCountedRun(fixedEntry.meta.id)) return;
+        template.absorbUsage(worker.usageTotals);
+        template.absorbWorkers(worker.startedWorkerNodes());
+        template.absorbImageUsage(worker);
+        template.countRun(fixedEntry.meta.id); // saved in the same write as what it adds
+        this.parent.flushPersist();
+      };
+    }
     return async () => {
       if (ownsCopy) {
         try {
@@ -510,19 +532,16 @@ export class WorkerRegistry {
           // why: nested waits should not block absorbing spent usage before teardown.
         }
         try {
-          // Counted once: after a crash the same run can end again, and its totals hold everything it spent.
-          if (!template.hasCountedRun(fixedEntry.meta.id)) {
-            template.absorbUsage(worker.usageTotals);
-            template.absorbWorkers(worker.startedWorkerNodes());
-            template.absorbImageUsage(worker);
-            template.countRun(fixedEntry.meta.id); // saved in the same write as what it adds
-            this.parent.flushPersist();
-          }
+          fixedEntry.absorb?.();
         } catch {
           // why: bookkeeping must never fail settlement.
         }
         try {
           if (!fixedEntry.dir) worker.reset();
+        } catch {
+          // why: clearing a one-shot copy's history is best-effort.
+        }
+        try {
           worker.close();
         } catch {
           // why: releasing worker folder locks on completion is best-effort.
@@ -555,6 +574,7 @@ export class WorkerRegistry {
       for (const record of pending) {
         if (this.parent.isClosed) return;
         if (this.entries.get(record.workerId)?.active) continue;
+        if (this.backgroundStore()?.get(record.id)?.status !== "running") continue; // cancelled meanwhile (`reset()`)
         try {
           if (record.kind === "fixed") {
             const template = this.parent.fixedWorker(record.workerName);
@@ -722,7 +742,30 @@ export class WorkerRegistry {
     const err = new Error(reason);
     active.abortController.abort(err);
     entry.agent?.interrupt(err);
+    entry.agent?.cancelSubagents(); // its own workers too: nobody would read their answers
     return active.promise;
+  }
+
+  /** Saves what is still running while the parent's session folder is still locked: a fixed sub-agent's spending, and every running task as cancelled. Synchronous; used by `close()`. @internal */
+  recordBeforeClose(): void {
+    const store = this.backgroundStore();
+    for (const entry of this.entries.values()) {
+      if (!entry.active) continue;
+      try {
+        entry.absorb?.();
+        store?.markCancelled(entry.active.taskId, { error: "Agent closed" });
+      } catch {
+        // why: bookkeeping of one task must never stop the close.
+      }
+    }
+  }
+
+  /** Cancels the running tasks one session started (used by `reset()`). @internal */
+  cancelSession(sessionId: string | undefined): void {
+    for (const entry of this.entries.values()) {
+      if (entry.active && this.startedBy(entry.meta.id, sessionId))
+        void this.cancel(entry.meta.id, "The conversation was reset").catch(noop);
+    }
   }
 
   /** Closes an idle worker: it can no longer be messaged, its session stays on disk (and in `usageReport`). */
@@ -742,6 +785,7 @@ export class WorkerRegistry {
 
   // Closes every live worker agent (their sessions stay saved), cancelling active background runs first; in: parent.close() and leaveSession, out: no live worker agents.
   closeLive(): void {
+    this.released = true;
     for (const entry of this.entries.values()) this.letGo(entry);
   }
 
@@ -810,6 +854,28 @@ export class WorkerRegistry {
       );
   }
 
+  // The session id when it names another conversation than the Agent's own, else undefined; in: a call's session, out: who owns what it starts.
+  private namedSession(sessionId: string | undefined): string | undefined {
+    return sessionId && sessionId !== this.parent.sessionId ? sessionId : undefined;
+  }
+
+  /** True when this session (unset: the Agent's own) started the worker. A dynamic worker's own session id ends in a mark of the named session that started it, so this holds after a restart. @internal */
+  startedBy(id: string, sessionId: string | undefined): boolean {
+    const entry = this.entries.get(id);
+    if (!entry) return false;
+    const owner = this.namedSession(sessionId);
+    if (entry.meta.kind === "fixed") return entry.owner === owner;
+    return owner
+      ? entry.meta.sessionId.endsWith(`-sub-${id}.${hashSessionPart(owner)}`)
+      : !/\.[0-9a-f]{8}$/.test(entry.meta.sessionId);
+  }
+
+  /** Refuses a worker that another session started, in the words used for one that does not exist. @internal */
+  assertStartedBy(id: string, sessionId: string | undefined): void {
+    if (!this.startedBy(id, sessionId))
+      throw new ValidationError(`No worker with id "${id}". Use list to see the open workers.`);
+  }
+
   // The open worker with this id, or a ValidationError that says what to do; in: message, steer and close, out: the entry.
   private open(id: string): Entry {
     const entry = this.entries.get(id);
@@ -850,7 +916,8 @@ export class WorkerRegistry {
     name: string,
     task: string,
     key: string | undefined,
-    spec: WorkerSpec
+    spec: WorkerSpec,
+    session?: string
   ): Promise<Entry> {
     const parent = this.parent;
     if (!parent.subagentModel) {
@@ -878,10 +945,14 @@ export class WorkerRegistry {
       );
     }
     const history = spec.history ?? "none";
+    const owner = this.namedSession(session);
+    if (owner && history !== "none" && history !== 0) {
+      throw new ValidationError("history: only the Agent's own conversation can be copied into a worker; omit it.");
+    }
     const messages = history === "none" ? [] : historyUpTo(parent.context.messages, parent.runMarks, history);
     const budget = reserveSpawn(parent, 1);
     try {
-      return await this.make(id, name, task, key, spec, messages);
+      return await this.make(id, name, task, key, spec, messages, owner);
     } catch (err) {
       budget.spawned = Math.max(0, budget.spawned - 1); // a worker that was never made does not count
       throw err;
@@ -895,10 +966,12 @@ export class WorkerRegistry {
     task: string,
     key: string | undefined,
     spec: WorkerSpec,
-    messages: Message[]
+    messages: Message[],
+    owner: string | undefined
   ): Promise<Entry> {
     const pool = this.parent.dynamicSubagents?.tools ?? {};
-    const sessionId = createFixedChildSessionId(this.parent.sessionId, id);
+    // A named session's worker carries a mark of that session in its own id (see `startedBy`).
+    const sessionId = createFixedChildSessionId(this.parent.sessionId, owner ? `${id}.${hashSessionPart(owner)}` : id);
     const root = this.root();
     const meta: WorkerMeta = {
       id,
@@ -955,8 +1028,8 @@ export class WorkerRegistry {
     key: string | undefined,
     opts: WorkerCallOptions
   ): Promise<WorkerLaunch> {
-    if (entry.busy && entry.active) {
-      if (this.isReplay(entry, key, text)) {
+    if (entry.busy) {
+      if (entry.active && this.isReplay(entry, key, text)) {
         return {
           id: entry.meta.id,
           taskId: entry.active.taskId,
@@ -968,13 +1041,35 @@ export class WorkerRegistry {
           text: `[worker ${entry.meta.id}] running in background (task ${entry.active.taskId}).`,
         };
       }
+      const task = entry.active ? ` with task "${entry.active.taskId}"` : " starting a task";
       throw new ValidationError(
-        `Worker "${entry.meta.id}" is busy with task "${entry.active.taskId}"; use steer() to redirect it or wait for it to finish.`
+        `Worker "${entry.meta.id}" is busy${task}; use steer() to redirect it or wait for it to finish.`
       );
     }
 
+    entry.busy = true; // claimed before the first await, so a second call sees it
+    try {
+      return await this.startTask(entry, text, key, opts);
+    } finally {
+      if (!entry.active) entry.busy = false;
+    }
+  }
+
+  // Builds the worker's Agent if it is not live and starts `text` on it, or answers a crash replay from its history; in: launch, which holds the worker busy, out: WorkerLaunch.
+  private async startTask(
+    entry: Entry,
+    text: string,
+    key: string | undefined,
+    opts: WorkerCallOptions
+  ): Promise<WorkerLaunch> {
     const { meta } = entry;
     const agent = (entry.agent ??= await this.build(entry));
+    // The parent may have been closed, or have let go of this worker, while it was being built.
+    if (this.released || this.parent.isClosed || meta.status !== "open") {
+      this.letGo(entry);
+      this.assertParentOpen();
+      throw new ValidationError(`Worker "${meta.id}" is closed. Spawn a new worker instead.`);
+    }
     const replayed =
       this.isReplay(entry, key, text) && meta.last !== undefined ? agent.runMarks[meta.last.marks] : undefined;
     const runIds = this.parent.runLineage();
@@ -1123,7 +1218,7 @@ export class WorkerRegistry {
       parentSessionId: this.parent.sessionId,
       task: text,
       role: meta.role,
-      parent: this.parent,
+      ...(target ? {} : { parent: this.parent }), // a named session's trace is never saved with the Agent's own
       emit: params.onSubagentEvent,
     });
     const lineage = { ...lineageBase, displayId: live.displayId };
@@ -1212,7 +1307,6 @@ export class WorkerRegistry {
         const reply = finalResult.text.trim()
           ? finalResult.text
           : `(the worker produced no text${finalResult.finishReason ? `; finish reason: ${finalResult.finishReason}` : ""})`;
-        live.finish(finalResult);
         const metadata = workerMetadata({
           ...lineage,
           durationMs: Math.max(0, nowMs() - startTime),
@@ -1220,8 +1314,25 @@ export class WorkerRegistry {
           steps: live.steps(),
         });
         if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
-        record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
-        settledReply = { id: meta.id, taskId, text: reply, metadata };
+        // Cancelled after its run had ended, while the result was not yet recorded: it is still a cancelled task.
+        cancelled = Boolean(active.cancelled) || abortController.signal.aborted;
+        if (cancelled) {
+          const message = String((abortController.signal.reason as Error | undefined)?.message ?? "Worker cancelled");
+          const errorText = `Error in worker ${meta.id}: ${message}`;
+          live.fail(message);
+          record = store?.markCancelled(taskId, { error: message, timing: finalResult.timing });
+          settledReply = {
+            id: meta.id,
+            taskId,
+            text: errorText,
+            error: message,
+            metadata: Object.assign(metadata, { isError: true, error: message, text: errorText }),
+          };
+        } else {
+          live.finish(finalResult);
+          record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
+          settledReply = { id: meta.id, taskId, text: reply, metadata };
+        }
       } catch (err) {
         run.close(true);
         const message = err instanceof Error ? err.message : String(err);

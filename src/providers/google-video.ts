@@ -27,7 +27,7 @@ import type { TokenUsage } from "../types/core.ts";
 import type { NormalizedMedia } from "../utils/media.ts";
 import { base64ToBytes } from "../utils/base64.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { withRetries } from "../utils/retry.ts";
+import { withRetries, startedNothing } from "../utils/retry.ts";
 import { ConfigError, TimeoutError, ValidationError, isAbortError } from "../types/errors.ts";
 import { pollJob, withJobId } from "../video/poll.ts";
 import {
@@ -193,6 +193,8 @@ interface Connection {
     note?: string
   ) => Promise<{ res: Response; status: number; headers: Record<string, string> }>;
   retry: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** The same for the request that starts a paid video: it is sent again only when nothing can have started. */
+  create: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 // The key, the base URL and the HTTP call of one video call, a missing key a ConfigError before any request; in: googleGenerateVideo and googleResumeVideo, out: their Connection.
@@ -209,6 +211,11 @@ function connect(
   const headers = googleHeaders(options, apiKey);
   const doFetch = options?.fetch ?? fetch;
   const timeoutMs = timeoutFor(options);
+  const retry = {
+    ...retryOptionsFrom(options),
+    signal: options?.signal,
+    label: { providerId: "google", modelId },
+  };
   return {
     baseUrl: resolveProviderBaseUrl("google", options),
     headers,
@@ -229,12 +236,8 @@ function connect(
       }
     },
     // One request under the call's retry rules (`retry`), so a passing network error is tried again; each attempt holds a `concurrency` slot only while it runs.
-    retry: (fn) =>
-      withRetries(slot ? () => slot(fn) : fn, {
-        ...retryOptionsFrom(options),
-        signal: options?.signal,
-        label: { providerId: "google", modelId },
-      }),
+    retry: (fn) => withRetries(slot ? () => slot(fn) : fn, retry),
+    create: (fn) => withRetries(slot ? () => slot(fn) : fn, { ...retry, only: startedNothing }),
   };
 }
 
@@ -411,7 +414,7 @@ export async function googleGenerateVideo(
     headers: redactedHeaders({ ...conn.headers, "x-goog-api-key": "[REDACTED]" }),
     body,
   };
-  const created = await conn.retry(async (): Promise<Exchange> => {
+  const created = await conn.create(async (): Promise<Exchange> => {
     const r = await conn.call(
       url,
       { method: "POST", headers: conn.headers, body: JSON.stringify(body) },

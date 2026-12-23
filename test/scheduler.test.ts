@@ -918,11 +918,82 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
     h.set(18, 50);
     h.s.tick();
     expect(readTasks(h.home)[0]).toMatchObject({ id: rec.id, state: "waiting" }); // another process may own it: not missed at cook time
-    h.set(19, 0);
+    h.set(19, 1, 1);
     h.s.tick();
-    expect(readTasks(h.home)[0]).toMatchObject({ id: rec.id, state: "missed" }); // its delivery time passed with no run
+    expect(readTasks(h.home)[0]).toMatchObject({ id: rec.id, state: "missed" }); // a minute past its delivery time with no run
     expect(of("scheduled_action.missed")[0]!.data).toMatchObject({ reason: "no_agent" });
     expect(calls).toHaveLength(0);
+  });
+
+  it("a process without the Agent gives the owner a minute past the delivery time, also with no lead time", async () => {
+    const h = harness();
+    const { fn, calls } = mockFetch(() => chatReply());
+    const rec = createScheduledAction(h.agent(fn), input({ startCookingInAdvance: "00:00:00" }));
+    h.s.agents.clear();
+    for (const sec of [0, 30, 60]) {
+      h.set(19, 0, sec);
+      h.s.tick();
+    }
+    expect(readTasks(h.home)[0]).toMatchObject({ id: rec.id, state: "waiting" });
+    h.agent(fn); // the owner arrives within the minute and runs it
+    h.s.tick();
+    await h.settle();
+    expect(calls).toHaveLength(1);
+  });
+
+  // An action that a process without its Agent marked missed; in: the two tests below, out: the harness with no owner left.
+  const strandedBy = (onMissed: "skip" | "run" | undefined) => {
+    const h = harness();
+    const { fn, calls } = mockFetch(() => chatReply());
+    createScheduledAction(h.agent(fn), input({ repeatEvery: "01:00:00", ...(onMissed ? { onMissed } : {}) }));
+    h.s.agents.clear();
+    h.set(20, 0);
+    h.s.tick();
+    expect(readTasks(h.home)[0]).toMatchObject({ state: "missed" });
+    return { h, fn, calls };
+  };
+
+  it("onMissed run: the owner runs what another process marked missed, once", async () => {
+    const { h, fn, calls } = strandedBy("run");
+    const { codes } = capture();
+    h.agent(fn);
+    h.s.tick();
+    await h.settle();
+    h.s.tick();
+    await h.settle();
+    expect(calls).toHaveLength(1);
+    expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(19, 0, 0, 27) });
+    expect(codes()).not.toContain("scheduled_action.missed"); // it was reported already
+  });
+
+  it("onMissed skip: the owner skips it; without onMissed it still waits for run_now or skip", () => {
+    const skipped = strandedBy("skip");
+    skipped.h.agent(skipped.fn);
+    skipped.h.s.tick();
+    expect(readTasks(skipped.h.home)[0]).toMatchObject({ state: "waiting", nextDeliverAt: iso(19, 0, 0, 27) });
+    const waiting = strandedBy(undefined);
+    waiting.h.agent(waiting.fn);
+    waiting.h.s.tick();
+    expect(readTasks(waiting.h.home)[0]).toMatchObject({ state: "missed" });
+    expect([skipped.calls.length, waiting.calls.length]).toEqual([0, 0]);
+  });
+
+  it("a listener that resolves a missed run itself does not break the tick", () => {
+    const h = harness();
+    const { fn } = mockFetch(() => chatReply());
+    const rec = createScheduledAction(h.agent(fn), input({ repeatEvery: "01:00:00", onMissed: "skip" }));
+    h.boot();
+    h.set(20, 0);
+    const off = telemetryBus.onEvent((e) => {
+      if (e.code === "scheduled_action.missed") skipScheduledAction(rec.id, { home: h.home });
+    });
+    const { codes } = capture();
+    h.agent(fn);
+    h.s.tick();
+    off();
+    expect(readTasks(h.home)[0]).toMatchObject({ state: "waiting" });
+    expect(codes()).not.toContain("scheduled_action.error");
+    expect(codes().filter((c) => c === "scheduled_action.skipped")).toHaveLength(1);
   });
 
   it("a delivery entry's late flag must be a boolean when present", () => {

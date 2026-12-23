@@ -305,19 +305,20 @@ describe("session directories with media/", () => {
       ];
       const dir = saveSessionDir(root, a, new SessionTelemetry());
       expect(fs.existsSync(path.join(dir, "session.json"))).toBe(true);
-      expect(fs.existsSync(path.join(dir, "media", "image-001.png"))).toBe(true);
-      expect(fs.existsSync(path.join(dir, "media", "file-001.pdf"))).toBe(true);
+      const [png, pdf] = fs.readdirSync(path.join(dir, "media")).sort().reverse() as [string, string];
+      expect(png).toMatch(/^image-h[0-9a-f]{16}\.png$/);
+      expect(pdf).toMatch(/^file-h[0-9a-f]{16}\.pdf$/);
 
       const stored = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8"));
       const mediaVals = stored.messages[0].content.filter((p: any) => p.type !== "text").map((p: any) => p.image ?? p.file);
-      expect(mediaVals[0]).toBe("media/image-001.png");
+      expect(mediaVals[0]).toBe(`media/${png}`);
       expect(mediaVals[1]).toBe("https://example.com/remote.png"); // remote refs untouched
-      expect(mediaVals[2]).toBe("media/file-001.pdf");
+      expect(mediaVals[2]).toBe(`media/${pdf}`);
 
       const loaded = loadSessionDir(dir);
       expect(loaded?.session.messages).toHaveLength(1);
       const reloaded = (loaded!.session.messages[0] as any).content[1];
-      expect(reloaded.image).toBe(path.join(dir, "media/image-001.png"));
+      expect(reloaded.image).toBe(path.join(dir, "media", png));
       expect(fs.existsSync(reloaded.image)).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -542,6 +543,57 @@ describe("priceUsage: cache hits, cache writes, missing cache prices, service ti
     expect(priceUsage(usage, spec, { serviceTier: "flex" })!.totalCost).toBeCloseTo(1.5, 9);
     expect(priceUsage(usage, spec, { serviceTier: "priority" })!.totalCost).toBeCloseTo(6, 9);
     expect(priceUsage({ ...usage, cost: { totalCost: 0.7 } }, spec, { serviceTier: "priority" })!.totalCost).toBe(0.7);
+  });
+});
+
+describe("priceUsage: long-context price tiers", () => {
+  const tier = (size: number, times: number) => ({
+    input: times,
+    output: 10 * times,
+    cache_read: times / 10,
+    cache_write: times * 1.25,
+    tier: { type: "context", size },
+  });
+  const spec = (tiers: unknown[], over?: unknown): any => ({
+    id: "m",
+    cost: { input: 1, output: 10, cache_read: 0.1, cache_write: 1.25, tiers, ...(over ? { context_over_200k: over } : {}) },
+  });
+  const usage = (inputTokens: number, extra: Record<string, number> = {}) => ({
+    inputTokens,
+    outputTokens: 1_000,
+    totalTokens: inputTokens + 1_000,
+    ...extra,
+  });
+  const priced = (inputTokens: number, model: any) => {
+    const p = priceUsage(usage(inputTokens), model)!;
+    return [p.breakdown.inputMicroUSD / inputTokens, p.breakdown.tier];
+  };
+
+  it("uses a tier that starts below 200,000, only above its size", () => {
+    const model = spec([tier(100_000, 5)]);
+    expect(priced(100_000, model)).toEqual([1, "base"]);
+    expect(priced(150_000, model)).toEqual([5, "tiers:100000"]);
+  });
+
+  it("takes the highest tier below the input, whatever their order", () => {
+    const model = spec([tier(128_000, 3), tier(32_000, 2), tier(256_000, 4)]);
+    expect([priced(32_000, model)[0], priced(100_000, model)[0], priced(200_000, model)[0], priced(300_000, model)[0]]).toEqual([1, 2, 3, 4]);
+  });
+
+  it("reads the tier's size before context_over_200k, which only counts without tiers", () => {
+    const over = { input: 2, output: 20, cache_read: 0.2, cache_write: 2.5 };
+    expect(priced(250_000, spec([tier(272_000, 2)], over))).toEqual([1, "base"]);
+    expect(priced(300_000, spec([tier(272_000, 2)], over))).toEqual([2, "tiers:272000"]);
+    expect(priced(250_000, spec([], over))).toEqual([2, "context_over_200k"]);
+    expect(priced(200_000, spec([], over))).toEqual([1, "base"]);
+  });
+
+  it("charges cache writes at the tier's price, from both forms", () => {
+    const writes = usage(250_000, { cacheWriteTokens: 250_000 });
+    expect(priceUsage(writes, spec([tier(100_000, 5)]))!.breakdown.cacheWriteMicroUSD).toBe(1_562_500);
+    expect(priceUsage(writes, spec([], { input: 2, cache_write: 2.5 }))!.breakdown.cacheWriteMicroUSD).toBe(625_000);
+    // A tier that states no write price keeps the base one.
+    expect(priceUsage(writes, spec([{ input: 5, tier: { type: "context", size: 100_000 } }]))!.breakdown.cacheWriteMicroUSD).toBe(312_500);
   });
 });
 

@@ -135,6 +135,34 @@ for (const mode of ["run", "stream"] as const) {
   });
 }
 
+for (const mode of ["run", "stream"] as const) {
+  describe(`a run that fails after beforeRequest trimmed the history (${mode}())`, () => {
+    it("gets its history back, with every earlier run's record where it was", async () => {
+      const root = tmp();
+      let n = 0;
+      const agent = chatAgent(
+        [],
+        {
+          persist: { dir: root },
+          hooks: { beforeRequest: (messages) => (messages.length > 2 ? { history: [summary, messages.at(-1)!] } : undefined) },
+        },
+        (body) => (++n === 1 ? answer(body) : new Response('{"error":{"message":"no"}}', { status: 400 }))
+      );
+      const start = (prompt: string) => (mode === "run" ? agent.run(prompt) : agent.stream(prompt).result());
+      await start("one");
+      const first = agent.runMarks[0]!.timing;
+      await expect(start("two")).rejects.toThrow("400");
+      await settle();
+      expect(agent.context.messages.map((m) => `${m.role}: ${textOf(m)}`)).toEqual(["user: one", "assistant: re: one", "user: two"]);
+      expect(agent.runMarks.map((m) => m.i)).toEqual([0, 2]);
+      expect(agent.runMarks[0]!.timing).toBe(first!);
+      const saved = loadSessionDir(sessionDirFor(root, agent.sessionId))!.session;
+      expect(saved.runs!.map((m) => m.i)).toEqual([0, 2]);
+      await agent.close();
+    });
+  });
+}
+
 describe("beforeRequest returning { history }", () => {
   it("with messages too: the history is saved, the messages are what this turn sends", async () => {
     const bodies: any[] = [];

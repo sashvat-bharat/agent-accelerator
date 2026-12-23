@@ -2,6 +2,40 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.7.5
+
+1.7.5 fixes more bugs, most of them about wrong or doubled charges, lost history and sessions that share one `Agent`. No public name, option or file format changes.
+
+A few fixes change what a program sees. Check these before you upgrade:
+
+- A run that passes `limits.deadlineMs` or another run limit now fails in cases where it used to succeed.
+- `reset()` and `importSession()` throw a `ValidationError` during a run.
+- With several `sessionId`s on one `Agent`, a sub-agent is visible only to the session that started it.
+- Costs for long inputs change, so a `budget` may stop work sooner or later than before.
+
+All the fixes:
+
+- A `run()` whose request times out now cancels that request and sends nothing more. Before, the provider code went on retrying after the run had failed, and each of those requests could be billed. OpenRouter's `generate()`, called directly, now gives `timeoutMs` to each attempt and retries a timed-out one, as the other providers do. Before, one timer covered the whole call.
+- `saveSessionDir` names media files by a hash of their bytes, such as `media/image-h3fa1….png`, not `image-001.png`. Before, saving a loaded session deleted the pictures it still used, and a crash while saving could show one picture in the place of another. Sessions saved earlier load as before.
+- Costs for long inputs now follow the catalog's price tiers. Before, a tier below 200,000 tokens was ignored (`claude-haiku-5-5` was charged a fifth of its price from 100,000 to 200,000 tokens), a tier at 272,000 started at 200,000 (current OpenAI models were charged double in between), and cache writes kept the base price. Budgets and `usage.cost` follow the corrected figures.
+- A scheduled action is no longer lost when its agent is late. A process without that `Agent` now waits until more than a minute past the delivery time before it marks the action `missed`, and the owner carries out `onMissed` on an action marked that way. Before, the mark came the moment delivery was due and `onMissed` never ran. Actions already stuck in `missed` with an `onMissed` rule are resolved the next time their agent runs.
+- A restored conversation with pictures now works with `fileAccess.roots` set and after its folder is moved. Before, the run after a restart failed with a path outside the roots, and a saved folder that was moved still pointed at the old place. The agent's own session `media/` folder is now always allowed in its conversation.
+- With several sessions on one `Agent` (the `sessionId` run option), a sub-agent now belongs to the session that started it. Before, any session's model could list, message and steer it, a named session could copy the Agent's own conversation into a sub-agent with `history`, and a named session's sub-agent answers were saved in the Agent's own session file. `agent.workers` in your code still sees them all.
+- A very long error message from a tool no longer freezes the process. Before, the scrub that removes URL passwords took about 12 seconds on 80,000 letters in a row, during which no timeout or abort could fire.
+- A `generateDecision` call that times out now cancels its request. Before, the request went on being retried in the background after you had the `TimeoutError`, and each attempt could be billed.
+- `generateVideo` sends the request that starts a video again only after a 429 or a connection that was never made. Before, a timeout, a 500 or a 502 sent it again although the provider may have accepted it, so two videos could be billed. Such an error now reaches you, and the video may still be made at the provider.
+- A run that fails after `beforeRequest` replaced the history now gets its run records back along with its messages. Before, earlier runs' records and timings were deleted, and the failed run pointed at the wrong message.
+- With `output`, a streamed answer that does not parse is now rolled back as on `run()`. Before, the bad answer stayed in the history, whatever `onFailure` said.
+- `ask(prompt, { stream: true, onDelta })` calls `onDelta` and `onThinkingDelta` once for each piece. Before, both were called twice.
+- `reset()` now saves at once, and cancels the conversation's running sub-agents and drops results not yet delivered. Before, a restart could bring the old conversation back, and an old sub-agent's answer arrived in the new one. `reset()` during a run of that conversation, and `importSession()` during any run, now throw a `ValidationError`; before, they broke the run.
+- The run limits (`maxTurns`, `deadlineMs`, `maxToolCallsPerRun`, `maxTotalTokens`) now hold over a whole run, automatic retries included, and `durationMs` and the turn timings cover every attempt. Before, each retry started them again, so a run could use several times its limits. A request that failed does not count as a turn.
+- When every retry fails, `err.partial` now reports the tool calls, results, sub-agents, turns and tokens of all attempts. Before, it held the last attempt's only.
+- A `run()` or `stream()` made right after an answer now goes behind the prompts already waiting. Before, it could start first, ahead of queued prompts, late steers and `interrupt` messages.
+- `limits.deadlineMs` now stops a model call or tool that is still running, and the run fails with `BudgetExceededError`. Before, it was checked only between turns, so a slow call ran past it and could still succeed.
+- `workers.cancel()` on a sub-agent whose own run has just ended now cancels it: the task is saved as cancelled and nothing is delivered. Before, it was recorded as completed and woke the main agent.
+- Two `workers.message()` calls made at once to a worker that is not loaded now start one task and refuse the other with a `ValidationError`; before, both ran and one conversation was lost. A `spawn()` or `message()` overtaken by `close()` now fails instead of starting a paid model call.
+- `close()` now saves what a running fixed sub-agent has spent, and marks running background tasks cancelled, before it lets go of the session folder. Before, that spending vanished from the totals after reopening, and the task records were written later.
+
 ## Upgrading to 1.7.0
 
 1.7.0 fixes bugs, most of them about money, lost or repeated work, and data crossing between sessions. No name was removed or renamed; `onWake` info and saved background tasks gain a `sessionId` field, and saved `fixedUsage` entries a `runs` list.

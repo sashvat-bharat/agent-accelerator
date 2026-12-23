@@ -397,6 +397,20 @@ describe("absolute paths in tool errors", () => {
     expect(JSON.stringify(r!.result)).toContain('"message":"cannot open [redacted-path]"');
   });
 
+  it("redacts URL passwords however long, with slashes in them too", async () => {
+    const token = "k".repeat(6_000);
+    const text = await thrown(`postgres://admin:p4ss/w0rd@db and https://x:${token}@host and amqps+ssl://u:pw@q`);
+    expect(text).toContain("postgres://[redacted]@db and https://[redacted]@host and amqps+ssl://[redacted]@q");
+  });
+
+  it("scrubs a huge error message at once, however its letters and `://` repeat", async () => {
+    for (const blob of ["a".repeat(60_000), "a://".repeat(15_000), `${"b".repeat(60_000)}://${"c".repeat(60_000)}`]) {
+      const started = Date.now();
+      await thrown(blob);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    }
+  });
+
   it("leave web URLs, fractions and slashes between words alone", async () => {
     const kept = "GET https://api.example.com/v1/models/home/x failed; 1/2 of the rows and/or columns";
     expect(await thrown(kept)).toContain(kept);

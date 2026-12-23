@@ -74,6 +74,8 @@ import { resolveHooks } from "./hooks.ts";
 import { applyEditable, toEditableConfig } from "./config-blocks.ts";
 import { assertNoToolCollisions } from "../tools/executor.ts";
 import {
+  type AgentLoopConfig,
+  type RunAttempts,
   runAgentLoop,
   streamAgentLoop,
   unfinishedToolCalls,
@@ -714,6 +716,12 @@ export class Agent {
     return (this.scheduledActions ??= new ScheduledActions(this));
   }
 
+  // The `media/` folder of this Agent's session folder (`persist.dir` only), where loading puts saved pictures; in: the loop configs, out: `ownMediaDir` or nothing.
+  private ownMediaDir(): { ownMediaDir?: string } {
+    const folder = this.persistConfig?.dir ? this.persistFolderFor(this.sessionId) : undefined;
+    return folder ? { ownMediaDir: path.join(folder, "media") } : {};
+  }
+
   // The folder this Agent persists to for `sessionId`: its session folder, or the folder of a single `persist.file`; undefined when it saves nothing (or the id is not usable as a folder name, so nothing is saved under it either); in: lockSessionFolder and leaveSession, out: a folder path.
   private persistFolderFor(sessionId: string): string | undefined {
     const cfg = this.persistConfig;
@@ -769,6 +777,7 @@ export class Agent {
       this.endWork(closeWorkTiming(this.workSpan, Date.now())); // nothing will run any more
       this.persistNow();
     }
+    this.workerRegistry?.recordBeforeClose(); // while the session can still be saved
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
     this.wakeController.cancelPending();
@@ -1270,9 +1279,18 @@ export class Agent {
     return out || undefined;
   }
 
-  /** Starts a fresh conversation: clears messages, signatures, run marks and the run's saved tool results, keeps config and spending totals. */
+  /**
+   * Starts a fresh conversation: clears messages, signatures, run marks and the run's saved tool results, cancels the
+   * sub-agents this conversation has running and drops their results, and saves at once. Keeps config, spending totals
+   * and open workers. Throws a `ValidationError` while a run of this conversation is active.
+   */
   reset(): void {
     const sid = this.sessionId;
+    if (this.rc.current?.sessionId === sid)
+      throw new ValidationError(
+        "[Agent Accelerator] reset() during a run would break it: wait for it (waitForIdle()) or interrupt() it first."
+      );
+    this.dropBackgroundWork();
     this.context.messages = [];
     this.context.thoughtSignatures = [];
     this.context.systemPrompt = this.getFullInstructions();
@@ -1290,6 +1308,23 @@ export class Agent {
       clearSessionRouting(sid);
     } catch {
       // why: clearing provider state is best effort; what is left expires by itself.
+    }
+    this.flushPersist(); // a restart must not bring the old conversation back
+  }
+
+  // Ends what the cleared conversation still had going: its running sub-agents are cancelled and their results, waiting or saved, are dropped; in: reset, out: cancelled tasks and task records.
+  private dropBackgroundWork(): void {
+    this.workerRegistry?.cancelSession(undefined);
+    this.wakeController.dropSession(this.sessionId);
+    const store = this.backgroundTaskStore();
+    if (!store) return;
+    for (const record of [...store.listUndelivered(), ...store.listActive()]) {
+      if (!this.isOwnTask(record)) continue;
+      try {
+        store.markCancelled(record.id, { error: "the conversation was reset" });
+      } catch {
+        // why: a task that settled this instant keeps its own ending; the reset itself must not fail.
+      }
     }
   }
 
@@ -1799,14 +1834,19 @@ export class Agent {
       // One rule for both sides: the loop keeps the history exactly when the retry below is going to run.
       let attempt = 0;
       const willRetry = (err: unknown): boolean =>
-        attempt < this.runRetries && !runOptions.signal?.aborted && isRetryableRun(err);
+        attempt < this.runRetries && !attempts.used.outOfTurns && !runOptions.signal?.aborted && isRetryableRun(err);
       // A resumed run may have called a tool before it was cut off.
       const calledTool =
         !!resumeMark &&
         targetContext.messages
           .slice(resumeMark.i)
           .some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === "tool_call"));
-      const attempts = { checkpoint: targetContext.checkpoint(), toolsExecuted: calledTool, willRetry };
+      const attempts: RunAttempts = {
+        checkpoint: targetContext.checkpoint(),
+        toolsExecuted: calledTool,
+        willRetry,
+        used: { turns: 0, toolCalls: 0, totalTokens: 0, outOfTurns: false },
+      };
 
       const loopConfig = {
         agentName: this.name,
@@ -1820,6 +1860,7 @@ export class Agent {
         runOptions,
         maxTurns: this.maxTurns,
         ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
+        ...this.ownMediaDir(),
         onFailure: this.onFailure,
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
         ...(this.budget || this.chat || this.budgetParent
@@ -1836,9 +1877,7 @@ export class Agent {
         steerInbox,
         kept: [] as Array<string | ContentPart[]>,
         onSteerInjected: () => this.persistNow(),
-        onHistoryReplaced: (old: Message[], next: Message[]) => {
-          if (targetContext === this.context) this.moveRunMarks(old, next);
-        },
+        ...this.runMarkHooks(targetContext === this.context),
         // Loop enforces these (plus local timeout races).
         limits: { ...this.runLimits },
         prompts: this.prompts,
@@ -1857,7 +1896,7 @@ export class Agent {
           );
           break;
         } catch (err) {
-          if (!willRetry(err)) throw err;
+          if (!willRetry(err)) throw addFailedAttempts(err, failedAttempts);
           const partial = (err as { partial?: FailedAttempt }).partial;
           if (partial?.usage) failedAttempts.push(partial);
           const delayMs = Math.max(
@@ -1869,11 +1908,15 @@ export class Agent {
             `[Agent Accelerator] Run failed (${err instanceof Error ? err.message : String(err)}); retry ${attempt + 1} of ${this.runRetries} in ${delayMs} ms.`,
             { sessionId: this.sessionId, attempt: attempt + 1, of: this.runRetries, delayMs }
           );
-          await sleep(delayMs, runOptions?.signal);
+          try {
+            await sleep(delayMs, runOptions?.signal);
+          } catch (aborted) {
+            throw addFailedAttempts(aborted, failedAttempts);
+          }
         }
       }
       if (failedAttempts.length > 0) res = withFailedAttempts(res, failedAttempts);
-      this.mergeSubagentTraces(res.subagents);
+      if (targetContext === this.context) this.mergeSubagentTraces(res.subagents); // the saved traces are the Agent's own
       this.persistNow();
       if (this.stateless && !this.collectingResults) {
         targetContext.messages = [];
@@ -2063,6 +2106,7 @@ export class Agent {
       runOptions,
       maxTurns: this.maxTurns,
       ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
+      ...this.ownMediaDir(),
       onFailure: this.onFailure,
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
       ...(this.budget || this.chat || this.budgetParent
@@ -2078,9 +2122,7 @@ export class Agent {
       steerInbox,
       kept: [] as Array<string | ContentPart[]>,
       onSteerInjected: () => this.persistNow(),
-      onHistoryReplaced: (old: Message[], next: Message[]) => {
-        if (targetContext === this.context) this.moveRunMarks(old, next);
-      },
+      ...this.runMarkHooks(targetContext === this.context),
       // Loop enforces these (plus local timeout races).
       limits: { ...this.runLimits },
       prompts: this.prompts,
@@ -2101,7 +2143,7 @@ export class Agent {
       (res) => {
         this.endRun(mark, res.finishReason === "stopped" ? "stopped" : "done", res.timing);
         try {
-          this.mergeSubagentTraces(res.subagents);
+          if (targetContext === this.context) this.mergeSubagentTraces(res.subagents); // the saved traces are the Agent's own
           this.persistNow();
         } catch {
           // why: bookkeeping must never fail a run; the run result is what counts.
@@ -2226,6 +2268,10 @@ export class Agent {
    */
   importSession(data?: PersistedAgentSession | null): void {
     this.assertOpen();
+    if (this.isBusy)
+      throw new ValidationError(
+        "[Agent Accelerator] importSession() during a run would break it: wait for it (waitForIdle()) or interrupt() it first."
+      );
     importSessionInto(this, data);
   }
 
@@ -2265,6 +2311,23 @@ export class Agent {
     const mark = ctx === this.context ? this.markRunStart(ctx) : undefined;
     ctx.addUserMessage(prompt);
     return mark;
+  }
+
+  // Keeps the run marks in step with one run's history: they follow a `beforeRequest` replacement and go back if the failed run is rolled back (only the Agent's own session has marks); in: a run's loop config, out: its two history hooks.
+  private runMarkHooks(own: boolean): Pick<AgentLoopConfig, "onHistoryReplaced" | "onRolledBack"> {
+    let before: Array<[SessionRunMark, number]> | undefined;
+    return {
+      onHistoryReplaced: (old, next) => {
+        if (!own) return;
+        before ??= this.runMarks.map((mark) => [mark, mark.i]);
+        this.moveRunMarks(old, next);
+      },
+      onRolledBack: () => {
+        if (before)
+          this.runMarks.splice(0, this.runMarks.length, ...before.map(([mark, i]) => Object.assign(mark, { i })));
+        before = undefined;
+      },
+    };
   }
 
   // Moves each run mark to where its run now starts after `beforeRequest` replaced the history: the first of the run's old messages that the new history still holds (the same object). A finished run with none left is dropped (its turn is gone); the running one is kept, at the start if nothing of it is left; in: the loop's onHistoryReplaced, out: runMarks.
@@ -2453,20 +2516,22 @@ export class Agent {
       return this.submitOnce(options.requestId, prompt, () => this.run(prompt, { ...options, requestId: undefined }));
 
     // Mid-session: busy agent serializes via steer (same turn) or queue (next turn), or stops the active run and starts this prompt (interrupt).
-    if (this.rc.current) {
+    // Between a run and the next waiting prompt the agent is still busy: a new prompt must not go ahead of those waiting.
+    if (this.rc.current || this.rc.queue.length > 0) {
       if (options?.enqueue === "interrupt") {
         return new Promise<AgentResponse>((resolve, reject) =>
           this.rc.queueUrgent({ prompt, options, isStream: false, resolve, reject })
         );
       }
-      // A prompt for another session never joins the running conversation: it waits for its own run.
+      // A prompt for another session never joins the running conversation: it waits for its own run. With no run
+      // active (waiting prompts are about to start) there is nothing to join, so it lines up too.
       if (!this.isActiveSession(options)) {
         this.assertPromptValid(prompt);
         return this.enqueueFollowUp(prompt, options);
       }
       this.assertEnqueueAllowed(options?.enqueue);
       const mode = this.rc.resolveEnqueueMode(options?.enqueue);
-      if (mode === "steer") {
+      if (mode === "steer" && this.rc.current) {
         this.assertPromptValid(prompt);
         return this.rc.steerInto(this.rc.current, prompt, options);
       }
@@ -2495,14 +2560,7 @@ export class Agent {
     const runOpts: AgentRunOptions = typeof optionsOrStream === "object" ? optionsOrStream : { stream: isStream };
 
     if (isStream) {
-      const stream = this.stream(prompt, runOpts);
-      // If callbacks are used, proxy them through string stream as well
-      if (runOpts.onDelta || runOpts.onThinkingDelta || runOpts.onEvent) {
-        if (runOpts.onEvent) stream.on("*", runOpts.onEvent);
-        const { onDelta, onThinkingDelta } = runOpts;
-        if (onDelta) stream.on("text_delta", (e) => onDelta(e.delta ?? "", e));
-        if (onThinkingDelta) stream.on("thinking_delta", (e) => onThinkingDelta(e.thinkingDelta ?? "", e));
-      }
+      const stream = this.stream(prompt, runOpts); // wires the callbacks of runOpts
       const stringStream = {
         [Symbol.asyncIterator]: async function* () {
           try {
@@ -2553,14 +2611,14 @@ export class Agent {
       throw new ValidationError(
         "[Agent Accelerator] requestId works with run(), queue(), steer() and ask(), not with stream(): a stream cannot be shared between two callers."
       );
-    // Mid-session: busy agent serializes via steer (same turn) or queue (next turn).
-    if (this.rc.current) {
+    // Mid-session: busy agent serializes via steer (same turn) or queue (next turn). As in run(), waiting prompts count.
+    if (this.rc.current || this.rc.queue.length > 0) {
       const urgent = options?.enqueue === "interrupt"; // stops the active run and goes first, in every mode and whatever the queue holds
       const requestedStream = options?.enqueue === "interrupt" ? undefined : options?.enqueue;
       const otherSession = !this.isActiveSession(options); // never joins the running conversation: it waits for its own run
       if (!otherSession) this.assertEnqueueAllowed(requestedStream);
       const mode = urgent || otherSession ? "queue" : this.rc.resolveEnqueueMode(requestedStream);
-      if (mode === "steer") {
+      if (mode === "steer" && this.rc.current) {
         this.assertPromptValid(prompt);
         // Its own stream: the run's events from the moment the steer joins, or the follow-up run that answers it.
         const own = new AssistantMessageEventStream();
@@ -2667,6 +2725,25 @@ export class Agent {
 
 /** What a failed run attempt got done before it failed (the `partial` the loop attaches to its error). */
 type FailedAttempt = Partial<AgentResponse> & { usage: TokenUsage };
+
+// Adds what earlier failed attempts did to the `partial` of the error a run ends with, so it reports every action and token; in: the retry loop's last error + each earlier attempt's `err.partial`, out: the same error.
+function addFailedAttempts(error: unknown, failed: FailedAttempt[]): unknown {
+  if (failed.length === 0 || error === null || typeof error !== "object") return error;
+  const last = (Reflect.get(error, "partial") ?? {}) as Partial<FailedAttempt>;
+  const all = [...failed, last];
+  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  for (const attempt of all) if (attempt.usage) accumulateUsage(usage, attempt.usage);
+  Reflect.set(error, "partial", {
+    ...last,
+    usage,
+    cost: usage.cost,
+    turns: all.reduce((n, attempt) => n + (attempt.turns ?? 0), 0),
+    toolCalls: all.flatMap((attempt) => attempt.toolCalls ?? []),
+    toolResults: all.flatMap((attempt) => attempt.toolResults ?? []),
+    subagents: all.flatMap((attempt) => attempt.subagents ?? []),
+  });
+  return error;
+}
 
 // Adds what failed attempts already did (tool calls, results, workers, turns, token usage) to the response of the attempt that finally worked, so a retry never hides side effects or cost; in: the final response + each failed attempt's `err.partial`, out: the run's AgentResponse.
 function withFailedAttempts(res: AgentResponse, failed: FailedAttempt[]): AgentResponse {

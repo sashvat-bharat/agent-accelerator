@@ -172,3 +172,23 @@ describe("SSE frames without data (WHATWG SSE: a blank line resets the event nam
     expect(quiet.feed("data: y\n\n")).toEqual([{ id: undefined, event: undefined, data: "y" }]); // nothing left over
   });
 });
+
+describe("ask() with streaming and callbacks", () => {
+  it("calls each callback once per piece", async () => {
+    const { Agent, fauxProvider } = await import("../src/index.ts");
+    const faux = fauxProvider([{ thinking: "hmm", text: "hello" }]);
+    const agent = new Agent(faux.config);
+    const seen = { text: "", thinking: "", events: 0 };
+    let chunks = "";
+    for await (const chunk of agent.ask("q", {
+      stream: true,
+      onDelta: (d) => void (seen.text += d),
+      onThinkingDelta: (d) => void (seen.thinking += d),
+      onEvent: (e) => void (seen.events += e.type === "text_delta" ? 1 : 0),
+    })) {
+      chunks += chunk;
+    }
+    expect([seen.text, seen.thinking, chunks]).toEqual(["hello", "hmm", "hello"]);
+    expect(seen.events).toBeGreaterThan(0);
+  });
+});

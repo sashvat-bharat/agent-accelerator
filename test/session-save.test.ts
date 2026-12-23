@@ -2,9 +2,10 @@ import { describe, it, expect } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 import { Agent } from "../src/agent/agent.ts";
 import { telemetryBus } from "../src/telemetry.ts";
-import { saveSessionDir, saveSessionFile, loadSessionDir } from "../src/session/store.ts";
+import { saveSessionDir, saveSessionFile, loadSessionDir, extractMediaToDir } from "../src/session/store.ts";
 
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]);
 const PNG2 = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 9, 9, 9, 9]);
@@ -37,6 +38,11 @@ function agentWith(parts: unknown[]): Agent {
 }
 const image = (bytes: Uint8Array) => ({ type: "image", image: bytes, mimeType: "image/png" });
 const pdf = { type: "file", file: "data:application/pdf;base64,AQID", mimeType: "application/pdf", filename: "d.pdf" };
+// The name a saved media file gets: its kind and a hash of its bytes.
+const saved = (kind: string, bytes: Uint8Array, ext: string) =>
+  `${kind}-h${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}.${ext}`;
+const PNG_FILE = saved("image", PNG, "png");
+const PDF_FILE = saved("file", new Uint8Array([1, 2, 3]), "pdf");
 
 // Warnings on the bus while `fn` runs.
 function warnings(fn: () => void): Array<{ code: string; message: string }> {
@@ -54,7 +60,7 @@ describe("saving a session folder keeps the old snapshot usable until the new on
   it("a failed session.json write throws and deletes none of the media the old snapshot uses", () =>
     scratch((root) => {
       const dir = saveSessionDir(root, agentWith([image(PNG), pdf]));
-      expect(fs.existsSync(path.join(dir, "media", "image-001.png"))).toBe(true);
+      expect(fs.existsSync(path.join(dir, "media", PNG_FILE))).toBe(true);
 
       // Make the next session.json write fail: a folder with a file in it cannot be replaced by a rename.
       fs.rmSync(path.join(dir, "session.json"), { force: true });
@@ -63,22 +69,60 @@ describe("saving a session folder keeps the old snapshot usable until the new on
       fs.writeFileSync(path.join(dir, "session.json", "block"), "x");
 
       expect(() => saveSessionDir(root, agentWith([pdf]), undefined)).toThrow();
-      expect(fs.existsSync(path.join(dir, "media", "image-001.png"))).toBe(true); // not deleted before the swap
-      expect(fs.existsSync(path.join(dir, "media", "file-001.pdf"))).toBe(true);
+      expect(fs.existsSync(path.join(dir, "media", PNG_FILE))).toBe(true); // not deleted before the swap
+      expect(fs.existsSync(path.join(dir, "media", PDF_FILE))).toBe(true);
     }));
 
-  it("an unchanged media file is not rewritten, a changed one is", () =>
+  it("an unchanged media file is not rewritten, and other bytes get another file", () =>
     scratch((root) => {
       const dir = saveSessionDir(root, agentWith([image(PNG)]));
-      const file = path.join(dir, "media", "image-001.png");
+      const file = path.join(dir, "media", PNG_FILE);
       const inode = fs.statSync(file).ino;
 
       saveSessionDir(root, agentWith([image(PNG)]));
       expect(fs.statSync(file).ino).toBe(inode); // same bytes: left alone
 
       saveSessionDir(root, agentWith([image(PNG2)]));
-      expect(new Uint8Array(fs.readFileSync(file))).toEqual(PNG2); // new bytes: replaced
-      expect(fs.existsSync(`${file}.bak`)).toBe(false); // media files get no .bak copies
+      const other = path.join(dir, "media", saved("image", PNG2, "png"));
+      expect(new Uint8Array(fs.readFileSync(other))).toEqual(PNG2);
+      expect(fs.existsSync(`${other}.bak`)).toBe(false); // media files get no .bak copies
+    }));
+
+  it("writing a new save's media never changes a file the old snapshot names", () =>
+    scratch((root) => {
+      const dir = saveSessionDir(root, agentWith([image(PNG), image(PNG2)]));
+      const old = loadSessionDir(dir)!.session.messages[0]!.content as Array<{ image?: string }>;
+
+      // A crash between the media write and the snapshot swap: the first picture is gone from the new conversation.
+      extractMediaToDir(agentWith([image(PNG2)]).context.messages, dir);
+
+      expect(new Uint8Array(fs.readFileSync(old[1]!.image!))).toEqual(PNG);
+      expect(new Uint8Array(fs.readFileSync(old[2]!.image!))).toEqual(PNG2);
+    }));
+
+  it("a loaded session saved again keeps its pictures, also the numbered ones of older saves", () =>
+    scratch((root) => {
+      const dir = saveSessionDir(root, agentWith([image(PNG), pdf]));
+      // A save made before 1.7.5 numbered its files.
+      fs.renameSync(path.join(dir, "media", PNG_FILE), path.join(dir, "media", "image-001.png"));
+      const file = path.join(dir, "session.json");
+      fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(PNG_FILE, "image-001.png"));
+
+      const again = agentWith([]);
+      again.context.messages = loadSessionDir(dir)!.session.messages;
+      saveSessionDir(root, again);
+
+      expect(fs.existsSync(path.join(dir, "media", "image-001.png"))).toBe(true);
+      expect(fs.existsSync(path.join(dir, "media", PDF_FILE))).toBe(true);
+    }));
+
+  it("keeps a media file that only the journal beside the snapshot names", () =>
+    scratch((root) => {
+      const dir = saveSessionDir(root, agentWith([image(PNG)]));
+      fs.writeFileSync(path.join(dir, "journal.ndjson"), `{"type":"pending","steer":[{"prompt":"media/${PNG_FILE}"}]}\n`);
+
+      saveSessionDir(root, agentWith([pdf]));
+      expect(fs.existsSync(path.join(dir, "media", PNG_FILE))).toBe(true);
     }));
 
   it("media the new snapshot no longer uses is removed after the swap, and nothing else is", () =>
@@ -87,8 +131,8 @@ describe("saving a session folder keeps the old snapshot usable until the new on
       fs.writeFileSync(path.join(dir, "media", "notes.txt"), "mine");
 
       saveSessionDir(root, agentWith([pdf]));
-      expect(fs.existsSync(path.join(dir, "media", "image-001.png"))).toBe(false); // orphan removed
-      expect(fs.existsSync(path.join(dir, "media", "file-001.pdf"))).toBe(true);
+      expect(fs.existsSync(path.join(dir, "media", PNG_FILE))).toBe(false); // orphan removed
+      expect(fs.existsSync(path.join(dir, "media", PDF_FILE))).toBe(true);
       expect(fs.readFileSync(path.join(dir, "media", "notes.txt"), "utf8")).toBe("mine"); // not ours: untouched
       expect(loadSessionDir(dir)?.session.messages).toHaveLength(1);
     }));

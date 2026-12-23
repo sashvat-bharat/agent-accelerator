@@ -65,7 +65,7 @@ Only `model` is required, and `prompt` unless you give a `firstFrame`.
 | `audio` | `false` asks for a silent clip where the model has a switch. Google Omni always writes audio, so `false` is dropped with a warning (like `seed` or `size` on a model without them). |
 | `seed` | For repeatable results, on models that take one. |
 | `onProgress` | Called with `{ status, progress?, jobId? }` each time a polled job reports in. |
-| `signal`, `timeoutMs`, `pollIntervalMs`, `retry` | Abort; the whole call including polling (default 600 000 ms, `0` or `Infinity` turns it off); how often a job is polled (default 10 000 ms); retries of transient failures. |
+| `signal`, `timeoutMs`, `pollIntervalMs`, `retry` | Abort; the whole call including polling (default 600 000 ms, `0` or `Infinity` turns it off); how often a job is polled (default 10 000 ms); retries of transient failures. The request that starts a video is sent again only when nothing can have started (a 429, or a connection that was never made), so a timeout or a server error never bills two videos. |
 | `budget` | `{ maxCostUsd }`: Google is estimated from the table before anything is sent; any call is checked again against the reported cost. An unknown price counts as 0, never a guess. |
 | `fileAccess` | `{ roots }`: local pictures and clips must be inside these folders. |
 | `continueFrom` | A clip an earlier call made, to change it (see [Editing a clip](#editing-a-clip)). `video.edit(prompt)` sets it for you. |
@@ -143,7 +143,7 @@ Every SDK error class (they all extend `AgentAccelError`) has `jobId` in its typ
 ## Failures, timeouts and jobs left running
 
 - A reply with no video (a refusal) is a non-retryable `ProviderError` that carries the model's words.
-- A reply that is not a JSON object (`null`, a list) is a retryable `ProviderError`, tried again like a 502, also for a status or file check while the job runs.
+- A reply that is not a JSON object (`null`, a list) is a retryable `ProviderError`. A status or file check that gets one is tried again, like a 502. The request that starts a video is not sent again.
 - On a timeout or an abort a job already running at the provider is **not cancelled and may keep billing**. The error carries `error.jobId` so you can find it; a timeout is a `TimeoutError`, an abort an `AbortError`.
 - On Google, every error after the interaction exists (a failed interaction, a file that failed, a file check or download that failed or timed out) carries `error.jobId`, the interaction id.
 - Under the `concurrency` setting, a video call holds a slot only while one of its requests is running: the job's create request, each status or file check, and the download. The waits between checks hold none, so a job that takes minutes does not block chat calls to the same provider. Google's create request lasts as long as Google takes to make the clip.

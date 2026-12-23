@@ -131,3 +131,34 @@ describe("before the last turn", () => {
     expect(res.text).toBe("answer to steer");
   });
 });
+
+describe("a steer that reaches a helper too late for its turn", () => {
+  it("runs as a follow-up, and both runs' turns and tokens are reported", async () => {
+    const { fauxProvider } = await import("../src/index.ts");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let calls = 0;
+    const faux = fauxProvider(
+      [
+        async () => {
+          if (++calls === 1) await gate;
+          return { text: `answer ${calls}`, usage: { inputTokens: 1_000, outputTokens: 500, totalTokens: 1_500 } };
+        },
+      ],
+      { repeatLast: true }
+    );
+    const lead = new Agent({ ...faux.config, maxTurns: 1, dynamicSubagents: { model: faux.config.model } });
+    const launch = await lead.workers.spawn({ name: "w", task: "go" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lead.workers.steer(launch.id, "also this");
+    release();
+    const reply = await lead.workers.wait(launch.id);
+    expect([reply.text, reply.metadata.model, reply.metadata.turns, reply.metadata.usage.totalTokens]).toEqual([
+      "answer 2",
+      "faux-model",
+      2,
+      3_000,
+    ]);
+    await lead.close();
+  });
+});

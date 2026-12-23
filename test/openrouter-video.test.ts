@@ -206,20 +206,58 @@ describe("OpenRouter video: a reply that is not an object", () => {
   const retry = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
 
   for (const body of ["null", "[]", '"oops"']) {
-    it(`${body} from the submit call is a retryable ProviderError, tried again like a 502`, async () => {
+    it(`${body} from the submit call is a retryable ProviderError, and the job is not asked for twice`, async () => {
       const m = recordingFetch(() => new Response(body, { status: 200 }));
       const err = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry }).catch((e) => e);
       expect(err).toBeInstanceOf(ProviderError);
       expect(err.retryable).toBe(true);
       expect(err.message).toContain("cannot be used");
-      expect(m.calls).toHaveLength(2);
+      expect(m.calls).toHaveLength(1);
     });
   }
 
-  it("a good second reply recovers the call", async () => {
-    const m = recordingFetch(() => new Response("null", { status: 200 }), accepted, done(), file);
+  it("a good second reply to a status check recovers the call", async () => {
+    const m = recordingFetch(accepted, () => new Response("null", { status: 200 }), done(), file);
     const r = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry });
-    expect(m.calls.slice(0, 2).map((c) => `${c.method} ${c.url}`)).toEqual([`POST ${BASE}/videos`, `POST ${BASE}/videos`]);
+    expect(m.calls.filter((c) => c.method === "POST")).toHaveLength(1);
     expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+  });
+});
+
+describe("OpenRouter video: the request that starts a job", () => {
+  const retry = { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 2 };
+  const posts = (m: { calls: Array<{ method: string }> }) => m.calls.filter((c) => c.method === "POST").length;
+  const refused = () => {
+    throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
+  };
+
+  for (const status of [500, 502, 503]) {
+    it(`is not sent again after a ${status}: the job may have started`, async () => {
+      const m = recordingFetch(jsonAnswer({ error: { code: status, message: "later" } }, status), accepted, done(), file);
+      const err = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry }).catch((e) => e);
+      expect([err.status, posts(m)]).toEqual([status, 1]);
+    });
+  }
+
+  it("is not sent again after a timeout, and the error says the video may still be made", async () => {
+    let calls = 0;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      calls++;
+      return await new Promise<Response>((_, reject) =>
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+      );
+    }) as unknown as typeof globalThis.fetch;
+    const err = await generateVideo({ ...base, prompt: "x", fetch, retry, timeoutMs: 30 }).catch((e) => e);
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(err.message).toContain("may still be made");
+    expect(calls).toBe(1);
+  });
+
+  it("is sent again when nothing can have started: a 429 or a refused connection", async () => {
+    for (const first of [jsonAnswer({ error: { code: 429, message: "slow down" } }, 429), refused]) {
+      const m = recordingFetch(first, accepted, done(), file);
+      const r = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry });
+      expect([posts(m), r.jobId]).toEqual([2, JOB]);
+    }
   });
 });

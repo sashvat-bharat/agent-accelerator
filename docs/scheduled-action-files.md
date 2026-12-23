@@ -222,7 +222,7 @@ if (last && hash) {
 
 Any process may read. Several processes may also **write** the same home, because every change to an action takes that action's short `.mutex`. Two processes never overwrite each other's update.
 
-- Only the process that registered an action's `Agent` starts it, delivers it and recovers it. A process that does not own it leaves it alone until its delivery time has passed with no run started. Then it marks the action `missed` with the reason `no_agent`.
+- Only the process that registered an action's `Agent` starts it, delivers it and recovers it. A process that does not own it leaves it alone until more than a minute past its delivery time with no run started. Then it marks the action `missed` with the reason `no_agent`. It never applies `onMissed`: the owner does, as soon as it is running.
 - A run's owner keeps `<id>/.heartbeat` fresh. A run whose owner died is recovered by another process that owns the `Agent`. If the first owner was only stalled and its run ends later, it saves its own result but leaves the record alone when another run has started since (`current.cookStartedAt` is not its own).
 
 ## Editing the files

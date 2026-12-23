@@ -612,11 +612,11 @@ describe("every OpenRouter request can be cancelled: generate() is served over a
     expect(sent?.aborted).toBe(true);
   });
 
-  it("timeoutMs still bounds the whole call, not just the wait for the first byte", async () => {
+  it("timeoutMs bounds each attempt's whole reply, not just the wait for the first byte", async () => {
     const e = endless(); // headers at once, tokens forever
     (globalThis as any).fetch = async () => e.response;
     const started = Date.now();
-    const err = await new OpenRouterChatCompletionsProvider().generate("m", ctx, { apiKey: "k", timeoutMs: 60 } as any).catch((x) => x);
+    const err = await new OpenRouterChatCompletionsProvider().generate("m", ctx, { apiKey: "k", timeoutMs: 60, maxRetries: 0 } as any).catch((x) => x);
     expect(err).toMatchObject({ name: "TimeoutError", retryable: true }); // a timeout, never the caller's abort
     expect(Date.now() - started).toBeLessThan(1500);
     await sleep(30);

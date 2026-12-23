@@ -146,9 +146,15 @@ export function assertNoToolCollisions(tools: Record<string, ToolDefinition>): v
   }
 }
 
+/**
+ * `scheme://user:pass@`. It must stay linear on any text, since an error message can echo megabytes: the scheme has a
+ * length cap (a longer one still matches from its tail), and the user part never runs past the next `://`.
+ */
+const URL_CREDENTIALS = /([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)(?:(?!:\/\/)[^\s"'`@])+@/g;
+
 /** Redacts `scheme://user:pass@` credentials. The only scrub applied to telemetry-bus error detail. */
 function redactUrlCredentials(message: string): string {
-  return message.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s"'`@]+@/g, "$1[redacted]@");
+  return message.includes("://") ? message.replace(URL_CREDENTIALS, "$1[redacted]@") : message;
 }
 
 /**

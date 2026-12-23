@@ -22,6 +22,7 @@ import * as fs from "node:fs";
 import { beforeFirst } from "../utils/text.ts";
 import { mediaKeyOf, type MediaKey } from "../utils/media-part.ts";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 import type { Message, ContentPart } from "../types/message.ts";
 import { CACHE_OPTIONS, type TokenUsage, type CacheOption, type ServiceTier } from "../types/core.ts";
 import type { ModelSpec } from "../types/model.ts";
@@ -802,6 +803,22 @@ export function embeddedMedia(
   };
 }
 
+/** The file name of one saved media item under `media/`: its kind and a hash of its bytes, so a name never stands for other bytes. Used by `saveSessionDir` and the session journal. */
+export function mediaFileName(found: { key: MediaKey; bytes: Uint8Array; ext: string }): string {
+  return `${found.key}-h${createHash("sha256").update(found.bytes).digest("hex").slice(0, 16)}.${found.ext}`;
+}
+
+/** The `media/…` reference of a part that points at a file in the session folder's own `media/`, as loading left it, so a saved session keeps working when its folder moves. Used by `saveSessionDir` and the session journal. */
+export function ownMediaRef(part: ContentPart, sessionDir: string): { key: MediaKey; ref: string } | undefined {
+  const key = mediaKeyOf(part);
+  if (!key) return undefined;
+  const value: unknown = Reflect.get(part, key);
+  if (typeof value !== "string" || !path.isAbsolute(value)) return undefined;
+  const rel = path.relative(path.resolve(sessionDir, "media"), value);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined;
+  return { key, ref: `media/${rel.split(path.sep).join("/")}` };
+}
+
 // Copy of the messages that keeps media bytes (structuredClone, else JSON); in: extractMediaToDir/resolveMediaPaths, out: a new array.
 function cloneMessages(messages: Message[]): Message[] {
   try {
@@ -828,30 +845,30 @@ function writeMediaFile(dest: string, bytes: Uint8Array): void {
 }
 
 /**
- * Embedded binary media (bytes, data URLs, base64) of `messages` is written to `<sessionDir>/media/` and those parts are rewritten to
- * relative `media/…` paths. Remote URLs and filesystem paths stay references. Nothing is deleted here and a file whose bytes are
+ * Embedded binary media (bytes, data URLs, base64) of `messages` is written to `<sessionDir>/media/` and those parts, and paths
+ * into that folder, are rewritten to relative `media/…` paths. Remote URLs and other filesystem paths stay references. Nothing is deleted here and a file whose bytes are
  * unchanged is not rewritten, so the previous `session.json` keeps working until the new one is in place; call `removeOrphanMedia`
  * after it. A file that cannot be written keeps its media inline in the session (nothing is lost) and sends a
  * `session.media_write_failed` warning.
  */
-export function extractMediaToDir(messages: Message[], sessionDir: string): { messages: Message[]; wrote: string[] } {
+export function extractMediaToDir(messages: Message[], sessionDir: string): Message[] {
   const cloned = cloneMessages(messages);
   const root = path.resolve(sessionDir);
   const mediaDir = path.resolve(root, "media");
   if (!mediaDir.startsWith(root + path.sep) && mediaDir !== root) {
     throw new SecurityPolicyError("[Agent Accelerator] Media dir escapes session dir");
   }
-  const wrote: string[] = [];
-  const counters: Record<string, number> = {};
-
   for (const msg of cloned) {
     if (!Array.isArray((msg as Message).content)) continue;
     for (const part of (msg as Message).content as ContentPart[]) {
       const found = embeddedMedia(part);
-      if (!found) continue;
+      if (!found) {
+        const own = ownMediaRef(part, root);
+        if (own) Reflect.set(part, own.key, own.ref);
+        continue;
+      }
       const { key, bytes, mimeType } = found;
-      const n = (counters[key] = (counters[key] ?? 0) + 1);
-      const file = `${key}-${String(n).padStart(3, "0")}.${found.ext}`;
+      const file = mediaFileName(found);
       const dest = path.resolve(mediaDir, file);
       if (!dest.startsWith(mediaDir + path.sep)) continue;
       try {
@@ -866,17 +883,25 @@ export function extractMediaToDir(messages: Message[], sessionDir: string): { me
       }
       Reflect.set(part, key, `media/${file}`);
       if (mimeType) Reflect.set(part, "mimeType", mimeType);
-      wrote.push(`media/${file}`);
     }
   }
 
-  return { messages: cloned, wrote };
+  return cloned;
 }
 
-/** Removes the media files this module wrote in earlier saves (`image-001.png` and so on) that the current snapshot no longer uses. Call it only after `session.json` was replaced. Never removes anything else. */
-function removeOrphanMedia(sessionDir: string, keep: readonly string[]): void {
+// The names the SDK gives saved media, and the numbered ones of saves before 1.7.5; in: removeOrphanMedia, out: matches.
+const SAVED_MEDIA = /(?:image|audio|video|file)-(?:\d+|h[0-9a-f]{16})\.[a-z0-9]{1,5}/g;
+
+/** Removes the saved media files that neither the new `session.json` nor the journal beside it names, whatever the path form. Call it only after `session.json` was replaced. Never removes anything else. */
+function removeOrphanMedia(sessionDir: string, snapshot: string): void {
   const mediaDir = path.resolve(sessionDir, "media");
-  const kept = new Set(keep.map((k) => path.basename(k)));
+  let journal = "";
+  try {
+    journal = fs.readFileSync(path.join(sessionDir, JOURNAL_FILE), "utf8");
+  } catch {
+    // why: no journal: the snapshot is the whole session.
+  }
+  const named = new Set(`${snapshot}\n${journal}`.match(SAVED_MEDIA) ?? []);
   let names: string[];
   try {
     names = fs.readdirSync(mediaDir);
@@ -884,7 +909,7 @@ function removeOrphanMedia(sessionDir: string, keep: readonly string[]): void {
     return; // why: no media folder, so there is nothing to remove.
   }
   for (const f of names) {
-    if (kept.has(f) || !/^(image|audio|video|file)-\d+\.[a-z0-9]{1,5}$/.test(f)) continue;
+    if (f.match(SAVED_MEDIA)?.[0] !== f || named.has(f)) continue;
     try {
       fs.unlinkSync(path.join(mediaDir, f));
     } catch {
@@ -959,12 +984,13 @@ export function saveSessionDir(
   // sessionDirFor already enforces assertValidSessionId.
   const sessionDir = sessionDirFor(rootDir, agent.sessionId);
   fs.mkdirSync(sessionDir, { recursive: true });
-  const { messages, wrote } = extractMediaToDir(agent.context.messages, sessionDir);
+  const messages = extractMediaToDir(agent.context.messages, sessionDir);
   const data = buildSessionData({ ...agent, context: { ...agent.context, messages } }, telemetry);
   const target = path.join(sessionDir, "session.json");
   quarantineIfCorrupt(target);
-  writeFileAtomic(target, serializeSession(data) + "\n");
-  removeOrphanMedia(sessionDir, wrote);
+  const snapshot = serializeSession(data) + "\n";
+  writeFileAtomic(target, snapshot);
+  removeOrphanMedia(sessionDir, snapshot);
   return sessionDir;
 }
 
@@ -1367,11 +1393,42 @@ function toDollars(microUSD: number): number {
   return microUSD / 1_000_000;
 }
 
+// One long-context price of a catalog model (`cost.tiers[]`, or `cost.context_over_200k`): it holds for a request whose input is above the tier's size.
+type PriceTier = {
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+  tier?: { type?: string; size?: number };
+};
+
+// The token count a tier starts above; in: longContextPrice, out: the size, or Infinity for an entry that states none.
+function tierSize(tier: PriceTier): number {
+  return typeof tier?.tier?.size === "number" ? tier.tier.size : Number.POSITIVE_INFINITY;
+}
+
+// The long-context price for this input: the highest catalog tier below it, or `context_over_200k` when the model lists no tier; in: resolveEffectivePricing, out: the prices and their label, or undefined for the base prices.
+function longContextPrice(
+  spec: ModelSpec | undefined,
+  inputTokens: number
+): { prices: PriceTier; label: string } | undefined {
+  const listed: unknown = spec?.cost?.tiers;
+  const tiers = (Array.isArray(listed) ? (listed as PriceTier[]) : []).filter((t) => {
+    const type = String(t?.tier?.type ?? "").toLowerCase();
+    return Number.isFinite(tierSize(t)) && (!type || type.includes("context"));
+  });
+  if (tiers.length > 0) {
+    const [highest] = tiers.filter((t) => tierSize(t) < inputTokens).sort((a, b) => tierSize(b) - tierSize(a));
+    return highest ? { prices: highest, label: `tiers:${tierSize(highest)}` } : undefined;
+  }
+  const over = spec?.cost?.context_over_200k as PriceTier | undefined;
+  if (inputTokens <= 200_000 || !over || !(over.input || over.output || over.cache_read)) return undefined;
+  return { prices: over, label: "context_over_200k" };
+}
+
 /**
- * Resolves effective per-1M pricing for a usage snapshot. When
- * `usage.inputTokens > 200_000` and the catalog carries `cost.tiers` or
- * `cost.context_over_200k`, the over-200k tier prices apply; otherwise base
- * `pricing.*` applies, else the catalog's own `cost.*` (a registered spec may carry only one of them).
+ * Resolves effective per-1M pricing for a usage snapshot: a long-context price (`longContextPrice`) when the input is
+ * large enough for one, else `pricing.*`, else the catalog's own `cost.*` (a registered spec may carry only one of them).
  */
 // Cache prices stay undefined when the catalog has none: priceUsage then bills those tokens at the input rate (never free).
 function resolveEffectivePricing(
@@ -1393,47 +1450,16 @@ function resolveEffectivePricing(
     audio:
       spec?.pricing?.inputAudioPerMillion ?? (spec?.cost as { input_audio?: number } | undefined)?.input_audio ?? 0,
   };
-  if (!spec || inputTokens <= 200_000) return { ...base, tier: "base" };
-  const over = spec.cost?.context_over_200k as { input?: number; output?: number; cache_read?: number } | undefined;
-  if (over && (over.input || over.output || over.cache_read)) {
-    return {
-      input: over.input ?? base.input,
-      output: over.output ?? base.output,
-      cacheRead: over.cache_read ?? base.cacheRead,
-      cacheWrite: base.cacheWrite,
-      audio: base.audio,
-      tier: "context_over_200k",
-    };
-  }
-  const tiers = spec.cost?.tiers;
-  if (Array.isArray(tiers) && tiers.length > 0) {
-    let best: { input: number; output: number; cache_read?: number; size: number } | undefined;
-    for (const t of tiers as Array<{
-      tier?: { type?: string; size?: number };
-      input?: number;
-      output?: number;
-      cache_read?: number;
-    }>) {
-      const size = typeof t?.tier?.size === "number" ? t.tier.size : undefined;
-      if (size === undefined || size > inputTokens) continue;
-      const type = String(t?.tier?.type ?? "").toLowerCase();
-      if (type && type !== "context" && !type.includes("context")) continue;
-      if (!best || size > best.size) {
-        best = { input: t.input ?? base.input, output: t.output ?? base.output, cache_read: t.cache_read, size };
-      }
-    }
-    if (best) {
-      return {
-        input: best.input,
-        output: best.output,
-        cacheRead: best.cache_read ?? base.cacheRead,
-        cacheWrite: base.cacheWrite,
-        audio: base.audio,
-        tier: `tiers:${best.size}`,
-      };
-    }
-  }
-  return { ...base, tier: "base" };
+  const long = longContextPrice(spec, inputTokens);
+  if (!long) return { ...base, tier: "base" };
+  return {
+    input: long.prices.input ?? base.input,
+    output: long.prices.output ?? base.output,
+    cacheRead: long.prices.cache_read ?? base.cacheRead,
+    cacheWrite: long.prices.cache_write ?? base.cacheWrite,
+    audio: base.audio,
+    tier: long.label,
+  };
 }
 
 /**

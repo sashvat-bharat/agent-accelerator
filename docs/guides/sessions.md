@@ -23,9 +23,9 @@ const res = await agent.run("Continue our conversation.");
 console.log(res.text);
 ```
 
-With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. The example above finds the latest session when you do not know its id.
+With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. `reset()` saves the empty conversation at once, cancels its running sub-agents and drops their results. It throws while a run of this conversation is active, and `importSession()` throws while any run is active. The example above finds the latest session when you do not know its id.
 
-Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), and a `media/` folder for images and audio.
+Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), and a `media/` folder for images and audio. Each file there is named after a hash of its bytes.
 
 `importSession` moves the agent to the saved session. It lets go of the session it had: its folder lock, and its folder too when nothing was saved there yet (like the random session id above). It loads that session's workers. A session from `loadSessionDir` also brings what it still had to do: the saved results of a cut-off run's finished tool calls, and the prompts that were waiting. `resume()` then continues it without repeating work.
 
@@ -77,7 +77,7 @@ const agent = new Agent({
 - **Crash-resilient background workers:** Wake-enabled `"running"` dynamic and fixed workers in `<sessionId>/background/<taskId>.json` automatically resume in the background after a crash (`resume: "automatic"`, or via `await agent.resume()` in explicit mode), and `"completed"`/`"failed"` undelivered tasks are queued for immediate delivery/wake on restart (`BackgroundTaskStore`).
 - Prompts that were waiting run afterwards. Steers go first, in order.
 - A resume that fails is reported on the bus (`agent.resume_failed`). It does not throw from the constructor.
-- It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits you set (`persist.loadLimits`), the constructor throws `SessionLoadError` instead of overwriting it. Media in the session must still be allowed by `fileAccess.roots`, if you set it.
+- It needs `persist: { dir }`, not `{ file }`. If a saved session is over the load limits you set (`persist.loadLimits`), the constructor throws `SessionLoadError` instead of overwriting it. `fileAccess.roots`, if you set it, never refuses the pictures in the session's own `media/` folder. Other local paths in the session must still be inside the roots. You can move or copy a session folder: its pictures are saved as relative `media/…` references.
 
 To decide yourself, set `resume: "explicit"`. The state loads and nothing runs. `agent.interrupted()` lists what `resume()` would continue, in that order: the cut-off runs (`runId`, `startedAt`, `prompt`, `pendingToolCalls`), then the prompts that were waiting (`waiting: true`, with an empty `runId` and `startedAt: 0`, since they never started). `await agent.resume()` continues them all. It resolves to the cut-off run's response, or `undefined` when nothing was cut off. The waiting prompts run only after `resume()`, and `pendingCount` counts them until then. `clearQueue()` drops them. A new `run()` closes the old run as `abandoned`, but the waiting prompts keep waiting for `resume()`. The tool calls it left open are answered first: a call that finished gets its saved result, so the model knows it ran, and the others get an "interrupted" error. Nothing runs again.
 

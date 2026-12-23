@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import path from "node:path";
-import { Agent, type AgentConfig, agentToTool } from "../src/index.ts";
+import { Agent, type AgentConfig, agentToTool, BackgroundTaskStore, fauxProvider } from "../src/index.ts";
 
 // A sub-agent that starts its own sub-agents must read their answers before its task counts as finished.
 
@@ -189,5 +189,55 @@ describe("a worker that starts its own workers", () => {
     await agent.waitForIdle();
     await sleep(20);
     expect(script.manager.length).toBe(asked);
+  });
+});
+
+describe("cancelling a worker whose own run has already ended", () => {
+  it("still cancels it: nothing is delivered and the task is saved as cancelled", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-nested-"));
+    dirs.push(dir);
+    const faux = fauxProvider(
+      [
+        (r) => {
+          if (r.lastUserText === "MANAGE") return "MANAGER-ANSWER";
+          return r.body.messages.some((m: { role: string }) => m.role === "tool")
+            ? "started"
+            : { toolCalls: [{ name: "manager", arguments: { task: "MANAGE" } }] };
+        },
+      ],
+      { repeatLast: true }
+    );
+    // Holds the worker's teardown open: its run has ended, its result is not recorded yet.
+    const teardown = gate();
+    const reached = gate();
+    const original = Agent.prototype.waitForSubagents;
+    Agent.prototype.waitForSubagents = async function (this: Agent) {
+      if (this.name === "manager") {
+        reached.open();
+        await teardown.passed;
+      }
+      return original.call(this);
+    };
+    try {
+      const manager = new Agent({ ...faux.config, name: "manager" });
+      const lead = new Agent({ ...faux.config, subagents: [manager], persist: { dir }, sessionId: "lead" });
+      agents.push(manager, lead);
+      let woken = 0;
+      lead.onWake(() => void woken++);
+      await lead.run("go");
+      await reached.passed;
+      const id = lead.workers.list()[0]!.id;
+      const cancelled = lead.workers.cancel(id);
+      teardown.open();
+      const answer = await cancelled;
+      await lead.waitForIdle();
+      expect(answer?.error).toBeDefined();
+      expect(answer?.metadata.usage.totalTokens).toBeGreaterThan(0); // what it spent is still reported
+      expect(woken).toBe(0);
+      expect(said(lead)).not.toContain("MANAGER-ANSWER");
+      expect(BackgroundTaskStore.forSession(dir, "lead").list().map((t) => t.status)).toEqual(["cancelled"]);
+    } finally {
+      Agent.prototype.waitForSubagents = original;
+    }
   });
 });

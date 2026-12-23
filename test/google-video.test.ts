@@ -310,17 +310,29 @@ describe("Google video: resumeVideo", () => {
   });
 });
 
+describe("Google video: the request that starts a job", () => {
+  const retry = { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 2 };
+
+  for (const status of [500, 503]) {
+    it(`is not sent again after a ${status}: the video may have been made`, async () => {
+      const m = recordingFetch(jsonAnswer({ error: { code: status, message: "later" } }, status), jsonAnswer(inline()));
+      const err = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry }).catch((e) => e);
+      expect([err.status, m.calls.length]).toEqual([status, 1]);
+    });
+  }
+});
+
 describe("Google video: a reply that is not an object", () => {
   const retry = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
 
   for (const body of ["null", "[]", '"oops"']) {
-    it(`${body} from the create call is a retryable ProviderError, tried again like a 502`, async () => {
+    it(`${body} from the create call is a retryable ProviderError, and the job is not asked for twice`, async () => {
       const m = recordingFetch(() => new Response(body, { status: 200 }));
       const err = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry }).catch((e) => e);
       expect(err).toBeInstanceOf(ProviderError);
       expect(err.retryable).toBe(true);
       expect(err.message).toContain("cannot be used");
-      expect(m.calls).toHaveLength(2);
+      expect(m.calls).toHaveLength(1);
     });
   }
 

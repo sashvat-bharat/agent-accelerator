@@ -50,7 +50,7 @@ Every cap below is off by default, so a run never stops because of a limit you d
 | Setting | Caps |
 |---|---|
 | `maxTurns` | Model and tool turns in one run. |
-| `limits.deadlineMs` | Wall-clock time of one run. |
+| `limits.deadlineMs` | Wall-clock time of one run. A model call or tool still running then is cancelled (a tool sees `ctx.signal` abort) and the run fails with `BudgetExceededError`. |
 | `limits.maxToolCallsPerRun` | Tool calls in one run. |
 | `limits.maxTotalTokens` | Tokens in one run, its workers' included. Checked after every model call and every tool batch, so workers that pass it stop the run before another model call. |
 | `budget` | One piece of work of this agent: a run, the sub-agents it starts and the turns that read their answers. |
@@ -97,7 +97,7 @@ These are the only limits that are on by default. They are not budgets. They mak
 
 | Option | Default | What it waits for |
 |---|---|---|
-| `limits.requestTimeoutMs` | 300,000 (300 s) | One provider call. For `run()` it is the whole call. For a stream it is the time to open the stream. |
+| `limits.requestTimeoutMs` | 300,000 (300 s) | One provider call. For `run()` it is the whole call, retries included: the request is cancelled and nothing more is sent. For a stream it is the time to open the stream. |
 | `limits.firstByteTimeoutMs` | 120,000 (120 s) | Streaming only: how long the stream may take to start. |
 | `limits.streamIdleTimeoutMs` | 300,000 (300 s) | Streaming only: the longest silence between two events. |
 
@@ -126,7 +126,7 @@ There are two layers.
 
 **`retry`** retries one provider call.
 
-- It retries transient failures: HTTP 408, 425, 429, 500, 502, 503 and 504, network error codes, a request that outlived `limits.requestTimeoutMs` (a `TimeoutError`; the provider may still bill the attempt that timed out), a reply that cannot be used (HTTP 200 with an empty object, a list or no `choices`), an error sent inside a reply or a stream whose code is a status number or names a temporary failure (`rate_limit_exceeded`, `resource_exhausted`, `unavailable`, `overloaded`, `internal`, `server_error`, `gateway_timeout`, `deadline_exceeded`, in any case), `finish_reason: "error"` (counted as a 502), and `transient` or `retryable` flags. It never looks at message text. Your own abort is never retried.
+- It retries transient failures: HTTP 408, 425, 429, 500, 502, 503 and 504, network error codes, a request that outlived its `timeoutMs` (a `TimeoutError`; the provider may still bill the attempt that timed out; on `run()` the time limit covers the whole call, so `runRetries` tries it again instead), a reply that cannot be used (HTTP 200 with an empty object, a list or no `choices`), an error sent inside a reply or a stream whose code is a status number or names a temporary failure (`rate_limit_exceeded`, `resource_exhausted`, `unavailable`, `overloaded`, `internal`, `server_error`, `gateway_timeout`, `deadline_exceeded`, in any case), `finish_reason: "error"` (counted as a 502), and `transient` or `retryable` flags. It never looks at message text. Your own abort is never retried.
 - `Retry-After` is honored within `budgetMs`. Streams are retried only before the first byte.
 - On Anthropic, 529 (overloaded) is retried too. The monthly spend-cap 429 (`enforced_spend_limit_reached`, no `Retry-After`) never is.
 - On OpenRouter, a 402 from the in-flight spending budget (`limit_source: openrouter_in_flight_budget`) is retried, for chat and for the one-call functions (images, embeddings, decisions, video). A 402 for missing credits is not.
@@ -135,7 +135,8 @@ There are two layers.
 
 - It applies when a run failed for a transient reason after `retry` gave up: the provider is down, a timeout, a cut stream.
 - The run continues from where it stopped, after 5 s, 15 s, 45 s and then 60 s. Each retry emits `agent.run_retry`.
-- The prompt is not added again, and finished tool calls are not repeated. Messages steered into the run stay. The final response includes the failed attempts' tool calls and usage.
+- The prompt is not added again, and finished tool calls are not repeated. Messages steered into the run stay. The final response includes the failed attempts' tool calls and usage, and so does `err.partial` when the last attempt fails too.
+- The run limits (`maxTurns`, `deadlineMs`, `maxToolCallsPerRun`, `maxTotalTokens`) hold over all the attempts together. A request that failed is not a turn. When no turn is left, the run is not retried.
 - The agent stays busy meanwhile, so queued prompts wait. `interrupt()` or a signal ends the wait.
 - Never retried: aborts, HTTP 400, 401, 403 and 404, bad config or input, budgets and limits.
 - It works for `run()` and queued runs, not for `stream()`.

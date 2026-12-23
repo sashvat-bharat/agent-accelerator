@@ -30,6 +30,18 @@ export function isRetryableRun(error: unknown): boolean {
   return isTransientError(error);
 }
 
+/**
+ * True for a failure that proves the provider started nothing: it refused the request as too much (429, or OpenRouter's
+ * in-flight 402) or the connection was never made. Only then may a request that creates a paid job be sent again.
+ */
+export function startedNothing(error: unknown): boolean {
+  const err = (error ?? {}) as Record<string, unknown>;
+  const status = Number(err["status"] ?? err["statusCode"]);
+  if (status === 429 || status === 402) return true; // a 402 is retried at all only when it is marked so
+  const code = String(err["providerCode"] ?? err["code"] ?? "").toUpperCase();
+  return ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(code);
+}
+
 /** The server's wait hint in ms from `retryAfterMs` or a Retry-After header, capped at 60 s; in: withRetries, out: ms or undefined. */
 export function readRetryAfterMs(error: unknown): number | undefined {
   const err = error as Record<string, unknown>;
@@ -80,6 +92,8 @@ export async function withRetries<T>(
     label?: { providerId?: string; modelId?: string };
     retryBudgetMs?: number;
     baseDelayMs?: number;
+    /** A further condition on a transient failure: it is retried only when this holds too. */
+    only?: (error: unknown) => boolean;
   }
 ): Promise<T> {
   const maxRetries = options?.maxRetries ?? 2;
@@ -99,7 +113,7 @@ export async function withRetries<T>(
       return await fn();
     } catch (error) {
       if (options?.signal?.aborted || isAbortError(error)) throw error;
-      if (attempt >= maxRetries || !isTransientError(error)) fail(error);
+      if (attempt >= maxRetries || !isTransientError(error) || options?.only?.(error) === false) fail(error);
       if (Date.now() - started >= budgetMs) fail(error);
       const retryAfter = readRetryAfterMs(error);
       const backoff = Math.min(maxDelay, baseDelay * 2 ** attempt + Math.random() * 100);

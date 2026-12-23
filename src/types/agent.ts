@@ -341,6 +341,7 @@ export interface InterruptedRun {
 /** Per-request + run limits. */
 export interface AgentRunLimits {
   maxTurns?: number;
+  /** Wall-clock time of one run; what is still running then is cancelled and the run fails with `BudgetExceededError`. */
   deadlineMs?: number;
   maxTotalTokens?: number;
   maxToolCallsPerRun?: number;

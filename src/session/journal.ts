@@ -7,13 +7,15 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Message, ContentPart } from "../types/message.ts";
 import { writeFileDurable } from "../utils/durable.ts";
 import {
   JOURNAL_FILE,
   buildSessionData,
   embeddedMedia,
+  mediaFileName,
+  ownMediaRef,
   quarantineIfCorrupt,
   serializeSession,
   stripRedundantRawArguments,
@@ -228,7 +230,7 @@ export class SessionJournal {
     return true;
   }
 
-  // Deletes the journal's own media files that the state just written no longer names (pictures of messages that a reset, a rollback, an import or an edit removed), keeping any file whose name appears in it, whatever the path form; files of `saveSessionDir` (numbered) are left alone; in: snapshot, with the new session.json and journal header, out: files removed from media/.
+  // Deletes the journal's own media files that the state just written no longer names (pictures of messages that a reset, a rollback, an import or an edit removed), keeping any file whose name appears in it, whatever the path form; the numbered files of saves before 1.7.5 are left alone; in: snapshot, with the new session.json and journal header, out: files removed from media/.
   private removeUnusedMedia(written: string): void {
     const mediaDir = path.join(this.dir, "media");
     let files: string[];
@@ -314,8 +316,13 @@ export class SessionJournal {
       let changed = false;
       const content = (slim.content as ContentPart[]).map((part) => {
         const found = embeddedMedia(part);
-        if (!found) return part;
-        const file = `${found.key}-h${createHash("sha256").update(found.bytes).digest("hex").slice(0, 16)}.${found.ext}`;
+        if (!found) {
+          const own = ownMediaRef(part, this.dir);
+          if (!own) return part;
+          changed = true;
+          return { ...part, [own.key]: own.ref } as ContentPart;
+        }
+        const file = mediaFileName(found);
         const dest = path.join(this.dir, "media", file);
         if (!fs.existsSync(dest)) writeFileDurable(dest, found.bytes, { backup: false });
         changed = true;
