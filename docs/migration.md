@@ -24,6 +24,7 @@
 - A `run()` or `stream()` made right after an answer now goes behind the prompts already waiting. Before, it could start first, ahead of queued prompts, late steers and `interrupt` messages.
 - `limits.deadlineMs` now stops a model call or tool that is still running, and the run fails with `BudgetExceededError`. Before, it was checked only between turns, so a slow call ran past it and could still succeed.
 - `workers.cancel()` on a sub-agent whose own run has just ended now cancels it: the task is saved as cancelled and nothing is delivered. Before, it was recorded as completed and woke the main agent.
+- Two `workers.message()` calls made at once to a worker that is not loaded now start one task and refuse the other with a `ValidationError`; before, both ran and one conversation was lost. A `spawn()` or `message()` overtaken by `close()` now fails instead of starting a paid model call.
 
 ## Upgrading to 1.7.0
 

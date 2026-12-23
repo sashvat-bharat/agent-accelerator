@@ -286,6 +286,8 @@ export class WorkerRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly completionListeners = new Set<(event: WorkerCompletionEvent) => void>();
   private recoveryPromise?: Promise<void>;
+  /** True once the parent let go of these workers (close, or a move to another session): nothing starts after that. */
+  private released = false;
 
   constructor(private readonly parent: Agent) {
     this.load();
@@ -763,6 +765,7 @@ export class WorkerRegistry {
 
   // Closes every live worker agent (their sessions stay saved), cancelling active background runs first; in: parent.close() and leaveSession, out: no live worker agents.
   closeLive(): void {
+    this.released = true;
     for (const entry of this.entries.values()) this.letGo(entry);
   }
 
@@ -1005,8 +1008,8 @@ export class WorkerRegistry {
     key: string | undefined,
     opts: WorkerCallOptions
   ): Promise<WorkerLaunch> {
-    if (entry.busy && entry.active) {
-      if (this.isReplay(entry, key, text)) {
+    if (entry.busy) {
+      if (entry.active && this.isReplay(entry, key, text)) {
         return {
           id: entry.meta.id,
           taskId: entry.active.taskId,
@@ -1018,13 +1021,35 @@ export class WorkerRegistry {
           text: `[worker ${entry.meta.id}] running in background (task ${entry.active.taskId}).`,
         };
       }
+      const task = entry.active ? ` with task "${entry.active.taskId}"` : " starting a task";
       throw new ValidationError(
-        `Worker "${entry.meta.id}" is busy with task "${entry.active.taskId}"; use steer() to redirect it or wait for it to finish.`
+        `Worker "${entry.meta.id}" is busy${task}; use steer() to redirect it or wait for it to finish.`
       );
     }
 
+    entry.busy = true; // claimed before the first await, so a second call sees it
+    try {
+      return await this.startTask(entry, text, key, opts);
+    } finally {
+      if (!entry.active) entry.busy = false;
+    }
+  }
+
+  // Builds the worker's Agent if it is not live and starts `text` on it, or answers a crash replay from its history; in: launch, which holds the worker busy, out: WorkerLaunch.
+  private async startTask(
+    entry: Entry,
+    text: string,
+    key: string | undefined,
+    opts: WorkerCallOptions
+  ): Promise<WorkerLaunch> {
     const { meta } = entry;
     const agent = (entry.agent ??= await this.build(entry));
+    // The parent may have been closed, or have let go of this worker, while it was being built.
+    if (this.released || this.parent.isClosed || meta.status !== "open") {
+      this.letGo(entry);
+      this.assertParentOpen();
+      throw new ValidationError(`Worker "${meta.id}" is closed. Spawn a new worker instead.`);
+    }
     const replayed =
       this.isReplay(entry, key, text) && meta.last !== undefined ? agent.runMarks[meta.last.marks] : undefined;
     const runIds = this.parent.runLineage();
