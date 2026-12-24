@@ -855,6 +855,20 @@ const ANTHROPIC_DROPPED_KEYWORDS = [
   "maxProperties",
 ] as const;
 
+/** True when the schema holds a map: an object with free keys (`additionalProperties`, no `properties`). Anthropic's grammar closes every object, so a map could only come back empty. */
+export function hasOpenMap(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasOpenMap);
+  if (!isRecord(node)) return false;
+  const extra = node["additionalProperties"];
+  const properties = node["properties"];
+  const named = isRecord(properties) && Object.keys(properties).length > 0;
+  if (!named && (extra === true || isRecord(extra))) return true;
+  const groups = [node["properties"], node["$defs"], node["definitions"]].flatMap((g) =>
+    isRecord(g) ? Object.values(g) : []
+  );
+  return hasOpenMap([...groups, node["items"], node["anyOf"], node["allOf"], node["oneOf"], node["prefixItems"]]);
+}
+
 // Rewrites one JSON Schema node (and its children) into Anthropic's strict subset: objects closed with additionalProperties:false, unsupported constraints moved into the description; in: mapOutputToAnthropic and strict tool schemas, out: the cleaned copy.
 function cleanSchemaForAnthropic(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(cleanSchemaForAnthropic);

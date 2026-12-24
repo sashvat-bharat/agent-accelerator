@@ -79,6 +79,7 @@ import { getModelFromCatalog, getModelsForProvider, createGenericModelSpec } fro
 import { modelSupportsStructuredOutput } from "../models/catalog.ts";
 import {
   anthropicSchema,
+  hasOpenMap,
   mapThinkingLevelToAnthropic,
   mapServiceTierToAnthropic,
   mapToolChoiceToAnthropic,
@@ -225,11 +226,22 @@ function toAnthropicTools(tools?: StandardToolDeclaration[]): Array<Record<strin
   if (!tools || tools.length === 0) return undefined;
   return tools.map((t) => {
     const params = (t.parameters || { type: "object", properties: {} }) as Record<string, unknown>;
+    // The grammar of a strict tool cannot express a map, so such a tool is sent without it.
+    const open = t.strict === true && hasOpenMap(params);
+    if (open) {
+      emitProviderWarning({
+        provider: "anthropic",
+        capability: "strict tools",
+        requested: t.name,
+        reason: "its parameters hold a map (free keys), which the strict grammar would force to be empty.",
+        fallback: "the tool is sent without strict; its arguments are still validated by the SDK",
+      });
+    }
     return {
       name: t.name,
       ...(t.description ? { description: t.description } : {}),
-      input_schema: t.strict === true ? anthropicSchema(params) : params,
-      ...(t.strict !== undefined ? { strict: t.strict } : {}),
+      input_schema: t.strict === true && !open ? anthropicSchema(params) : params,
+      ...(t.strict !== undefined && !open ? { strict: t.strict } : {}),
     };
   });
 }
@@ -611,15 +623,17 @@ export class AnthropicMessagesProvider implements Provider {
       outputSpec = undefined; // an invalid output shape already failed at Agent construction
     }
     let outputEmulated = false;
-    if (outputSpec && !modelSupportsStructuredOutput("anthropic", modelId)) {
+    const openMap = !!outputSpec && hasOpenMap(outputSpec.schema);
+    if (outputSpec && (openMap || !modelSupportsStructuredOutput("anthropic", modelId))) {
       outputEmulated = true;
       system = augmentSystemPromptWithStructuredOutput(system, outputSpec, options?.prompts?.structuredOutput);
       emitProviderWarning({
         provider: "anthropic",
         capability: "structured output",
         requested: `${outputSpec.name} (${ref})`,
-        reason:
-          "the catalog reports structured_output: false for this model, so native output_config.format is unsupported.",
+        reason: openMap
+          ? "the schema holds a map (free keys), which the native grammar would force to be empty."
+          : "the catalog reports structured_output: false for this model, so native output_config.format is unsupported.",
         fallback: "emulated JSON instruction + client validation (no output_config.format is sent)",
       });
     }
