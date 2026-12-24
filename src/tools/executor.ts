@@ -762,12 +762,13 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     let executionStartTime = startTime;
     // Set by `ctx.stop(reason)`: the call's result becomes the reason and the run ends after this batch.
     let stopReason: string | undefined;
+    const charLimit = resultCharLimit(toolDef);
     const stoppedResult = (): ToolResultRecord => {
       trace("call_stopped", "warn", { reason: stopReason, attempts, durationMs: elapsedMs(executionStartTime) });
       return {
         id: call.id,
         name: resolved.name,
-        result: stopReason,
+        result: truncateResultString(stopReason ?? "", charLimit),
         isError: false,
         stopped: true,
         durationMs: elapsedMs(executionStartTime),
@@ -806,7 +807,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           return {
             id: call.id,
             name: resolved.name,
-            result: `Blocked: ${reason}`,
+            result: truncateResultString(`Blocked: ${reason}`, charLimit),
             isError: true,
             durationMs: elapsedMs(startTime),
             timing: buildTiming("blocked"),
@@ -861,9 +862,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
               ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
               : typeof callArguments;
           const expectedParams = expectedParameters(toolDef);
-          const detail = parseRes.error.message;
+          const detail = truncateResultString(parseRes.error.message, Math.min(2000, charLimit));
           const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
-          trace("call_blocked", "warn", { reason: "schema_validation", detail: parseRes.error.message });
+          trace("call_blocked", "warn", { reason: "schema_validation", detail: detail });
           return {
             id: call.id,
             name: call.name,
@@ -1023,7 +1024,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       }
       // Nested error stacks / absolute paths never reach model context.
       let safeResult = scrubErrors(toJsonSafe(rawResult));
-      const charLimit = resultCharLimit(toolDef);
       if (typeof safeResult === "string") {
         safeResult = truncateResultString(safeResult, charLimit);
       } else {
@@ -1067,6 +1067,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       } else {
         message = sanitizeErrorMessage(err?.message || String(err));
       }
+      message = truncateResultString(message, charLimit);
       const details = {
         ...(typeof redactError === "function"
           ? {}
@@ -1126,6 +1127,16 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       const afterStartMono = monotonicNowMs();
       result = await applyAfterTool(hooks.afterTool, call, result, hookCtx);
       const afterToolHookMs = elapsedSince(afterStartMono);
+      const resolvedDef = resolveTool(tools, call.name).definition;
+      const limit = resolvedDef ? resultCharLimit(resolvedDef) : DEFAULT_MAX_RESULT_CHARS;
+      if (!isSubagentResult(result.result)) {
+        if (typeof result.result === "string") {
+          result.result = truncateResultString(result.result, limit);
+        } else {
+          const json = JSON.stringify(result.result);
+          if (typeof json === "string" && json.length > limit) result.result = truncateResultString(json, limit);
+        }
+      }
       if (result.timing) {
         result.timing = {
           ...result.timing,
