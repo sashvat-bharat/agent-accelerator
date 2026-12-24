@@ -228,22 +228,21 @@ function truncateResultString(value: string, limit: number): string {
 /**
  * Scrubs Error-shaped values ANYWHERE in a JSON-safe tool result before it
  * reaches model context: `stack` is dropped (stack frames carry absolute
- * server paths) and `message` is passed through {@link sanitizeErrorMessage}
+ * server paths) and every string inside an error object (including nested
+ * `path`, `url`, `cause`, ...) is passed through {@link sanitizeErrorMessage}
  * (credentials in URLs, absolute paths). Non-error data is untouched.
  */
-function scrubErrors(value: unknown, depth = 0): unknown {
+function scrubErrors(value: unknown, depth = 0, inError = false): unknown {
+  if (typeof value === "string") return inError ? sanitizeErrorMessage(value) : value;
   if (!value || typeof value !== "object" || depth > 32) return value;
-  if (Array.isArray(value)) return value.map((v) => scrubErrors(v, depth + 1));
+  if (Array.isArray(value)) return value.map((v) => scrubErrors(v, depth + 1, inError));
   const record = value as Record<string, unknown>;
   const errorShaped = typeof record.name === "string" && typeof record.message === "string" && "stack" in record;
+  const scrubStrings = inError || errorShaped;
   const out: Record<string, unknown> = {};
   for (const [key, v] of Object.entries(record)) {
     if (errorShaped && key === "stack") continue;
-    if (errorShaped && key === "message" && typeof v === "string") {
-      out[key] = sanitizeErrorMessage(v);
-      continue;
-    }
-    setOwn(out, key, scrubErrors(v, depth + 1));
+    setOwn(out, key, scrubErrors(v, depth + 1, scrubStrings));
   }
   return out;
 }
