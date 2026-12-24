@@ -2,6 +2,39 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.0
+
+1.8.0 adds background tools and fixes more bugs, most of them about what reaches the model: server-side chains, reasoning, inputs a model cannot read and half answers. No name is removed or renamed.
+
+A few changes show in a running program. Check these before you upgrade:
+
+- Claude and OpenAI are sent the reasoning of earlier turns, so input token counts are higher and a `maxTotalTokens` limit or a `budget` may stop work sooner.
+- On OpenRouter and compatible endpoints, a stream cut half way now fails instead of returning the half answer.
+- A prompt the SDK refuses is taken out of the history, and `stream()` reports a failure after the rollback.
+- Media of earlier turns that a model cannot read is sent as a note, where the call used to fail.
+- With Claude, a schema with a map is asked for in the prompt, or its tool is sent without `strict`.
+
+All the changes:
+
+- New: `tool({ background: true })`. The call answers "started" at once and the result arrives later, as a sub-agent's does. `onWake`'s `info.kind` gains `"tool"`, and three prompts are added: `backgroundStarted`, `backgroundFinished`, `backgroundFailed`. Saved sessions keep these calls in `background/` as tasks of kind `"tool"`, so they survive a restart. `agent.backgroundTools` lists and cancels the running ones (type `BackgroundToolCall`). See [Background tools](guides/tools.md#background-tools).
+- A background task whose record cannot be written (disk full, a damaged or deleted file) still delivers its answer, and reports `session.background_write_failed`. Before, the answer was lost, `wait()` threw and the process could exit on an unhandled rejection.
+- After a crash, a sub-agent's task that had not started now starts afresh. Before, it could be answered with the sub-agent's previous answer. Saved task records gain a `priorRunId` field.
+- With `stateless: true` and sub-agents, the turn that reports an answer now sees the conversation of the run that started the sub-agent. Before, the model got the answer without the question.
+- A sub-agent run that cannot start (for example, its model is no longer on your list) is now a failed task. Before, the sub-agent stayed busy for good, and waiting for it froze the process.
+- A `ModelProvider.*` result used as `dynamicSubagents.model` or as a sub-agent's `model` now keeps its key, address and thinking level. Before, workers lost them and failed with a missing address. A helper with its own address no longer gets the main agent's key or headers, even when both name the same provider.
+- Sub-agents written as data now have the main agent's `maxTurns` and `serviceTier`, as dynamic workers do. Before, they had unlimited turns and the default tier.
+- On Google, a reply that comes back `failed`, or a turn cut short right after you switched from another provider, no longer leaves the conversation chained to the wrong turn.
+- On Google, a reply that the history does not get (an empty one, or one that passed a budget or token limit) no longer stays the end of the chain. Before, the next run sent tool results Google had already answered.
+- Two `Agent`s with the same `sessionId` no longer share one Google conversation, and closing or resetting one no longer clears the other's. A new `Agent` on a `sessionId` another one used sends its history once, instead of continuing the old chain.
+- With Claude, map fields (`z.record`, an object with free keys) in structured output or strict tools are no longer forced empty. The output is asked for in the prompt, or the tool is sent without `strict`, with a `provider_warning`.
+- With Claude and OpenAI, the reasoning of earlier turns is now sent back, and a `steer` or a background wake no longer drops the running tool loop's reasoning. Input token counts are higher than before (mostly cache reads). `providerSteps` in saved history gains a `prefix` field with Claude.
+- OpenAI now gets local files and bytes as `file_data` with a `filename` (`file.pdf` when the part has none), not as a data URL in `file_url`, which has a length limit.
+- A prompt the SDK refuses before any request (a `ValidationError`, for example a video the model cannot read) is no longer left in the history, where it failed every later run. `onFailure: "keep"` leaves it.
+- `stream()` reports a failure after `onFailure` has been applied. Before, you could get the error first, and a run started at once could be undone by the rollback.
+- You can switch to a model that reads less in the same conversation. Images, audio, video and documents of turns already answered are sent as a short note (the `mediaOmitted` prompt) to a model that cannot read them; the history keeps them. Such a part in a new prompt is still refused.
+- On OpenRouter and compatible endpoints, a stream that stops half way, with no `finish_reason`, usage or `[DONE]`, now fails as a retryable `incomplete_stream`. Before, the half answer was returned as a finished one.
+- On compatible endpoints, an `error` sent as plain text is now reported, in a stream and in a whole reply.
+
 ## Upgrading to 1.7.5
 
 1.7.5 fixes more bugs, most of them about wrong or doubled charges, lost history and sessions that share one `Agent`. No public name, option or file format changes.

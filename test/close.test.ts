@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Agent, telemetryBus, ValidationError } from "../src/index.ts";
 import { sessionDirFor } from "../src/session/store.ts";
-import { lastProviderFor } from "../src/providers.ts";
+import { lastProviderFor, providerStateKey } from "../src/providers.ts";
 import { getScheduler, resetSchedulers } from "../src/scheduler/scheduler.ts";
 import { resetTelemetryFile } from "../src/telemetry-file.ts";
 
@@ -124,9 +124,10 @@ describe("agent.close()", () => {
       const a = google();
       await a.run("one");
       await a.run("in a named session", { sessionId: "n1" });
-      expect([lastProviderFor("g1"), lastProviderFor("n1")]).toEqual(["google", "google"]);
+      const state = () => ["g1", "n1"].map((id) => lastProviderFor(providerStateKey(id, a.stateOwner)));
+      expect(state()).toEqual(["google", "google"]);
       a.close();
-      expect([lastProviderFor("g1"), lastProviderFor("n1")]).toEqual([undefined, undefined]); // routing, named sessions too
+      expect(state()).toEqual([undefined, undefined]); // routing, named sessions too
       await google().run("two");
       expect(codes).not.toContain("interaction_history_shrink"); // the old agent's Google totals are gone too
     } finally {

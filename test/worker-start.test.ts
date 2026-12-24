@@ -104,3 +104,51 @@ describe("closing while a fixed sub-agent is working", () => {
     await again.close();
   });
 });
+
+describe("reopening a session right after closing it", () => {
+  it("does not resume the task close() cancelled, so waiting for sub-agents ends cleanly", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-start-"));
+    dirs.push(dir);
+    const faux = fauxProvider([() => new Promise<string>((resolve) => setTimeout(() => resolve("late"), 30))], {
+      repeatLast: true,
+    });
+    const make = () =>
+      new Agent({ ...faux.config, sessionId: "lead", persist: { dir }, dynamicSubagents: { model: faux.config.model } });
+    const first = make();
+    await first.workers.spawn({ name: "w", task: "go" }, { wake: true });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    first.close();
+    const again = make(); // before the cancelled run has settled
+    await again.waitForIdle();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(faux.calls).toHaveLength(1);
+    expect(BackgroundTaskStore.forSession(dir, "lead").list().map((t) => t.status)).toEqual(["cancelled"]);
+    await again.close();
+  });
+});
+
+describe("a worker whose run cannot even start", () => {
+  it("fails that task and stays usable, instead of staying busy for ever", async () => {
+    const { faux, make } = setup();
+    const agent = make();
+    const { id } = await agent.workers.spawn({ name: "w", task: "one" });
+    await agent.workers.wait(id);
+    // As when the model list changes under an already built worker: stream() throws at once.
+    const original = Agent.prototype.stream;
+    Agent.prototype.stream = function (this: Agent, ...args: Parameters<Agent["stream"]>) {
+      if (this.name === "w") throw new ValidationError("that model is gone");
+      return original.apply(this, args);
+    };
+    try {
+      await agent.workers.message(id, "two");
+      const replies = await agent.workers.waitAll();
+      expect(replies.at(-1)?.error).toContain("that model is gone");
+    } finally {
+      Agent.prototype.stream = original;
+    }
+    await agent.workers.message(id, "three");
+    expect((await agent.workers.wait(id)).text).toBe("re: three");
+    expect(faux.calls).toHaveLength(2);
+    await agent.close();
+  });
+});

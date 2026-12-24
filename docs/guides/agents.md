@@ -76,7 +76,7 @@ try {
 
 ## One-shot agents
 
-`stateless: true` clears the conversation around every run. Use it for a judge or a classifier that should never see earlier messages.
+`stateless: true` clears the conversation around every run. Use it for a judge or a classifier that should never see earlier messages. With sub-agents, the turn that reports a sub-agent's answer still sees the run that started it; no other run's messages.
 
 ## Get JSON back
 

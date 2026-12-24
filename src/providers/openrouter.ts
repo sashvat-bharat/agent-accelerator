@@ -55,7 +55,7 @@ import { normalizeMediaInput } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { ConfigError, isAbortError, abortError } from "../types/errors.ts";
 import { DEFAULT_PROMPTS } from "../prompts/prompts.ts";
 import {
@@ -917,7 +917,10 @@ export class OpenRouterChatCompletionsProvider implements Provider {
             "[Agent Accelerator] Missing OpenRouter API key. Set OPENROUTER_API_KEY or pass apiKey."
           );
         }
-        assertModalitiesSupported(context, "openrouter", clean);
+        context = readableContext(context, "openrouter", clean, {
+          note: options?.prompts?.mediaOmitted,
+          check: (fresh) => assertModalitiesSupported(fresh, "openrouter", clean),
+        });
         const baseUrl = resolveBaseUrl(options);
         const url = `${baseUrl}/chat/completions`;
         const sessionId = options?.sessionId;
@@ -980,6 +983,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
         let finishReason = "stop";
         let sawFinishReason = false;
         let sawUsage = false;
+        let sawDone = false;
         let refusalSeen = false;
         let badFrames = 0;
         let responseId: string | undefined;
@@ -987,6 +991,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
         const handleMessage = (data: string): void => {
           if (!data) return;
           if (data === "[DONE]") {
+            sawDone = true;
             sawFinishReason = sawFinishReason || completedBody !== undefined || sawUsage;
             return;
           }
@@ -1092,7 +1097,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
 
         // Did the stream really end? Read before the tool-call and refusal overrides below, which also set sawFinishReason.
         const hasTerminal = completedBody !== undefined || sawFinishReason || sawUsage;
-        noteProviderTurn(sessionId, "openrouter");
+        noteProviderTurn(options?.stateKey ?? sessionId, "openrouter");
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;
@@ -1110,6 +1115,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
           hasTerminal,
           empty: !text && !cleanThinking && toolCalls.length === 0,
           unfinishedCall: hasUnfinishedToolCall(calls.values(), toolCalls),
+          cut: !sawDone,
         });
         if (incomplete) {
           eventStream.fail(incomplete);

@@ -703,7 +703,7 @@ describe("OpenAI reasoning replay (current tool loop)", () => {
     expect(input.filter((i: any) => i.type === "function_call").length).toBe(1); // not rebuilt a second time
   });
 
-  it("does not replay the reasoning of a finished turn", async () => {
+  it("replays an earlier turn's reasoning too, but never reasoning with nothing after it", async () => {
     const bodies = capture();
     const finished = { role: "assistant" as const, content: "It is sunny.", providerSteps: { provider: "openai", steps: [REASONING] } };
     await new OpenAIResponsesProvider().generate(
@@ -711,8 +711,10 @@ describe("OpenAI reasoning replay (current tool loop)", () => {
       { messages: [user("Weather?"), assistant([REASONING, CALL]), toolResult, finished, user("And tomorrow?")] },
       { apiKey: "k" }
     );
-    expect(bodies[0].input.some((i: any) => i.type === "reasoning")).toBe(false);
-    expect(bodies[0].input.filter((i: any) => i.type === "function_call").length).toBe(1); // rebuilt from the stored call
+    const input = bodies[0].input;
+    expect(input.filter((i: any) => i.type === "reasoning")).toEqual([REASONING]); // the tool turn's, not the lone one
+    expect(input.filter((i: any) => i.type === "function_call").length).toBe(1); // not rebuilt a second time
+    expect(JSON.stringify(input)).toContain("It is sunny."); // rebuilt from its text
   });
 
   it("ignores steps stored by another provider and rebuilds the call", async () => {
@@ -935,5 +937,28 @@ describe("OpenAI tool-call ids from any provider (audit)", () => {
       expect(i).toMatch(/^[a-zA-Z0-9_-]+$/);
     }
     for (const c of calls) expect(c.id.startsWith("fc_")).toBe(true);
+  });
+});
+
+describe("OpenAI: a file that is not a web link", () => {
+  const block = async (part: Record<string, unknown>) => {
+    let sent: any;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return Response.json(TEXT_RESPONSE);
+    }) as unknown as typeof globalThis.fetch;
+    await new OpenAIResponsesProvider().generate(
+      "gpt-5.5",
+      { messages: [{ role: "user", content: [part as never] }] },
+      { apiKey: "k", fetch }
+    );
+    return sent.input[0].content[0];
+  };
+
+  it("travels as file_data with a name: file_url is for web links, and has a length limit", async () => {
+    const bytes = new TextEncoder().encode("%PDF-1.4");
+    const sent = await block({ type: "file", file: bytes, mimeType: "application/pdf" });
+    expect(sent).toEqual({ type: "input_file", filename: "file.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" });
+    expect((await block({ type: "file", file: bytes, mimeType: "text/plain", filename: "notes.txt" })).filename).toBe("notes.txt");
   });
 });

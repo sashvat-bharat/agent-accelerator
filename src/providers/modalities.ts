@@ -1,6 +1,7 @@
 // Pre-flight checks of a request's input parts against the model's catalog modalities. They run before any network call,
 // in the adapters, so `utils/` never has to import the catalog.
-import type { ProviderContext } from "../types/message.ts";
+import type { ContentPart, Message, ProviderContext } from "../types/message.ts";
+import { DEFAULT_PROMPTS, fillPrompt } from "../prompts/prompts.ts";
 import { getModelFromCatalog } from "../models/catalog.ts";
 import { ValidationError } from "../types/errors.ts";
 import { dig, displayModel } from "../utils/errors.ts";
@@ -53,6 +54,15 @@ function collectModalities(parts: unknown[], needed: Set<string>): void {
   }
 }
 
+// The inputs the catalog says a model reads, or undefined for a model it does not know; in: the checks below, out: the list.
+function inputsOf(providerId: string, modelId: string): readonly string[] | undefined {
+  try {
+    return getModelFromCatalog(providerId, modelId)?.modalities?.input;
+  } catch {
+    return undefined; // why: a catalog problem makes the model "unknown", and the call goes ahead.
+  }
+}
+
 /**
  * Fails fast — before any network call — when the catalog knows the model
  * lacks a requested input modality (image/audio/video/document, also inside
@@ -70,12 +80,7 @@ export function assertModalitiesSupported(context: ProviderContext, providerId: 
   // OpenRouter reads a file with the model's native support or its own parser, so the catalog's "pdf" flag never gates a file there.
   if (providerId === "openrouter") needed.delete("pdf");
   if (needed.size === 0) return;
-  let supported: readonly string[] | undefined;
-  try {
-    supported = getModelFromCatalog(providerId, modelId)?.modalities?.input;
-  } catch {
-    return;
-  }
+  const supported = inputsOf(providerId, modelId);
   if (!supported) return;
   const missing = [...needed].filter((k) => !supported.includes(k));
   if (missing.length === 0) return;
@@ -126,4 +131,75 @@ export function assertNoVideoPartsOnResponses(context: ProviderContext, provider
     `[${displayModel(providerId, modelId)}] unsupported video input (the Responses API accepts text/image/file only; supports: ${supported}). Use a video-capable model (e.g. google/gemini-*) or drop the video part.`,
     { provider: providerId, model: modelId }
   );
+}
+
+// The same parts with each one the model cannot read swapped for a note, also inside tool results; in: a message's parts and the test, out: the same array when nothing was swapped.
+function withNotes(
+  parts: ContentPart[],
+  cannotRead: (part: ContentPart) => string | undefined,
+  note: string
+): ContentPart[] {
+  let changed = false;
+  const out = parts.map((part): ContentPart => {
+    if (part.type === "tool_result" && part.parts) {
+      const inner = withNotes(part.parts, cannotRead, note);
+      if (inner === part.parts) return part;
+      changed = true;
+      return { ...part, parts: inner };
+    }
+    const kind = cannotRead(part);
+    if (!kind) return part;
+    changed = true;
+    return { type: "text", text: fillPrompt(note, { kind }) };
+  });
+  return changed ? out : parts;
+}
+
+/**
+ * The context a request can be built from. The new input (the last message, with the tool results right before it) goes to
+ * `check`, which throws for what the model cannot read. In the turns already answered, such media becomes a note instead,
+ * so a switch to a model that reads less does not end the conversation. The history itself is not changed.
+ */
+export function readableContext(
+  context: ProviderContext,
+  providerId: string,
+  modelId: string,
+  options: {
+    check: (newInput: ProviderContext) => void;
+    note?: string;
+    /** Kinds this adapter's wire cannot carry, whatever the model reads. */
+    wire?: ReadonlyArray<"video" | "file">;
+  }
+): ProviderContext {
+  const { messages } = context;
+  let from = Math.max(0, messages.length - 1);
+  while (from > 0 && messages[from - 1]?.role === "tool") from--;
+  options.check({ ...context, messages: messages.slice(from) });
+
+  const supported = inputsOf(providerId, modelId);
+  const wire = new Set<string>(options.wire);
+  // What this part is, when the model or the wire cannot take it; in: one part, out: its kind, or undefined to keep it.
+  const cannotRead = (part: ContentPart): string | undefined => {
+    const kind =
+      part.type === "file"
+        ? needsPdfInput(part)
+          ? "pdf"
+          : "file"
+        : Object.hasOwn(PART_TO_MODALITY, part.type)
+          ? part.type
+          : undefined;
+    if (!kind) return undefined;
+    if (wire.has(part.type)) return kind;
+    if (!supported || kind === "file" || (kind === "pdf" && providerId === "openrouter")) return undefined;
+    return supported.includes(kind as never) ? undefined : kind;
+  };
+  let changed = false;
+  const older = messages.slice(0, from).map((m): Message => {
+    if (!Array.isArray(m.content)) return m;
+    const content = withNotes(m.content, cannotRead, options.note ?? DEFAULT_PROMPTS.mediaOmitted);
+    if (content === m.content) return m;
+    changed = true;
+    return { ...m, content };
+  });
+  return changed ? { ...context, messages: [...older, ...messages.slice(from)] } : context;
 }

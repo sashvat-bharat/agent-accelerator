@@ -1,5 +1,6 @@
 import type { ToolDefinition, ToolCallRecord, ToolResultRecord, ToolExecutionContext } from "../types/tool.ts";
 import type { ToolAttemptTiming, ToolCallStatus, ToolCallTimingTrace } from "../types/timing.ts";
+import { noop } from "../utils/noop.ts";
 import { elapsedSince, monotonicNowMs, roundDurationMs } from "../session/timing.ts";
 import { raceAbort } from "../utils/abort.ts";
 import { makeMediaPart, mediaValueOf } from "../utils/media-part.ts";
@@ -20,6 +21,19 @@ import { TOOL_IDENTITY } from "./tool.ts";
 import { zodToJsonSchema } from "./schema.ts";
 import { isTimerDelay } from "../utils/timer.ts";
 
+/** A `background: true` call that passed its checks and now runs on its own. */
+export interface BackgroundToolTask {
+  /** Its final result, after `afterTool`. */
+  done: Promise<ToolResultRecord>;
+  cancel: (reason: string) => void;
+}
+
+/** Takes over a background call and returns the task id the model is told. */
+export type BackgroundToolLauncher = (
+  call: { id: string; name: string; arguments: unknown },
+  task: BackgroundToolTask
+) => string;
+
 export interface ExecuteToolsOptions {
   tools: Record<string, ToolDefinition>;
   toolCalls: ToolCallRecord[];
@@ -28,7 +42,9 @@ export interface ExecuteToolsOptions {
   signal?: AbortSignal;
   sessionId?: string;
   /** The refusal texts shown to the model (`AgentConfig.prompts`); the shipped ones when unset. */
-  prompts?: Pick<Prompts, "toolTruncatedArguments" | "toolNotFound" | "toolSchemaError">;
+  prompts?: Pick<Prompts, "toolTruncatedArguments" | "toolNotFound" | "toolSchemaError" | "backgroundStarted">;
+  /** Set when this Agent can receive a result later; without it a `background: true` tool runs like any other. */
+  background?: BackgroundToolLauncher;
   /** The agent's `beforeTool` / `afterTool` hooks (see `AgentConfig.hooks`). */
   hooks?: Pick<AgentHooks, "beforeTool" | "afterTool">;
   /** `AgentConfig.fileAccess.roots`: a local path in media a tool returns with `toolContent` must be inside one of them (unset: no check). */
@@ -391,7 +407,7 @@ interface ResolvedTool {
 }
 
 // Finds the tool a call names (exact, then case/format-insensitive), else suggests the closest name; in: runSingle and findToolDefinition, out: ResolvedTool.
-function resolveTool(tools: Record<string, ToolDefinition>, requestedName: string): ResolvedTool {
+export function resolveTool(tools: Record<string, ToolDefinition>, requestedName: string): ResolvedTool {
   const direct = Object.hasOwn(tools, requestedName) ? tools[requestedName] : undefined; // not an inherited member such as `constructor`
   if (direct) return { definition: direct, name: direct.name || requestedName };
 
@@ -658,6 +674,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     hooks,
     fileRoots,
     fetch: fetchImpl,
+    background,
   } = options;
   assertNoToolCollisions(tools);
   const globalSemaphore = new Semaphore(DEFAULT_TOOL_CONCURRENCY);
@@ -667,7 +684,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
   const runSingle = async (
     call: ToolCallRecord,
     log: ToolLogWriter | undefined,
-    callStartMono: number
+    callStartMono: number,
+    signal: AbortSignal | undefined,
+    onItsOwn?: () => void
   ): Promise<ToolResultRecord> => {
     const startTime = nowMs();
     let beforeToolHookMs: number | undefined;
@@ -848,6 +867,13 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           };
         }
         parsedInput = parseRes.data;
+      }
+
+      // A background call goes on by itself from here: it passed its checks, and it gives up its place in the batch.
+      if (onItsOwn) {
+        onItsOwn();
+        releaseGlobal?.();
+        releaseGlobal = undefined;
       }
 
       const configuredTries = integerOption(toolDef.maxAttempts);
@@ -1071,8 +1097,12 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     }
   };
 
-  // Runs one call and reports its result at once; a throwing observer must not fail the run.
-  const runAndReport = async (call: ToolCallRecord): Promise<ToolResultRecord> => {
+  // Runs one call to its result, with its log and the `afterTool` hook; in: runAndReport, out: the result record.
+  const finishCall = async (
+    call: ToolCallRecord,
+    callSignal: AbortSignal | undefined,
+    onItsOwn?: () => void
+  ): Promise<ToolResultRecord> => {
     const callStartMono = monotonicNowMs();
     let log: ToolLogWriter | undefined;
     try {
@@ -1082,7 +1112,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     }
     let result: ToolResultRecord;
     try {
-      result = await runSingle(call, log, callStartMono);
+      result = await runSingle(call, log, callStartMono, callSignal, onItsOwn);
     } finally {
       log?.close();
     }
@@ -1100,6 +1130,54 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         };
       }
     }
+    return result;
+  };
+
+  // Gives a `background: true` call to `background` once its checks passed, answering for it that it started; a call its checks refuse is answered at once; in: runAndReport, out: the record the run goes on with.
+  const startInBackground = async (call: ToolCallRecord, launcher: BackgroundToolLauncher, name: string) => {
+    const controller = new AbortController();
+    const forward = () => controller.abort(signal?.reason); // the run's abort stops the call only until it is on its own
+    if (signal?.aborted) forward();
+    else signal?.addEventListener("abort", forward, { once: true });
+    const startedAt = nowMs();
+    const startMono = monotonicNowMs();
+    let launched: () => void = noop;
+    const onItsOwn = new Promise<undefined>((resolve) => (launched = () => resolve(undefined)));
+    const done = finishCall(call, controller.signal, () => launched());
+    const early = await Promise.race([done, onItsOwn]);
+    signal?.removeEventListener("abort", forward);
+    if (early) return early;
+    const taskId = launcher(
+      { id: call.id, name, arguments: call.arguments },
+      { done, cancel: (reason) => controller.abort(new Error(reason)) }
+    );
+    const durationMs = elapsedSince(startMono);
+    return {
+      id: call.id,
+      name,
+      result: fillPrompt(prompts.backgroundStarted, { tool: name, id: taskId }),
+      isError: false,
+      durationMs,
+      timing: {
+        id: call.id,
+        name,
+        startedAt,
+        endedAt: nowMs(),
+        durationMs,
+        attempts: [],
+        status: "background_started" as const,
+        backgroundTaskId: taskId,
+      },
+    };
+  };
+
+  // Runs one call and reports its result at once; a throwing observer must not fail the run.
+  const runAndReport = async (call: ToolCallRecord): Promise<ToolResultRecord> => {
+    const resolved = background ? resolveTool(tools, call.name) : undefined;
+    const result =
+      background && resolved?.definition?.background === true
+        ? await startInBackground(call, background, resolved.name)
+        : await finishCall(call, signal);
     try {
       onResult?.(result);
     } catch {

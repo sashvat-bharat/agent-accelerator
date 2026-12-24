@@ -60,7 +60,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive, shouldEchoSignature } fr
 import { normalizeMediaInput } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { badReplyError, chatReplyProblem } from "./reply-guard.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
@@ -367,6 +367,24 @@ function assertNoVideoOrFileParts(context: ProviderContext, prefix: string, mode
   throw new ValidationError(message, { provider: prefix, model: modelId });
 }
 
+// The context this adapter can send: the new input checked, older media the model or the wire cannot take noted; in: generate/stream, out: the context to build from.
+function readable(
+  context: ProviderContext,
+  prefix: string,
+  modelId: string,
+  options?: ProviderRequestOptions
+): ProviderContext {
+  return readableContext(context, prefix, modelId, {
+    wire: ["video", "file"],
+    note: options?.prompts?.mediaOmitted,
+    // Refuses what the model or the wire cannot take; in: the new input, out: nothing or a ValidationError.
+    check: (fresh) => {
+      assertModalitiesSupported(fresh, prefix, modelId);
+      assertNoVideoOrFileParts(fresh, prefix, modelId);
+    },
+  });
+}
+
 /** The provider prefix and model id a request is for, named in its input errors. */
 interface ModelRef {
   provider: string;
@@ -583,10 +601,13 @@ function withCompatSignature(sig: string | undefined): {
 
 // Throws a concise error for an HTTP 200 reply that carries only `error`; in: parseResponse, out: a thrown error.
 function throwResponseError(response: ChatResponse, prefix: string, modelId: string): void {
+  const sent: unknown = response.error;
+  const text = typeof sent === "string" ? sent.trim() : ""; // some servers send `error` as plain text
   const message =
-    response.error && typeof response.error.message === "string" && response.error.message
+    text ||
+    (response.error && typeof response.error.message === "string" && response.error.message
       ? response.error.message
-      : "OpenAI-compatible response failed";
+      : "OpenAI-compatible response failed");
   const failure: Record<string, unknown> & Error = new Error(message) as Record<string, unknown> & Error;
   if (response.error?.code !== undefined) failure["code"] = response.error.code;
   const status = errorCodeStatus(response.error?.code); // a rate limit or an overload sent with HTTP 200 is retried
@@ -599,7 +620,7 @@ function readWholeReply(
   reply: { status: number; statusText: string; headers: Record<string, string>; text: string },
   prefix: string,
   modelId: string,
-  sessionId: string | undefined,
+  stateKey: string | undefined,
   startTime: number,
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
@@ -622,7 +643,7 @@ function readWholeReply(
   const response = parsed as ChatResponse; // checked by chatReplyProblem above
   // Stateless turns never establish chains, but the session store still
   // records the turn so other providers' switch detection keeps working.
-  noteProviderTurn(sessionId, prefix);
+  noteProviderTurn(stateKey, prefix);
   return parseResponse(response, prefix, modelId, Date.now() - startTime, {
     request,
     response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: response },
@@ -972,8 +993,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     // Fail fast before any network call when the catalog knows the model
     // lacks the requested modality. Unknown models skip the guard; the
     // endpoint verdict surfaces concisely. Cheap local checks run first.
-    assertModalitiesSupported(context, this.prefix, clean);
-    assertNoVideoOrFileParts(context, this.prefix, clean);
+    context = readable(context, this.prefix, clean, options);
     const baseUrl = this.baseUrl(options, clean);
     const apiKey = this.requireApiKey(baseUrl, options);
     const url = `${baseUrl}/chat/completions`;
@@ -996,7 +1016,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     const doCall = async (): Promise<ProviderGenerateResult> => {
       const res = await this.doFetch(url, body, options, apiKey, sessionId, options?.signal);
       this.throwIfError(res.status, url, res.text, clean, res.headers);
-      return readWholeReply(res, this.prefix, clean, sessionId, startTime, rawRequest);
+      return readWholeReply(res, this.prefix, clean, options?.stateKey ?? sessionId, startTime, rawRequest);
     };
 
     try {
@@ -1026,8 +1046,7 @@ export class OpenAICompatibleChatProvider implements Provider {
 
     (async () => {
       try {
-        assertModalitiesSupported(context, prefix, clean);
-        assertNoVideoOrFileParts(context, prefix, clean);
+        context = readable(context, prefix, clean, options);
         const baseUrl = this.baseUrl(options, clean);
         const apiKey = this.requireApiKey(baseUrl, options);
         const url = `${baseUrl}/chat/completions`;
@@ -1063,7 +1082,7 @@ export class OpenAICompatibleChatProvider implements Provider {
               { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
               prefix,
               clean,
-              sessionId,
+              options?.stateKey ?? sessionId,
               startTime,
               rawRequest
             ),
@@ -1098,6 +1117,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         let finishReason = "stop";
         let sawFinishReason = false;
         let sawUsage = false;
+        let sawDone = false;
         let refusalSeen = false;
         let badFrames = 0;
         let responseId: string | undefined;
@@ -1105,6 +1125,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         const handleMessage = (data: string): void => {
           if (!data) return;
           if (data === "[DONE]") {
+            sawDone = true;
             sawFinishReason = sawFinishReason || completedBody !== undefined || sawUsage;
             return;
           }
@@ -1117,12 +1138,17 @@ export class OpenAICompatibleChatProvider implements Provider {
           }
           // Mid-stream provider error: top-level `error`, HTTP stays 200.
           // Must surface — resolving empty success hides it.
-          const topError = msg["error"] as { message?: string; code?: string | number } | undefined;
-          if (topError && typeof topError === "object") {
+          const sent = msg["error"];
+          const errorText = typeof sent === "string" ? sent.trim() : ""; // some servers send `error` as plain text
+          const topError = (sent && typeof sent === "object" ? sent : errorText ? {} : undefined) as
+            | { message?: string; code?: string | number }
+            | undefined;
+          if (topError) {
             const message =
-              typeof topError.message === "string" && topError.message
+              errorText ||
+              (typeof topError.message === "string" && topError.message
                 ? topError.message
-                : "OpenAI-compatible streaming error";
+                : "OpenAI-compatible streaming error");
             const failure: Record<string, unknown> & Error = new Error(message) as Record<string, unknown> & Error;
             if (topError.code !== undefined) failure["code"] = topError.code;
             const status = errorCodeStatus(topError.code); // a rate limit or an overload in the stream is retried
@@ -1221,7 +1247,7 @@ export class OpenAICompatibleChatProvider implements Provider {
 
         // Did the stream really end? Read before the tool-call and refusal overrides below, which also set sawFinishReason.
         const hasTerminal = completedBody !== undefined || sawFinishReason || sawUsage;
-        noteProviderTurn(sessionId, prefix);
+        noteProviderTurn(options?.stateKey ?? sessionId, prefix);
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;
@@ -1239,6 +1265,7 @@ export class OpenAICompatibleChatProvider implements Provider {
           hasTerminal,
           empty: !text && !cleanThinking && toolCalls.length === 0,
           unfinishedCall: hasUnfinishedToolCall(calls.values(), toolCalls),
+          cut: !sawDone,
         });
         if (incomplete) {
           eventStream.fail(incomplete);

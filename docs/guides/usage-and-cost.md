@@ -151,7 +151,7 @@ await agent.waitForIdle();
 When does the clock run?
 
 - **It starts** when the agent leaves idle: the moment a prompt arrives, not when its model call begins.
-- **It keeps going** after a run that ends with `stop` while a background sub-agent that will report back is still running, or its report has not reached the agent yet, or a prompt is waiting (in the queue, or a steer the run had no turn left to read). The wake turn that writes the answer, and a prompt you send meanwhile, belong to the same task.
+- **It keeps going** after a run that ends with `stop` while a background sub-agent that will report back, or a [background tool](tools.md#background-tools), is still running, or its report has not reached the agent yet, or a prompt is waiting (in the queue, or a steer the run had no turn left to read). The wake turn that writes the answer, and a prompt you send meanwhile, belong to the same task.
 - **It stops** on the run that ends with none of that. That run's `res.timing.work` has `endedAt`, `durationMs` and `waitingMs`. A run that fails or is aborted ends it the same way, so `err.partial.timing.work` carries the time of a failed task.
 - **It also stops when no run is left to end it**, at the moment that happens: the background sub-agents were cancelled (`agent.workers.cancel`), a waiting prompt was dropped (`clearQueue()`) or refused before it started, a wake turn could not start, or the agent was closed (`close()`). Cancelling a sub-agent while a run is busy leaves the decision to that run.
 - **Earlier runs** of the task show the final figure in `agent.timings()` once it is known. A response you already hold is not changed: the acknowledgement run's `work` stays open.

@@ -315,6 +315,7 @@ describe("Anthropic generate: response", () => {
     const res = await provider.generate(MODEL, hi, { apiKey: API_KEY, fetch: api.fn, thinking: { level: "high" } });
     expect(res.thinking).toBe("The user greets me; answer briefly.");
     expect(res.providerSteps).toEqual({
+      prefix: expect.any(String),
       provider: "anthropic",
       steps: [t1, { type: "redacted_thinking", data: expect.any(String) }, { type: "text", text: "Hello!" }],
     });
@@ -845,6 +846,7 @@ describe("Anthropic stream", () => {
     expect(res.thinking).toBe("I need to find the GCD of 1071 and 462 using the Euclidean algorithm.");
     expect(res.usage.thinkingTokens).toBe(100);
     expect(res.providerSteps).toEqual({
+      prefix: expect.any(String),
       provider: "anthropic",
       steps: [
         { type: "thinking", thinking: "I need to find the GCD of 1071 and 462 using the Euclidean algorithm.", signature: "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds" },
@@ -967,5 +969,46 @@ describe("Anthropic stream", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+});
+
+describe("Anthropic: a map in a schema", () => {
+  const map = { type: "object", additionalProperties: { type: "number" } };
+  const schema = { type: "object", properties: { scores: map }, required: ["scores"] };
+  const reply = () => jsonReply(messageObject({ content: [{ type: "text", text: '{"scores":{"a":1}}' }] }));
+  const warnings = async (run: () => Promise<unknown>) => {
+    clearEmittedWarnings();
+    const seen: string[] = [];
+    const off = telemetryBus.onEvent((e) => void (e.code === "provider_warning" && seen.push(e.message)));
+    try {
+      await run();
+    } finally {
+      off();
+    }
+    return seen.join("\n");
+  };
+
+  it("is asked for in the prompt, not in the grammar, which would leave it empty", async () => {
+    const api = anthropicApi([reply()]);
+    const said = await warnings(() =>
+      provider.generate(MODEL, hi, { apiKey: API_KEY, baseUrl: BASE, fetch: api.fn, output: { name: "r", strict: true, schema } })
+    );
+    const body = api.calls[0]!.body;
+    expect(body.output_config).toBeUndefined();
+    expect(JSON.stringify(body.system)).toContain("additionalProperties");
+    expect(said).toContain("map");
+  });
+
+  it("makes a strict tool non-strict, its schema as written", async () => {
+    const api = anthropicApi([reply()]);
+    const tools: StandardToolDeclaration[] = [
+      { name: "save", description: "Saves.", parameters: schema, strict: true },
+      { name: "keep", description: "Keeps.", parameters: { type: "object", properties: { a: { type: "string" } } }, strict: true },
+    ];
+    const said = await warnings(() => provider.generate(MODEL, hi, { apiKey: API_KEY, baseUrl: BASE, fetch: api.fn, tools }));
+    const [save, keep] = api.calls[0]!.body.tools as Array<Record<string, any>>;
+    expect([save!.strict, save!.input_schema]).toEqual([undefined, schema]);
+    expect([keep!.strict, keep!.input_schema.additionalProperties]).toEqual([true, false]);
+    expect(said).toContain("save");
   });
 });

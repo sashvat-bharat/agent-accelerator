@@ -51,7 +51,7 @@ import { ConfigError, ValidationError, isAbortError, abortError } from "../types
 import { safeStringify } from "../utils/serialization.ts";
 import { stripSchemaForGoogle } from "../tools/schema.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { badReplyError, interactionReplyProblem } from "./reply-guard.ts";
 import { withRetries, sleep, isRetryableRun } from "../utils/retry.ts";
 import { shouldEchoSignature } from "../utils/headers.ts";
@@ -102,6 +102,8 @@ import {
   normalizeToolChoice,
   lastProviderFor,
   noteProviderTurn,
+  MAX_SESSION_STATES,
+  deleteSessionState,
   parseStreamedToolArguments,
   argumentsUnlessCut,
   selectRawArguments,
@@ -367,6 +369,11 @@ function reportChainAnomaly(detail: { type: string; [k: string]: unknown }): voi
   telemetryBus.emitWarning(detail.type, `[Agent Accelerator] [google] ${String(detail.type)}`, detail);
 }
 
+// The session id inside a state key; in: the anomaly reports, out: what the developer knows the session by.
+function sessionOfKey(key: string): string {
+  return key.split("\u0000")[0] ?? key;
+}
+
 // The saved interaction pointer of a session, if any; in: liveChainFor, out: a ChainEntry or undefined.
 function chainFor(sessionId: string | undefined): ChainEntry | undefined {
   if (!sessionId) return undefined;
@@ -376,7 +383,13 @@ function chainFor(sessionId: string | undefined): ChainEntry | undefined {
 // Saves the pointer of the interaction a turn just created; in: generate/stream, out: interactionChains.
 function setChain(sessionId: string | undefined, entry: ChainEntry): void {
   if (!sessionId) return;
+  interactionChains.delete(sessionId); // re-inserted: the map's order is by last use
   interactionChains.set(sessionId, entry);
+  const oldest = interactionChains.keys().next().value;
+  if (interactionChains.size > MAX_SESSION_STATES && oldest !== undefined) {
+    interactionChains.delete(oldest);
+    lastTurnTotals.delete(oldest);
+  }
 }
 
 /**
@@ -391,7 +404,11 @@ function liveChainFor(sessionId: string | undefined, options?: ProviderRequestOp
   if (typeof entry.at === "number" && Date.now() - entry.at >= chainTtlMs(options)) {
     interactionChains.delete(sessionId);
     lastTurnTotals.delete(sessionId);
-    reportChainAnomaly({ type: "interaction_chain_ttl_expired", sessionId, model: entry.model });
+    reportChainAnomaly({
+      type: "interaction_chain_ttl_expired",
+      sessionId: sessionOfKey(sessionId),
+      model: entry.model,
+    });
     return undefined;
   }
   return entry;
@@ -415,7 +432,7 @@ function checkTurnTokens(
       const input = usage.inputTokens ?? 0;
       reportChainAnomaly({
         type: "interaction_history_shrink",
-        sessionId,
+        sessionId: sessionOfKey(sessionId),
         inputTokens: input,
         previousTotalTokens: prev,
         cacheHitRate: input > 0 ? (usage.cachedTokens ?? 0) / input : 0,
@@ -429,8 +446,8 @@ function checkTurnTokens(
 /** Clears chained interaction state (mainly for tests). */
 export function clearInteractionChains(sessionId?: string): void {
   if (sessionId) {
-    interactionChains.delete(sessionId);
-    lastTurnTotals.delete(sessionId);
+    deleteSessionState(interactionChains, sessionId);
+    deleteSessionState(lastTurnTotals, sessionId);
   } else {
     interactionChains.clear();
     lastTurnTotals.clear();
@@ -871,7 +888,7 @@ function readWholeInteraction(
   };
 }
 
-// Records a whole finished interaction and maps it: the chain pointer (dropped when nothing is stored), the provider turn and the token check, then the result (a failed one throws); in: generate, and a stream request answered in one piece, out: ProviderGenerateResult.
+// Maps a whole finished interaction (a failed one throws), then records it: the chain pointer (dropped when nothing is stored), the provider turn and the token check; a failed reply never becomes the chain's end; in: generate, and a stream request answered in one piece, out: ProviderGenerateResult.
 function finishWholeInteraction(
   reply: InteractionReply,
   modelId: string,
@@ -881,6 +898,10 @@ function finishWholeInteraction(
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
   const { interaction } = reply;
+  const parsed = parseInteraction(interaction, modelId, Date.now() - startTime, {
+    request,
+    response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: interaction },
+  });
   if (interaction.id && sessionId && store !== false) {
     setChain(sessionId, { interactionId: interaction.id, model: modelId, at: Date.now() });
   } else if (store === false && sessionId) {
@@ -888,10 +909,6 @@ function finishWholeInteraction(
     lastTurnTotals.delete(sessionId);
   }
   noteProviderTurn(sessionId, "google");
-  const parsed = parseInteraction(interaction, modelId, Date.now() - startTime, {
-    request,
-    response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: interaction },
-  });
   checkTurnTokens(sessionId, parsed.usage);
   return parsed;
 }
@@ -1084,7 +1101,12 @@ export class GoogleInteractionsProvider implements Provider {
       if (switched) {
         // Cross-provider turn: the Google server never saw the other
         // provider's turns, so send the full canonical history explicitly and
-        // statelessly, then resume chaining fresh on the next turn.
+        // statelessly, then resume chaining fresh on the next turn. The old
+        // pointer goes now: a reply that is cut or fails must not leave it.
+        if (sessionId) {
+          interactionChains.delete(sessionId);
+          lastTurnTotals.delete(sessionId);
+        }
         body.input = await fullHistorySteps(context, download);
         // Background runs need storage (`store: false` is a 400); this turn then simply starts a fresh chain.
         if (!body.background) body.store = false;
@@ -1264,12 +1286,16 @@ export class GoogleInteractionsProvider implements Provider {
     // Fail fast before any network call when the catalog knows the model
     // lacks the requested modality (clear one-liner instead of a provider 400).
     // Unknown models skip the guard; the provider verdict surfaces concisely.
-    assertModalitiesSupported(context, "google", clean);
+    context = readableContext(context, "google", clean, {
+      note: options?.prompts?.mediaOmitted,
+      check: (fresh) => assertModalitiesSupported(fresh, "google", clean),
+    });
     const baseUrl = resolveBaseUrl(options);
     const url = `${baseUrl}/interactions`;
     const sessionId = options?.sessionId;
+    const stateKey = options?.stateKey ?? sessionId; // chain and routing state; `sessionId` is what goes on the wire
     const tools = options?.tools as StandardToolDeclaration[] | undefined;
-    let body = await this.buildBody(clean, context, options, sessionId, tools, false);
+    let body = await this.buildBody(clean, context, options, stateKey, tools, false);
     // Size limits are implemented but switched off for now (the owner is unsure about Files API handling yet):
     // assertGoogleInlineSizes(body.input, clean);
 
@@ -1320,7 +1346,7 @@ export class GoogleInteractionsProvider implements Provider {
         retryOptions
       );
       if (body.background) reply = await waitForCompletion(reply);
-      return finishWholeInteraction(reply, clean, sessionId, body.store, startTime, rawRequest);
+      return finishWholeInteraction(reply, clean, stateKey, body.store, startTime, rawRequest);
     };
 
     try {
@@ -1332,8 +1358,8 @@ export class GoogleInteractionsProvider implements Provider {
       // chain cleared, so the turn succeeds instead of wedging the session.
       if (sessionId && body.previous_interaction_id && isNotFoundChainError(err)) {
         reportChainAnomaly({ type: "interaction_chain_evicted", sessionId, model: clean });
-        clearInteractionChains(sessionId);
-        body = await this.buildBody(clean, context, options, sessionId, tools, false);
+        clearInteractionChains(stateKey);
+        body = await this.buildBody(clean, context, options, stateKey, tools, false);
         rawRequest = makeRawRequest(body);
         return await run();
       }
@@ -1369,15 +1395,19 @@ export class GoogleInteractionsProvider implements Provider {
             "[Agent Accelerator] Missing Google API key. Set GEMINI_API_KEY (or GOOGLE_API_KEY) or pass apiKey."
           );
         }
-        assertModalitiesSupported(context, "google", clean);
+        context = readableContext(context, "google", clean, {
+          note: options?.prompts?.mediaOmitted,
+          check: (fresh) => assertModalitiesSupported(fresh, "google", clean),
+        });
         const baseUrl = resolveBaseUrl(options);
         const url = `${baseUrl}/interactions?alt=sse`;
         const sessionId = options?.sessionId;
+        const stateKey = options?.stateKey ?? sessionId;
         const tools = options?.tools as StandardToolDeclaration[] | undefined;
-        const body = await this.buildBody(clean, context, options, sessionId, tools, true);
+        const body = await this.buildBody(clean, context, options, stateKey, tools, true);
         // Size limits are implemented but switched off for now (the owner is unsure about Files API handling yet):
         // assertGoogleInlineSizes(body.input, clean);
-        evictSessionId = sessionId;
+        evictSessionId = stateKey;
         usedChain = body.previous_interaction_id !== undefined;
 
         // Audit trail mirrors generate (the headers actually sent, key hidden); the Interactions API gets no
@@ -1431,7 +1461,7 @@ export class GoogleInteractionsProvider implements Provider {
           eventStream.push({ type: "start", raw: { request: rawRequest } } as never);
           endWithPlainReply(
             eventStream,
-            finishWholeInteraction(opened.plain, clean, sessionId, body.store, startTime, rawRequest)
+            finishWholeInteraction(opened.plain, clean, stateKey, body.store, startTime, rawRequest)
           );
           return;
         }
@@ -1666,8 +1696,8 @@ export class GoogleInteractionsProvider implements Provider {
         }
 
         if (toolCalls.length > 0) finishReason = toolTurnFinishReason(finishReason, toolCalls);
-        noteProviderTurn(sessionId, "google");
-        checkTurnTokens(sessionId, usage);
+        noteProviderTurn(stateKey, "google");
+        checkTurnTokens(stateKey, usage);
 
         // Only `interaction.completed` ends a stream (the usage of `step.stop` is a running total, not an end). A stream
         // that stopped before it with nothing, or with a tool call that was still being written, fails as
@@ -1691,12 +1721,12 @@ export class GoogleInteractionsProvider implements Provider {
         }
 
         // The chain continues only an interaction seen to its end; after a cut stream the next turn resends the history.
-        if (sessionId) {
+        if (stateKey) {
           if (body.store === false) {
-            interactionChains.delete(sessionId);
-            lastTurnTotals.delete(sessionId);
-          } else if (!ended) interactionChains.delete(sessionId);
-          else if (responseId) setChain(sessionId, { interactionId: responseId, model: clean, at: Date.now() });
+            interactionChains.delete(stateKey);
+            lastTurnTotals.delete(stateKey);
+          } else if (!ended) interactionChains.delete(stateKey);
+          else if (responseId) setChain(stateKey, { interactionId: responseId, model: clean, at: Date.now() });
         }
 
         const finalResponse = new AgentResponse({
@@ -1731,7 +1761,11 @@ export class GoogleInteractionsProvider implements Provider {
           // would duplicate it. Clear the dead pointer now so the next turn
           // reseeds from full history; mark retryable so a plain caller retry
           // of this turn succeeds.
-          reportChainAnomaly({ type: "interaction_chain_evicted", sessionId: evictSessionId, model: clean });
+          reportChainAnomaly({
+            type: "interaction_chain_evicted",
+            sessionId: sessionOfKey(evictSessionId),
+            model: clean,
+          });
           clearInteractionChains(evictSessionId);
           const retryable = toConciseProviderError(raw, "google", clean);
           markRetryable(retryable);

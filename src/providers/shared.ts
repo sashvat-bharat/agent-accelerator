@@ -348,6 +348,21 @@ export function hasTruncatedToolArguments(args: unknown): boolean {
   return isTruncatedArguments(args);
 }
 
+/** True while a turn's stored wire items still say what the history says (the text and the tool calls), so an edited answer is sent as edited. */
+export function sameAnswer(message: Message, text: string, calls: Array<[string, unknown]>): boolean {
+  const parts =
+    typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+  let held = "";
+  const heldCalls: Array<[string, unknown]> = [];
+  for (const part of parts) {
+    if (part.type === "text") held += part.text;
+    // A cut call is stored on the wire with an empty input.
+    else if (part.type === "tool_call")
+      heldCalls.push([part.name, hasTruncatedToolArguments(part.arguments) ? {} : (part.arguments ?? {})]);
+  }
+  return JSON.stringify([held.trim(), heldCalls]) === JSON.stringify([text.trim(), calls]);
+}
+
 // True when a stream with no terminal event left a tool call whose arguments never fully arrived (none at all, or cut mid-JSON); in: the adapter's assembled calls and their records, out: its incomplete_stream guard.
 export function hasUnfinishedToolCall(
   calls: Iterable<{ startArgs: string; deltaArgs: string }>,
@@ -635,15 +650,16 @@ export async function readSseData(
   if (linked.signal.aborted || eventStream.isCancelled()) throw abort();
 }
 
-// The error to fail with when a stream ended without its final event while carrying no content or an unfinished tool call, whatever the body's content type (a JSON body never gets here: openStreamResponse reads it whole); in: the adapter's state after reading, out: `eventStream.fail`, else undefined.
+// The error to fail with when a stream ended without its final event while carrying no content or an unfinished tool call, or, for a wire that marks no end of its own (`cut`), with half an answer; whatever the body's content type (a JSON body never gets here: openStreamResponse reads it whole); in: the adapter's state after reading, out: `eventStream.fail`, else undefined.
 export function incompleteStreamCheck(a: {
   provider: string;
   modelId: string;
   hasTerminal: boolean;
   empty: boolean;
   unfinishedCall: boolean;
+  cut?: boolean;
 }): Error | undefined {
-  if (a.hasTerminal || !(a.empty || a.unfinishedCall)) return undefined;
+  if (a.hasTerminal || !(a.empty || a.unfinishedCall || a.cut)) return undefined;
   return incompleteStreamError(a.provider, a.modelId);
 }
 

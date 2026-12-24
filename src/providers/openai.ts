@@ -40,7 +40,7 @@ import type {
   ProviderGenerateResult,
   ProviderRawData,
 } from "../types/model.ts";
-import type { ProviderContext, ContentPart, ProviderSteps } from "../types/message.ts";
+import type { ProviderContext, ContentPart, ProviderSteps, Message } from "../types/message.ts";
 import { beforeFirst } from "../utils/text.ts";
 import { CHAT_REPLY_LIMIT, readTextCapped } from "../utils/body.ts";
 import type { StandardToolDeclaration, ToolCallRecord } from "../types/tool.ts";
@@ -51,7 +51,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.
 import { clampCacheKey } from "../utils/cache.ts";
 import { normalizeMediaInput } from "../utils/media.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { assertModalitiesSupported, assertNoVideoPartsOnResponses } from "./modalities.ts";
+import { assertModalitiesSupported, assertNoVideoPartsOnResponses, readableContext } from "./modalities.ts";
 import { badReplyError, carriesError, responsesReplyProblem } from "./reply-guard.ts";
 import { ConfigError } from "../types/errors.ts";
 import { withRetries } from "../utils/retry.ts";
@@ -89,6 +89,7 @@ import {
   stripModelScope,
   resultToOutput,
   hasTruncatedToolArguments,
+  sameAnswer,
   callIdsByName,
   wireSafeId,
 } from "./shared.ts";
@@ -120,7 +121,7 @@ import {
 type ResponseContentPart =
   | { type: "input_text"; text: string }
   | { type: "input_image"; image_url: string; detail?: "low" | "auto" | "high" | "original" }
-  | { type: "input_file"; file_url: string; filename?: string }
+  | { type: "input_file"; file_url?: string; file_data?: string; filename?: string }
   | { type: "output_text"; text: string; annotations?: unknown[] }
   | { type: "reasoning_text"; text: string }
   | { type: string; [k: string]: unknown };
@@ -164,7 +165,7 @@ interface ResponsesOutputItem {
   arguments?: string;
   status?: string;
   role?: string;
-  content?: Array<{ type?: string; text?: string; annotations?: unknown[] }>;
+  content?: Array<{ type?: string; text?: string; refusal?: string; annotations?: unknown[] }>;
   summary?: Array<string | { type?: string; text?: string }>;
   encrypted_content?: string;
   output?: unknown;
@@ -239,7 +240,23 @@ function imageDetail(part: ContentPart): { detail?: (typeof IMAGE_DETAIL)[keyof 
   return resolution ? { detail: IMAGE_DETAIL[resolution] } : {};
 }
 
-// Text and media parts as input_text, input_image and input_file blocks; web links pass through, the rest is inlined as data URLs; in: a user message's parts, out: fullHistoryInput.
+// Endings for mime types whose subtype is not the usual one; in: inlineFileName, out: the ending.
+const FILE_ENDINGS: Record<string, string> = {
+  "text/plain": "txt",
+  "text/markdown": "md",
+  "audio/mpeg": "mp3",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+};
+
+// The name of an inline file that came without one (the API reads the type from it); in: its mime type, out: e.g. "file.pdf".
+function inlineFileName(mimeType: string): string {
+  const subtype = mimeType.split("/")[1]?.split(";")[0] ?? "";
+  return `file.${FILE_ENDINGS[mimeType] ?? (/^[a-z0-9]{1,8}$/.test(subtype) ? subtype : "bin")}`;
+}
+
+// Text and media parts as input_text, input_image and input_file blocks; web links pass through, the rest is inlined as data URLs (`file_data` for files); in: a user message's parts, out: fullHistoryInput.
 async function contentPartsToBlocks(parts: ContentPart[]): Promise<ResponseContentPart[]> {
   const blocks: ResponseContentPart[] = [];
   for (const part of parts) {
@@ -283,8 +300,8 @@ async function contentPartsToBlocks(parts: ContentPart[]): Promise<ResponseConte
         const filename = (part as { filename?: string }).filename;
         blocks.push({
           type: "input_file",
-          file_url: norm.dataUrl,
-          ...(typeof filename === "string" && filename ? { filename } : {}),
+          filename: typeof filename === "string" && filename ? filename : inlineFileName(norm.mimeType),
+          file_data: norm.dataUrl,
         });
       }
     }
@@ -330,7 +347,7 @@ function responseFailure(error: unknown, modelId: string): Error {
 function readWholeReply(
   reply: { status: number; statusText: string; headers: Record<string, string>; text: string },
   modelId: string,
-  sessionId: string | undefined,
+  stateKey: string | undefined,
   startTime: number,
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
@@ -353,7 +370,7 @@ function readWholeReply(
   const response = parsed as ResponsesObject; // checked by responsesReplyProblem above
   // Stateless turns never establish chains, but the session store still
   // records the turn so other providers' switch detection keeps working.
-  noteProviderTurn(sessionId, "openai");
+  noteProviderTurn(stateKey, "openai");
   return parseResponse(response, modelId, Date.now() - startTime, {
     request,
     response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: response },
@@ -385,6 +402,38 @@ function replayItems(
   return { provider: "openai", steps: keep };
 }
 
+// The context this adapter can send: the new input checked, older media the model cannot read noted; in: generate/stream, out: the context to build from.
+function readable(context: ProviderContext, modelId: string, options?: ProviderRequestOptions): ProviderContext {
+  return readableContext(context, "openai", modelId, {
+    wire: ["video"],
+    note: options?.prompts?.mediaOmitted,
+    // Refuses what the model or the Responses wire cannot take; in: the new input, out: nothing or a ValidationError.
+    check: (fresh) => {
+      assertModalitiesSupported(fresh, "openai", modelId);
+      assertNoVideoPartsOnResponses(fresh, "openai", modelId);
+    },
+  });
+}
+
+// True when a finished turn's stored items can go into a stateless request and still say what the history says: sealed reasoning, a message or call after it, nothing cut off; in: an assistant message and its items, out: boolean.
+function replayableLater(m: Message, items: ResponsesOutputItem[]): boolean {
+  let text = "";
+  const calls: Array<[string, unknown]> = [];
+  for (const item of items) {
+    if (item.status === "incomplete") return false;
+    if (item.type === "reasoning" && !item.encrypted_content) return false;
+    if (item.type === "message") {
+      for (const block of item.content ?? []) {
+        if (block.type === "output_text") text += block.text ?? "";
+        else if (block.type === "refusal") text += block.refusal ?? "";
+      }
+    } else if (item.type === "function_call") {
+      calls.push([item.name ?? "", parseArguments(item.arguments)]);
+    }
+  }
+  return (text !== "" || calls.length > 0) && sameAnswer(m, text, calls);
+}
+
 /**
  * Builds the FULL explicit history (stateless — no server state, no
  * chaining). Assistant items intentionally carry no provider `id`/`status`:
@@ -407,7 +456,8 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
   }
   const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
 
-  // Assistant turns after the last user message (the current tool loop) replay the items the model returned, reasoning included.
+  // Assistant turns replay the items the model returned, reasoning included: all of the current tool loop, and earlier ones
+  // that a stateless request can still take (the API leaves out reasoning it cannot use, it does not fail on it).
   let lastUser = -1;
   context.messages.forEach((m, i) => {
     if (m.role === "user") lastUser = i;
@@ -416,7 +466,11 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
   for (let i = 0; i < context.messages.length; i++) {
     const m = context.messages[i]!;
     if (m.role === "system") continue;
-    if (m.role === "assistant" && i > lastUser && m.providerSteps?.provider === "openai") {
+    if (
+      m.role === "assistant" &&
+      m.providerSteps?.provider === "openai" &&
+      (i > lastUser || replayableLater(m, m.providerSteps.steps as ResponsesOutputItem[]))
+    ) {
       for (const step of m.providerSteps.steps as ResponseInputItem[]) {
         // A result is sent with the normalized call id, so the call it answers carries the same one (a no-op for real `call_...` ids).
         items.push(
@@ -875,8 +929,7 @@ export class OpenAIResponsesProvider implements Provider {
     // lacks the requested modality (e.g. gpt-5-nano is text+image only, so
     // audio/pdf/video get a one-line `unsupported X input` instead of a
     // confusing `file_url too long` / `Failed to download file.`).
-    assertModalitiesSupported(context, "openai", clean);
-    assertNoVideoPartsOnResponses(context, "openai", clean);
+    context = readable(context, clean, options);
     const baseUrl = resolveBaseUrl(options);
     const url = `${baseUrl}/responses`;
     const sessionId = options?.sessionId;
@@ -902,7 +955,7 @@ export class OpenAIResponsesProvider implements Provider {
     const doCall = async (): Promise<ProviderGenerateResult> => {
       const res = await this.doFetch(url, body, options, apiKey, sessionId, options?.signal);
       this.throwIfError(res.status, url, res.text, clean, res.headers);
-      return readWholeReply(res, clean, sessionId, startTime, rawRequest);
+      return readWholeReply(res, clean, options?.stateKey ?? sessionId, startTime, rawRequest);
     };
 
     try {
@@ -937,8 +990,7 @@ export class OpenAIResponsesProvider implements Provider {
             "[Agent Accelerator] Missing OpenAI API key. Set OPENAI_API_KEY (or OPENAI_BASE_API_KEY) or pass apiKey."
           );
         }
-        assertModalitiesSupported(context, "openai", clean);
-        assertNoVideoPartsOnResponses(context, "openai", clean);
+        context = readable(context, clean, options);
         const baseUrl = resolveBaseUrl(options);
         const url = `${baseUrl}/responses`;
         const sessionId = options?.sessionId;
@@ -973,7 +1025,7 @@ export class OpenAIResponsesProvider implements Provider {
             readWholeReply(
               { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
               clean,
-              sessionId,
+              options?.stateKey ?? sessionId,
               startTime,
               rawRequest
             ),
@@ -1225,7 +1277,7 @@ export class OpenAIResponsesProvider implements Provider {
 
         // Did the stream really end? Read before the tool-call and refusal overrides below, which also set sawFinishReason.
         const hasTerminal = completedBody !== undefined || sawFinishReason || sawUsage;
-        noteProviderTurn(sessionId, "openai");
+        noteProviderTurn(options?.stateKey ?? sessionId, "openai");
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;

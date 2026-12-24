@@ -29,7 +29,7 @@ function recorder() {
 describe("DEFAULT_PROMPTS and resolvePrompts", () => {
   it("ships every prompt as non-empty text without a trailing newline, frozen", () => {
     const names = Object.keys(DEFAULT_PROMPTS);
-    expect(names.length).toBe(13);
+    expect(names.length).toBe(17);
     for (const n of names) {
       const text = (DEFAULT_PROMPTS as Record<string, string>)[n]!;
       expect(text.length).toBeGreaterThan(0);
@@ -49,6 +49,7 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
     );
     expect(DEFAULT_PROMPTS.additionalContext).toBe("[Additional Context]\n{{context}}");
     expect(DEFAULT_PROMPTS.toolBridge).toBe("I have processed the tool results.");
+    expect(DEFAULT_PROMPTS.mediaOmitted).toBe("[A {{kind}} was here. This model cannot read it, so it was left out.]");
     expect(DEFAULT_PROMPTS.toolTruncatedArguments).toBe(
       "Error: Tool '{{tool}}' arguments are truncated or incomplete and could not be parsed. Call the tool again with the complete JSON arguments. Do not explain the error, just retry the call."
     );
@@ -64,6 +65,11 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
     );
     expect(DEFAULT_PROMPTS.workerReplied).toBe("[worker {{id}}] replied:\n{{text}}");
     expect(DEFAULT_PROMPTS.workerFailed).toBe("[worker {{id}}] failed: {{reason}}");
+    expect(DEFAULT_PROMPTS.backgroundStarted).toBe(
+      "{{tool}} is running in the background as task {{id}}. Its result arrives later in a message. Do not call it again to check: go on with other work, or answer now."
+    );
+    expect(DEFAULT_PROMPTS.backgroundFinished).toBe("[background {{tool}} {{id}}] finished:\n{{text}}");
+    expect(DEFAULT_PROMPTS.backgroundFailed).toBe("[background {{tool}} {{id}}] failed: {{reason}}");
   });
 
   it("applies overrides per name and rejects unknown names, empty texts and non-objects with a ConfigError", () => {
@@ -81,6 +87,8 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
       ["additionalContext", "context"],
       ["workerReplied", "text"],
       ["workerFailed", "reason"],
+      ["backgroundFinished", "text"],
+      ["backgroundFailed", "reason"],
       ["subagentsTool", "TOOLS"],
       ["scheduledActionsTool", "TOOLS"],
     ];
@@ -180,7 +188,7 @@ describe("overriding a prompt changes exactly what the model sees", () => {
     for (const [provider, model] of [[new OpenRouterChatCompletionsProvider(), "a/b"], [new OpenAICompatibleChatProvider("groq", { baseUrl: "https://x/v1" }), "m"]] as const) {
       let body: any;
       const fetchImpl = (async (_u: string, init: any) => ((body = JSON.parse(init.body)), provider instanceof OpenRouterChatCompletionsProvider ? sse() : plain())) as unknown as typeof fetch;
-      await provider.generate(model, { messages: history }, { apiKey: "k", fetch: fetchImpl, prompts: { structuredOutput: "x", toolBridge: "BRIDGE" } });
+      await provider.generate(model, { messages: history }, { apiKey: "k", fetch: fetchImpl, prompts: { structuredOutput: "x", toolBridge: "BRIDGE", mediaOmitted: "y" } });
       expect(body.messages.some((m: any) => m.role === "assistant" && m.content === "BRIDGE")).toBe(true);
       await provider.generate(model, { messages: history }, { apiKey: "k", fetch: fetchImpl });
       expect(body.messages.some((m: any) => m.content === "I have processed the tool results.")).toBe(true);

@@ -21,7 +21,7 @@ export const BACKGROUND_DIR = "background";
 
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const STATUSES = new Set<string>(["running", "completed", "failed", "delivered", "cancelled"]);
-const KINDS = new Set<string>(["dynamic", "fixed"]);
+const KINDS = new Set<string>(["dynamic", "fixed", "tool"]);
 
 /** Initial fields required to register a new durable background task record. */
 export interface BackgroundTaskCreate {
@@ -34,6 +34,7 @@ export interface BackgroundTaskCreate {
   callId?: string;
   parentRunId?: string;
   sessionId?: string;
+  priorRunId?: string;
   instructions?: string;
   tools?: readonly string[];
   wake?: boolean;
@@ -138,6 +139,7 @@ export function parseBackgroundTask(raw: string): BackgroundTaskRecord | null {
   if (parsed.callId !== undefined && typeof parsed.callId !== "string") return null;
   if (parsed.parentRunId !== undefined && typeof parsed.parentRunId !== "string") return null;
   if (parsed.sessionId !== undefined && typeof parsed.sessionId !== "string") return null;
+  if (parsed.priorRunId !== undefined && typeof parsed.priorRunId !== "string") return null;
   if (parsed.instructions !== undefined && typeof parsed.instructions !== "string") return null;
   if (parsed.wake !== undefined && typeof parsed.wake !== "boolean") return null;
   if (parsed.error !== undefined && typeof parsed.error !== "string") return null;
@@ -187,6 +189,7 @@ export function parseBackgroundTask(raw: string): BackgroundTaskRecord | null {
   if (parsed.callId !== undefined) record.callId = parsed.callId;
   if (parsed.parentRunId !== undefined) record.parentRunId = parsed.parentRunId;
   if (parsed.sessionId !== undefined) record.sessionId = parsed.sessionId;
+  if (parsed.priorRunId !== undefined) record.priorRunId = parsed.priorRunId;
   if (parsed.instructions !== undefined) record.instructions = parsed.instructions;
   if (tools !== undefined) record.tools = tools;
   if (parsed.wake !== undefined) record.wake = parsed.wake;
@@ -319,6 +322,7 @@ export class BackgroundTaskStore {
     if (init.callId !== undefined) record.callId = init.callId;
     if (init.parentRunId !== undefined) record.parentRunId = init.parentRunId;
     if (init.sessionId !== undefined) record.sessionId = init.sessionId;
+    if (init.priorRunId !== undefined) record.priorRunId = init.priorRunId;
     if (init.instructions !== undefined) record.instructions = init.instructions;
     if (init.tools !== undefined) record.tools = [...init.tools];
     if (init.wake !== undefined) record.wake = init.wake;
@@ -463,5 +467,28 @@ export class BackgroundTaskStore {
     const cloned = structuredClone(record);
     writeFileDurable(file, JSON.stringify(cloned, null, 2) + "\n");
     return cloned;
+  }
+}
+
+/** Writes a task's record. A write that fails (disk full, a record damaged, deleted or already final) is reported on the bus and to `onError`, and costs only the record. */
+export function writeTaskRecord(
+  taskId: string,
+  write: () => BackgroundTaskRecord | undefined,
+  onError?: (error: unknown) => void
+): BackgroundTaskRecord | undefined {
+  try {
+    return write();
+  } catch (err) {
+    telemetryBus.emitWarning(
+      "session.background_write_failed",
+      `[Agent Accelerator] Could not save the record of background task "${taskId}": ${err instanceof Error ? err.message : String(err)}`,
+      { taskId }
+    );
+    try {
+      onError?.(err);
+    } catch {
+      // why: your `onPersistError` callback must never break the run.
+    }
+    return undefined;
   }
 }

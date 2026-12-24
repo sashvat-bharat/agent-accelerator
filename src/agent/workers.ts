@@ -13,7 +13,7 @@ import type { Message } from "../types/message.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { writeFileDurable } from "../utils/durable.ts";
 import { noop } from "../utils/noop.ts";
-import { BackgroundTaskStore } from "../session/background.ts";
+import { BackgroundTaskStore, writeTaskRecord } from "../session/background.ts";
 import { sessionDirFor, loadSessionDir } from "../session/store.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { hashSessionPart, newRunId, newTurnId, nowMs } from "../utils/session.ts";
@@ -314,6 +314,11 @@ export class WorkerRegistry {
     }
   }
 
+  // A task record write that never loses the answer (`writeTaskRecord`); in: the settlement and recovery paths, out: the record, or undefined.
+  private writeRecord(taskId: string, write: () => BackgroundTaskRecord | undefined): BackgroundTaskRecord | undefined {
+    return writeTaskRecord(taskId, write, this.parent.persistConfig?.onPersistError);
+  }
+
   // Returns `<session>/background/` store when the parent persists to disk, else undefined; in: background task lifecycle, out: store.
   private backgroundStore(): BackgroundTaskStore | undefined {
     const dir = this.parent.persistConfig?.dir;
@@ -550,7 +555,11 @@ export class WorkerRegistry {
       fixedEntry.agent = undefined;
       fixedEntry.meta.status = "closed";
       fixedEntry.meta.closedAt = Date.now();
-      this.save(fixedEntry);
+      try {
+        this.save(fixedEntry);
+      } catch {
+        // why: the worker's own file is bookkeeping; its answer must still be delivered.
+      }
     };
   }
 
@@ -580,7 +589,7 @@ export class WorkerRegistry {
             const template = this.parent.fixedWorker(record.workerName);
             if (!template) {
               const reason = `Cannot recover fixed sub-agent "${record.workerName}": no matching template on restarted agent.`;
-              this.backgroundStore()?.markFailed(record.id, reason);
+              this.writeRecord(record.id, () => this.backgroundStore()?.markFailed(record.id, reason));
               continue;
             }
             const worker = template.fork(record.workerSessionId, this.parent.sessionId, persist);
@@ -615,6 +624,7 @@ export class WorkerRegistry {
               wake: true,
               replayed: true,
               existingTaskId: record.id,
+              priorRunId: record.priorRunId,
               recoveredSteers: unappliedSteers(worker, record),
               onSettle: this.fixedSettleCleanup(fixedEntry, worker, template, ownsCopy),
             });
@@ -652,11 +662,12 @@ export class WorkerRegistry {
             wake: true,
             replayed: true,
             existingTaskId: record.id,
+            priorRunId: record.priorRunId,
             recoveredSteers: unappliedSteers(worker, record),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          this.backgroundStore()?.markFailed(record.id, message);
+          this.writeRecord(record.id, () => this.backgroundStore()?.markFailed(record.id, message));
         }
       }
     })();
@@ -1171,6 +1182,7 @@ export class WorkerRegistry {
     sessionId?: string;
     replayed: boolean;
     existingTaskId?: string;
+    priorRunId?: string;
     recoveredSteers?: string[];
     onSettle?: () => Promise<void>;
   }): WorkerLaunch {
@@ -1204,6 +1216,7 @@ export class WorkerRegistry {
         callId: params.callId,
         parentRunId: lineageBase.parentRunId,
         ...(target ? { sessionId: target } : {}),
+        priorRunId: agent.runMarks.at(-1)?.id ?? "",
         task: text,
         instructions: meta.instructions,
         tools: meta.tools,
@@ -1258,24 +1271,26 @@ export class WorkerRegistry {
     entry.active = active;
 
     // For fresh runs (or crashed runs killed before turn 0 persisted), start a stream synchronously so `steer()` works immediately.
+    // A recovered task has begun only if the worker saved a run after the one it had before; else what its history ends with is an earlier answer.
+    const begun = params.priorRunId === undefined || (agent.runMarks.at(-1)?.id ?? "") !== params.priorRunId;
     const shouldResumeWorker = params.existingTaskId
-      ? agent.interrupted().length > 0 || savedAnswer(agent.context.messages) !== undefined
+      ? begun && (agent.interrupted().length > 0 || savedAnswer(agent.context.messages) !== undefined)
       : params.replayed;
 
     let streamDetach: (() => void) | undefined;
     const recovered = params.recoveredSteers ?? [];
     const fresh = !shouldResumeWorker && !abortController.signal.aborted && !params.signal?.aborted;
+    // A run that cannot even start fails its task like any other failure, so the worker is never left busy.
+    let startError: { error: unknown } | undefined;
     if (fresh) {
-      let stream: ReturnType<Agent["stream"]>;
       try {
-        stream = agent.stream(text, { onTurn: live.onWorkerTurn });
-      } catch (err) {
-        run.close(false);
-        throw err;
+        const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
+        streamDetach = live.attachToStream(stream);
+        run.add(stream.result());
+        for (const steer of recovered) run.steer(steer);
+      } catch (error) {
+        startError = { error };
       }
-      streamDetach = live.attachToStream(stream);
-      run.add(stream.result());
-      for (const steer of recovered) run.steer(steer);
     }
 
     const promise = (async (): Promise<WorkerReply> => {
@@ -1283,6 +1298,7 @@ export class WorkerRegistry {
       let settledReply: WorkerReply;
       let cancelled = false;
       try {
+        if (startError) throw startError.error;
         if (abortController.signal.aborted || params.signal?.aborted) {
           throw new Error("aborted before the worker started");
         }
@@ -1320,7 +1336,9 @@ export class WorkerRegistry {
           const message = String((abortController.signal.reason as Error | undefined)?.message ?? "Worker cancelled");
           const errorText = `Error in worker ${meta.id}: ${message}`;
           live.fail(message);
-          record = store?.markCancelled(taskId, { error: message, timing: finalResult.timing });
+          record = this.writeRecord(taskId, () =>
+            store?.markCancelled(taskId, { error: message, timing: finalResult.timing })
+          );
           settledReply = {
             id: meta.id,
             taskId,
@@ -1330,7 +1348,9 @@ export class WorkerRegistry {
           };
         } else {
           live.finish(finalResult);
-          record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
+          record = this.writeRecord(taskId, () =>
+            store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing })
+          );
           settledReply = { id: meta.id, taskId, text: reply, metadata };
         }
       } catch (err) {
@@ -1357,12 +1377,14 @@ export class WorkerRegistry {
           ...(partialTiming ? { timing: partialTiming } : {}),
         });
         if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
-        record = cancelled
-          ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })
-          : store?.markFailed(taskId, message, {
-              result: { text: errorText, metadata },
-              ...(partialTiming ? { timing: partialTiming } : {}),
-            });
+        record = this.writeRecord(taskId, () =>
+          cancelled
+            ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })
+            : store?.markFailed(taskId, message, {
+                result: { text: errorText, metadata },
+                ...(partialTiming ? { timing: partialTiming } : {}),
+              })
+        );
         settledReply = { id: meta.id, taskId, text: errorText, error: message, metadata };
       } finally {
         params.signal?.removeEventListener("abort", onExternalAbort);

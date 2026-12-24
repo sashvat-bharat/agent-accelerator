@@ -71,6 +71,19 @@ interface SessionRoutingState {
 }
 
 const sessionRouting = new Map<string, SessionRoutingState>();
+/** The most sessions provider state is kept for; the one unused longest goes first. */
+export const MAX_SESSION_STATES = 2_000;
+
+/** The key provider state is kept under for one Agent's session, so two Agents on one session id never share a server-side chain or routing. */
+export function providerStateKey(sessionId: string, owner: string): string {
+  return `${sessionId}\u0000${owner}`;
+}
+
+/** Deletes the state under a key, and under every Agent's key of it when it is a plain session id. */
+export function deleteSessionState<T>(states: Map<string, T>, key: string): void {
+  states.delete(key);
+  for (const other of states.keys()) if (other.startsWith(`${key}\u0000`)) states.delete(other);
+}
 
 /** Records which provider served a turn so adapters can detect switches. */
 export function noteProviderTurn(sessionId: string | undefined, providerId: string): void {
@@ -80,7 +93,10 @@ export function noteProviderTurn(sessionId: string | undefined, providerId: stri
     state.mixedProviders = true;
   }
   state.lastProvider = providerId;
+  sessionRouting.delete(sessionId); // re-inserted: the map's order is by last use
   sessionRouting.set(sessionId, state);
+  const oldest = sessionRouting.keys().next().value;
+  if (sessionRouting.size > MAX_SESSION_STATES && oldest !== undefined) sessionRouting.delete(oldest);
 }
 
 /** Returns the provider id that served the previous turn in this session. */
@@ -97,7 +113,7 @@ export function isMixedProviderSession(sessionId: string | undefined): boolean {
 
 /** Clears routing state for a session (mainly for tests). */
 export function clearSessionRouting(sessionId?: string): void {
-  if (sessionId) sessionRouting.delete(sessionId);
+  if (sessionId) deleteSessionState(sessionRouting, sessionId);
   else sessionRouting.clear();
 }
 
@@ -838,6 +854,20 @@ const ANTHROPIC_DROPPED_KEYWORDS = [
   "minProperties",
   "maxProperties",
 ] as const;
+
+/** True when the schema holds a map: an object with free keys (`additionalProperties`, no `properties`). Anthropic's grammar closes every object, so a map could only come back empty. */
+export function hasOpenMap(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasOpenMap);
+  if (!isRecord(node)) return false;
+  const extra = node["additionalProperties"];
+  const properties = node["properties"];
+  const named = isRecord(properties) && Object.keys(properties).length > 0;
+  if (!named && (extra === true || isRecord(extra))) return true;
+  const groups = [node["properties"], node["$defs"], node["definitions"]].flatMap((g) =>
+    isRecord(g) ? Object.values(g) : []
+  );
+  return hasOpenMap([...groups, node["items"], node["anyOf"], node["allOf"], node["oneOf"], node["prefixItems"]]);
+}
 
 // Rewrites one JSON Schema node (and its children) into Anthropic's strict subset: objects closed with additionalProperties:false, unsupported constraints moved into the description; in: mapOutputToAnthropic and strict tool schemas, out: the cleaned copy.
 function cleanSchemaForAnthropic(node: unknown): unknown {

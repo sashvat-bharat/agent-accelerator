@@ -122,6 +122,8 @@ export type MessageRole = "system" | "user" | "assistant" | "tool";
 export interface ProviderSteps {
   provider: string;
   steps: unknown[];
+  /** A fingerprint of everything the turn answered (system prompt, tools, earlier messages). Claude's thinking is replayed only while it still matches. */
+  prefix?: string;
 }
 
 /** Normalized conversation message. */

@@ -9,7 +9,7 @@ import type { Agent } from "./agent.ts";
 import { normalizeToolName } from "../tools/executor.ts";
 import { assertValidToolName } from "../tools/tool.ts";
 import { chosenModel, chosenSubAgentModel } from "../config/models.ts";
-import { type OwnConnection, resolveModelUnchecked } from "../providers/registry.ts";
+import { type ModelProviderInstance, type OwnConnection, resolveModelUnchecked } from "../providers/registry.ts";
 import { ConfigError } from "../types/errors.ts";
 import { isRecord } from "../utils/guards.ts";
 
@@ -206,6 +206,30 @@ function resolveWorkerCredentials(
   return { apiKey: parentAgent.apiKey, baseUrl: parentAgent.baseUrl, headers: parentAgent.customHeaders };
 }
 
+// The connection of a worker on `model`. A model that is, or came as, a `ModelProvider.*` result (its own, or the worker model's) keeps that key and address, and one with an address of its own never gets the parent's key or headers; in: both worker builders, out: the model, its connection and level.
+function workerConnection(
+  parent: Agent,
+  model: AgentConfig["model"]
+): {
+  model: AgentConfig["model"];
+  apiKey?: string;
+  baseUrl?: string;
+  headers?: Record<string, string>;
+  level?: ModelProviderInstance["thinking"];
+} {
+  const given = typeof model === "object" && model !== null && "model" in model ? model : undefined;
+  const helper = given ?? (model === parent.workerHelper?.model ? parent.workerHelper : undefined);
+  const id = helper ? helper.model : model;
+  const elsewhere = helper?.baseUrl !== undefined && helper.baseUrl !== parent.baseUrl;
+  return {
+    model: id,
+    ...(elsewhere ? {} : resolveWorkerCredentials(parent, id)),
+    ...(helper?.apiKey ? { apiKey: helper.apiKey } : {}),
+    ...(helper?.baseUrl ? { baseUrl: helper.baseUrl } : {}),
+    ...(helper?.thinking ? { level: helper.thinking } : {}),
+  };
+}
+
 // Propagates compatible prompt-cache settings (`"implicit"` everywhere, explicit TTLs on matching providers) so steered workers keep high cache hit rates; in: worker builders, out: worker config `cache`.
 function resolveWorkerCache(
   parentAgent: { modelStringOrSpec?: unknown; cache?: AgentConfig["cache"]; apiKey?: string; baseUrl?: string },
@@ -253,7 +277,7 @@ export function buildDynamicWorkerConfig(
   }
 ): AgentConfig {
   const model = parent.subagentModel;
-  const credentials = resolveWorkerCredentials(parent, model);
+  const connection = workerConnection(parent, model);
   const workerCache = resolveWorkerCache(parent, model);
   const dyn = parent.dynamicSubagents;
   const levelsBelow = (dyn?.maxDepth ?? DEFAULT_MAX_DEPTH) - 1;
@@ -263,9 +287,9 @@ export function buildDynamicWorkerConfig(
     instructions: worker.instructions,
     model,
     ...(workerCache ? { cache: workerCache } : {}),
-    apiKey: credentials.apiKey,
-    baseUrl: credentials.baseUrl,
-    thinking: parent.dynamicSubagents?.thinking ?? parent.thinkingConfig?.level,
+    apiKey: connection.apiKey,
+    baseUrl: connection.baseUrl,
+    thinking: parent.dynamicSubagents?.thinking ?? connection.level ?? parent.thinkingConfig?.level,
     sessionId: worker.sessionId,
     tools: worker.tools,
     // A chat worker (persistent) is capped by `workerBudget`; a one-shot scheduled run only by `scheduledActionBudget`.
@@ -297,7 +321,7 @@ export function buildDynamicWorkerConfig(
         }
       : {}),
     serviceTier: parent.serviceTier,
-    headers: credentials.headers,
+    headers: connection.headers,
     maxTurns: parent.maxTurns,
     ...parent.inheritableConfig(),
   };
@@ -332,14 +356,15 @@ export function buildSubAgentConfig(parent: Agent, spec: SubAgentSpec, position:
   if (typeof spec.model === "string" && !spec.model.trim()) {
     throw badSpec(position, `("${spec.name}") has an empty model: leave it out to use the worker model.`);
   }
-  const model = spec.model ?? parent.subagentModel;
-  if (!model) {
+  const chosen = spec.model ?? parent.subagentModel;
+  if (!chosen) {
     throw badSpec(
       position,
       `("${spec.name}") has no model and no worker model is set. Give it a model, pass dynamicSubagents.model, or set a default worker model with setModels() or setSubAgentModel().`
     );
   }
-  const credentials = resolveWorkerCredentials(parent, model);
+  const connection = workerConnection(parent, chosen);
+  const model = connection.model;
   const workerCache = resolveWorkerCache(parent, model);
   const config: AgentConfig = {
     name: spec.name,
@@ -348,8 +373,11 @@ export function buildSubAgentConfig(parent: Agent, spec: SubAgentSpec, position:
     model,
     ...(workerCache ? { cache: workerCache } : {}),
     ...(spec.tools ? { tools: spec.tools } : {}),
-    apiKey: credentials.apiKey,
-    baseUrl: credentials.baseUrl,
+    apiKey: connection.apiKey,
+    baseUrl: connection.baseUrl,
+    ...(connection.level ? { thinking: connection.level } : {}),
+    serviceTier: parent.serviceTier,
+    maxTurns: parent.maxTurns,
     ...parent.inheritableConfig(),
   };
   workerConfigs.add(config); // SDK-built: never takes the spending-cap settings, like every other SDK-built worker

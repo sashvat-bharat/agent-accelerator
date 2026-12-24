@@ -260,6 +260,7 @@ export type {
   ToolCallRecord,
   ToolResultRecord,
   ToolEmitFn,
+  BackgroundToolCall,
 } from "./types/tool.ts";
 
 export type {

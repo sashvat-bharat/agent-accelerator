@@ -41,7 +41,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `prompts` | Replace single SDK prompts. An unknown name or empty text throws `ConfigError`. Workers inherit it. | [Prompts](guides/prompts.md) |
 | `telemetry` | `{ persist: true }` appends telemetry events to files. Off by default. | [Errors and telemetry](guides/errors-and-telemetry.md) |
 | `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. `beforeRequest` may return `{ history }` to replace the saved conversation; `beforeRequest` and `onYield` get `ctx.inputTokens` and `ctx.contextWindow`. | [Tools](guides/tools.md#hooks) |
-| `onWake` | Callback `(stream, info: BackgroundWakeInfo) => void` invoked when an idle agent automatically wakes on settled background sub-agent work. The wake turn runs in the session that started the workers, named in `info.sessionId`. Also available via `agent.onWake(handler)`. | [Sub-agents](guides/workers.md) |
+| `onWake` | Callback `(stream, info: BackgroundWakeInfo) => void` invoked when an idle agent automatically wakes on settled background work: a sub-agent's answer or a [background tool](guides/tools.md#background-tools)'s result (`info.kind` is `"dynamic"`, `"fixed"` or `"tool"`). The wake turn runs in the session that started the work, named in `info.sessionId`. Also available via `agent.onWake(handler)`. | [Sub-agents](guides/workers.md) |
 
 Precedence: explicit config beats the environment. A per-run option beats the agent's default, and objects are merged key by key.
 
@@ -147,9 +147,9 @@ Every event (a `StreamEvent`) has a `type`. The other fields depend on it.
 
 ## Tool definition
 
-`tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `maxResultChars`, `redactError` and `execute`. `__brand` is internal. Never set it.
+`tool({...})` takes these keys: `name`, `description`, `input`, `parameters`, `strict`, `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay`, `background`, `maxResultChars`, `redactError` and `execute`. `__brand` is internal. Never set it.
 
-Every option does something. The executor enforces `input` or `parameters` (`parameters` wins if both are set), `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay` (read by crash recovery), `maxResultChars` and `redactError`. `strict` goes to the provider.
+Every option does something. The executor enforces `input` or `parameters` (`parameters` wins if both are set), `timeoutMs`, `maxAttempts`, `maxConcurrency`, `idempotent`, `repeatable`, `replay` (read by crash recovery), `background` (see [Background tools](guides/tools.md#background-tools)), `maxResultChars` and `redactError`. `strict` goes to the provider.
 
 `execute(args, ctx)` gets a `ToolExecutionContext` with:
 
@@ -163,6 +163,8 @@ Every option does something. The executor enforces `input` or `parameters` (`par
 | `log(message, data?)` | Writes to the call's log file `tool-logs/<n>-<tool>.ndjson` when the agent saves to a folder. Otherwise it does nothing. |
 
 A result carries `logFile`. Defaults: 1 attempt (3 when `idempotent`), 20,000 result characters, 8 tools at once, and the third identical call in a row is answered with `repeat_blocked`.
+
+`agent.backgroundTools` reaches the `background: true` calls that are running: `list()` returns `BackgroundToolCall` objects (`taskId`, `toolName`, `callId`, `sessionId`, `startedAt`, `arguments`), and `cancel(taskId)` stops one, `false` when it is not running. See [Background tools](guides/tools.md#background-tools).
 
 ## Messages and parts
 
@@ -245,6 +247,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `session.media_write_failed` | `saveSessionDir` could not write a media file. The media stays inside the session file. |
 | `session.journal_corrupt` | `journal.ndjson` is damaged before its last line. Replay stopped there and kept what came before. |
 | `session.background_corrupt` | A saved `background/<taskId>.json` record is damaged; restored from `.bak` or moved aside as `*.corrupt-<ts>`. |
+| `session.background_write_failed` | A background task's record could not be written (disk full, or the record is damaged or gone). The answer is still delivered; `persist.onPersistError` is called too. |
 
 ### Tools
 

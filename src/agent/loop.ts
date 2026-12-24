@@ -26,6 +26,7 @@ import { AgentContext } from "./context.ts";
 import { toStandardToolDeclarations } from "../tools/tool.ts";
 import {
   executeToolCalls,
+  type BackgroundToolLauncher,
   findToolDefinition,
   isRepeatableTool,
   isReplaySafe,
@@ -38,11 +39,12 @@ import {
 import { getModelFromCatalog, ensureModelCatalogFresh, validateModelThinking } from "../models/catalog.ts";
 import { enforceFileAccess } from "../utils/safe-io.ts";
 import { isSubagentResult, normalizeSubagentMetadata, type SubagentBackgroundRef } from "../tools/subagent-result.ts";
-import { BudgetExceededError, TimeoutError, ToolError, abortError } from "../types/errors.ts";
+import { BudgetExceededError, TimeoutError, ToolError, ValidationError, abortError } from "../types/errors.ts";
 import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { previewPrompt } from "../utils/session.ts";
 import { DEFAULT_PROMPTS, fillPrompt, type Prompts } from "../prompts/prompts.ts";
 import { noteProviderTurn, normalizeStructuredOutput, parseStructuredOutput } from "../providers.ts";
+import { clearInteractionChains } from "../providers/google.ts";
 import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
@@ -122,6 +124,8 @@ export interface AgentLoopConfig {
   onTurnUsage?: (usage: TokenUsage, spec: ModelSpec | undefined) => void;
   /** Called the moment each tool call finishes, before the rest of its batch (the crash-proof record of finished work). */
   onToolResult?: (result: ToolResultRecord) => void;
+  /** Takes over `background: true` tool calls (unset: this Agent cannot receive a result later, so they run as usual). */
+  background?: BackgroundToolLauncher;
   /** Called when a model turn asked for tools, before any runs: earlier turns' results are in the history, so a saved result of theirs must not answer one of these calls (some models reuse ids like `call_0`). */
   onToolBatch?: () => void;
   /** Opens the log file of one tool call (see `ToolLogs`); unset when the Agent does not persist to a folder. */
@@ -291,14 +295,23 @@ function settleFailedRun(
     }
     return;
   }
-  if (!shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) return;
-  context.rollback(checkpoint, sessionId);
-  try {
-    config.onRolledBack?.();
-  } catch {
-    // why: restoring the run marks is bookkeeping; the run's own error takes precedence.
+  // A ValidationError before the model answered anything is the SDK refusing the input itself: it was never sent.
+  const refused =
+    error instanceof ValidationError &&
+    !context.messages.slice(checkpoint.messages.length).some((m) => m.role === "assistant");
+  if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) {
+    context.rollback(checkpoint, sessionId);
+    try {
+      config.onRolledBack?.();
+    } catch {
+      // why: restoring the run marks is bookkeeping; the run's own error takes precedence.
+    }
+    for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
   }
-  for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
+  // Left in the history, a refused prompt would fail every later run the same way.
+  if (refused && !isAbort && config.onFailure !== "keep" && context.messages.at(-1)?.role === "user") {
+    context.rollback({ messages: context.messages.slice(0, -1), signatures: context.thoughtSignatures }, sessionId);
+  }
 }
 
 // Calls the persistence checkpoint hook, never throwing, and records its elapsed ms on `turnDraft` when provided; in: both loops after each step, out: Agent.persistNow.
@@ -842,6 +855,16 @@ function recordModelTurn(
   checkTokenLimit(accumulated, maxTotalTokens, config.attempts?.used.totalTokens);
 }
 
+// Counts a reply and adds it to the history. One the history does not get (empty, or a budget or token limit threw on it) must not stay the end of a server-side chain, or the next request repeats what that reply already answered; in: both loops after each model call, out: the history, else the session's chain dropped.
+function keepReply(context: AgentContext, sessionId: string | undefined, keep: () => void): void {
+  const before = context.messages.length;
+  try {
+    keep();
+  } finally {
+    if (context.messages.length === before && sessionId) clearInteractionChains(sessionId);
+  }
+}
+
 // Finalizes a turn draft, records it in the run timing collector, and notifies `onTurnTiming`; in: both loops at turn end, out: TurnTimingTrace.
 function commitTurnTiming(
   runTiming: RunTimingCollector,
@@ -1008,6 +1031,7 @@ async function executeToolCallsWithRepeatGuard(options: {
   signal?: AbortSignal;
   sessionId?: string;
   onSubagentEvent?: ExecuteToolsOptions["onSubagentEvent"];
+  background?: BackgroundToolLauncher;
 }): Promise<{ results: ToolResultRecord[]; fingerprints: Set<string> }> {
   const { toolCalls, previousFingerprints, repeatCounts } = options;
   const currentFingerprints = new Set<string>();
@@ -1055,6 +1079,7 @@ async function executeToolCallsWithRepeatGuard(options: {
           hooks: options.hooks,
           fileRoots: options.fileRoots,
           fetch: options.fetch,
+          background: options.background,
         })
       : [];
   const byId = new Map<string, ToolResultRecord[]>();
@@ -1205,6 +1230,7 @@ async function finishInterruptedTools(
         hooks: config.hooks,
         fileRoots: config.fileAccess?.roots,
         fetch: config.options?.fetch,
+        background: config.background,
       })
     : [];
   const ran = new Map([...skipped, ...executed.map((r): [string, ToolResultRecord] => [r.id, r])]);
@@ -1359,20 +1385,21 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       answeredTurns++;
 
       // Canonical session routing: lets adapters detect provider switches.
-      noteProviderTurn(runOptions?.sessionId || options?.sessionId, provider.id);
+      noteProviderTurn(providerOptions.stateKey ?? providerOptions.sessionId, provider.id);
 
       promoteThinkingIfAllowed(genResult, runOptions);
 
-      recordModelTurn(config, accumulatedUsage, genResult.usage, spec, limits.maxTotalTokens);
-
-      // Record assistant turn in context
-      context.addAssistantMessage(
-        genResult.text,
-        genResult.toolCalls,
-        genResult.thinking,
-        genResult.thoughtSignature,
-        genResult.providerSteps
-      );
+      // Count the reply and record the assistant turn in context
+      keepReply(context, providerOptions.stateKey ?? providerOptions.sessionId, () => {
+        recordModelTurn(config, accumulatedUsage, genResult.usage, spec, limits.maxTotalTokens);
+        context.addAssistantMessage(
+          genResult.text,
+          genResult.toolCalls,
+          genResult.thinking,
+          genResult.thoughtSignature,
+          genResult.providerSteps
+        );
+      });
 
       emitThinkingTrace(genResult, turns, provider.id, modelId, runOptions?.sessionId || options?.sessionId);
 
@@ -1458,6 +1485,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         hooks: config.hooks,
         fileRoots: config.fileAccess?.roots,
         fetch: config.options?.fetch,
+        background: config.background,
       });
       turnDraft.toolBatchMs = elapsedSince(toolBatchStart);
       const results = guarded.results;
@@ -1578,7 +1606,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       used.outOfTurns = used.turns >= maxTurns; // set before `willRetry` is asked
     }
     try {
-      settleFailedRun(config, err, preRunCp, sessionIdForRollback, isAbort, toolsExecuted);
+      settleFailedRun(config, err, preRunCp, config.options?.stateKey ?? sessionIdForRollback, isAbort, toolsExecuted);
     } catch {
       // why: rollback is best-effort — the original error takes precedence.
     }
@@ -1829,7 +1857,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
                 } else if (event.type === "text_delta" || event.type === "tool_call_complete") {
                   if (firstOutputAt === undefined) firstOutputAt = evNow;
                 }
-                if ((event as StreamEvent)?.type !== "done") {
+                // `error` waits for the catch below: the caller must not hear of the failure before the history is settled.
+                const type = (event as StreamEvent)?.type;
+                if (type !== "done" && type !== "error") {
                   // The provider's `start` event carries the request audit record: apply the capture policy.
                   outerStream.push(
                     event.type === "start" && event.raw
@@ -1872,19 +1902,20 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         throwIfCancelled({ usage: accumulatedUsage, turns, text: (turnResponse as { text?: string })?.text });
         lastResponse = turnResponse;
         // Canonical session routing: lets adapters detect provider switches.
-        noteProviderTurn(runOptions?.sessionId || options?.sessionId, provider.id);
+        noteProviderTurn(providerOptions.stateKey ?? providerOptions.sessionId, provider.id);
 
         promoteThinkingIfAllowed(turnResponse, runOptions);
 
-        recordModelTurn(config, accumulatedUsage, turnResponse.usage, spec2, streamLimits.maxTotalTokens);
-
-        context.addAssistantMessage(
-          turnResponse.text,
-          turnResponse.toolCalls,
-          turnResponse.thinking,
-          turnResponse.thoughtSignature,
-          turnResponse.providerSteps
-        );
+        keepReply(context, providerOptions.stateKey ?? providerOptions.sessionId, () => {
+          recordModelTurn(config, accumulatedUsage, turnResponse.usage, spec2, streamLimits.maxTotalTokens);
+          context.addAssistantMessage(
+            turnResponse.text,
+            turnResponse.toolCalls,
+            turnResponse.thinking,
+            turnResponse.thoughtSignature,
+            turnResponse.providerSteps
+          );
+        });
 
         emitThinkingTrace(turnResponse, turns, provider.id, modelId, runOptions?.sessionId || options?.sessionId);
 
@@ -1975,6 +2006,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           hooks: config.hooks,
           fileRoots: config.fileAccess?.roots,
           fetch: config.options?.fetch,
+          background: config.background,
           onSubagentEvent: (ev) => {
             try {
               outerStream.push({
@@ -2126,7 +2158,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       // Streaming onFailure rollback (same policy as runAgentLoop;
       // aborts excluded so partial history survives).
       try {
-        settleFailedRun(config, err, streamPreCp, streamSessionId, isAbort, toolsExecuted);
+        settleFailedRun(config, err, streamPreCp, config.options?.stateKey ?? streamSessionId, isAbort, toolsExecuted);
       } catch {
         // why: rollback is best-effort — the original error takes precedence.
       }

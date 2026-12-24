@@ -13,6 +13,7 @@ const FILES = {
   structuredOutput: "structured-output.md",
   additionalContext: "additional-context.md",
   toolBridge: "tool-bridge.md",
+  mediaOmitted: "media-omitted.md",
   toolTruncatedArguments: "tool-truncated-arguments.md",
   toolNotFound: "tool-not-found.md",
   toolSchemaError: "tool-schema-error.md",
@@ -20,6 +21,9 @@ const FILES = {
   toolInterrupted: "tool-interrupted.md",
   workerReplied: "worker-replied.md",
   workerFailed: "worker-failed.md",
+  backgroundStarted: "background-started.md",
+  backgroundFinished: "background-finished.md",
+  backgroundFailed: "background-failed.md",
   subagentsTool: "subagents-tool.md",
   scheduledActionsTool: "scheduled-actions-tool.md",
 } as const;
@@ -42,8 +46,9 @@ function readPrompt(file: string): string {
  * The prompts as shipped. Placeholders (`{{name}}`) are filled in by the SDK: `reasoningDirective` none;
  * `structuredOutput` `{{schema}}`; `additionalContext` `{{context}}`; `toolTruncatedArguments`, `toolRepeatBlocked`
  * `{{tool}}`; `toolNotFound` `{{tool}}`, `{{suggestion}}`; `toolSchemaError` `{{tool}}`, `{{detail}}`, `{{keys}}`,
- * `{{expected}}`; `toolInterrupted` `{{tool}}`, `{{id}}`; `workerReplied` `{{id}}`, `{{text}}`; `workerFailed` `{{id}}`,
- * `{{reason}}`; `subagentsTool` `{{TOOLS}}`, `{{LIMIT}}`; `scheduledActionsTool` `{{TOOLS}}`.
+ * `{{expected}}`; `toolInterrupted` `{{tool}}`, `{{id}}`; `mediaOmitted` `{{kind}}`; `workerReplied` `{{id}}`, `{{text}}`; `workerFailed` `{{id}}`,
+ * `{{reason}}`; `backgroundStarted` `{{tool}}`, `{{id}}`; `backgroundFinished` `{{tool}}`, `{{id}}`, `{{text}}`;
+ * `backgroundFailed` `{{tool}}`, `{{id}}`, `{{reason}}`; `subagentsTool` `{{TOOLS}}`, `{{LIMIT}}`; `scheduledActionsTool` `{{TOOLS}}`.
  */
 export const DEFAULT_PROMPTS: Readonly<Prompts> = Object.freeze(
   Object.fromEntries(Object.entries(FILES).map(([name, file]) => [name, readPrompt(file)])) as Prompts
@@ -58,6 +63,8 @@ const REQUIRED_MARKERS: Partial<Record<PromptName, Record<string, string>>> = {
   additionalContext: { context: "the run's additionalContext" },
   workerReplied: { text: "the worker's reply" },
   workerFailed: { reason: "why the worker failed" },
+  backgroundFinished: { text: "the tool's result" },
+  backgroundFailed: { reason: "why the tool failed" },
   subagentsTool: { TOOLS: "the tools a worker may be granted" },
   scheduledActionsTool: { TOOLS: "the tools a scheduled action may be granted" },
 };

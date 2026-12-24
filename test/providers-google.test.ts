@@ -1821,3 +1821,53 @@ describe("a Google stream cut before interaction.completed", () => {
     expect(JSON.stringify(sent[2].input)).toContain("two, cut"); // the whole history is sent instead
   });
 });
+
+describe("the chain pointer follows only a turn that worked", () => {
+  const provider = new GoogleInteractionsProvider();
+  const turn = (text: string) => ({
+    messages: [
+      { role: "user" as const, content: "first" },
+      { role: "assistant" as const, content: "answer" },
+      { role: "user" as const, content: text },
+    ],
+  });
+  // Answers each request with the next reply and records what was sent.
+  const serve = (...replies: Array<() => Response>) => {
+    const bodies: Array<Record<string, unknown>> = [];
+    let n = 0;
+    (globalThis as any).fetch = async (_url: unknown, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return replies[Math.min(n++, replies.length - 1)]!();
+    };
+    return bodies;
+  };
+  const json = (body: unknown) => () => new Response(JSON.stringify(body), { status: 200 });
+  const options = (sessionId: string) => ({ apiKey: "k", sessionId });
+
+  it("keeps the last good interaction when a reply comes back failed", async () => {
+    const bodies = serve(
+      json({ ...TEXT_INTERACTION, id: "v1_good" }),
+      json({ id: "v1_failed", status: "failed", error: { message: "boom" } }),
+      json(TEXT_INTERACTION)
+    );
+    await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-failed"));
+    await expect(provider.generate("gemini-3.5-flash-lite", turn("two"), options("s-failed"))).rejects.toThrow("boom");
+    await provider.generate("gemini-3.5-flash-lite", turn("two"), options("s-failed"));
+    expect(bodies.map((b) => b.previous_interaction_id)).toEqual([undefined, "v1_good", "v1_good"]);
+  });
+
+  it("drops the chain at a switch from another provider, also when that turn's reply is cut", async () => {
+    const cut = () =>
+      new Response('event: interaction.created\ndata: {"event_type":"interaction.created","interaction":{"id":"v1_cut"}}\n\n', {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    const bodies = serve(json({ ...TEXT_INTERACTION, id: "v1_before" }), cut, json(TEXT_INTERACTION));
+    await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-switch"));
+    noteProviderTurn("s-switch", "openai"); // another provider answered a turn Google never saw
+    await expect(provider.stream("gemini-3.5-flash-lite", turn("two"), options("s-switch")).result()).rejects.toThrow();
+    await provider.generate("gemini-3.5-flash-lite", turn("two"), options("s-switch"));
+    expect(bodies[2]!.previous_interaction_id).toBeUndefined();
+    expect(JSON.stringify(bodies[2]!.input)).toContain("first"); // the whole history again
+  });
+});

@@ -11,10 +11,12 @@ export interface WakeDeliveryItem {
   taskId: string;
   workerId: string;
   workerName: string;
-  kind: "dynamic" | "fixed";
+  /** `"tool"`: a `background: true` tool call; `workerId` is then the call's id and `workerName` the tool's. */
+  kind: "dynamic" | "fixed" | "tool";
   status: "completed" | "failed";
   message: string;
-  metadata: SubAgentExecutionMetadata;
+  /** A sub-agent's usage and trace; a tool has none. */
+  metadata?: SubAgentExecutionMetadata;
   /** The session whose run started the worker: the only one the result is delivered to. */
   sessionId: string;
 }
@@ -204,7 +206,7 @@ export class BackgroundWakeController {
     try {
       const stream = this.host.startWakeTurn(
         prompt,
-        batch.map((b) => b.metadata),
+        batch.flatMap((b) => (b.metadata ? [b.metadata] : [])),
         info
       );
       this.markDelivered(batch);

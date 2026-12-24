@@ -10,7 +10,7 @@ import { assertModelAllowed } from "../config/models.ts";
 import { type OwnConnection, resolveModelUnchecked } from "../providers/registry.ts";
 import { unregisterSessionFolder } from "../telemetry-file.ts";
 import { clearInteractionChains } from "../providers/google.ts";
-import { clearSessionRouting } from "../providers.ts";
+import { clearSessionRouting, providerStateKey } from "../providers.ts";
 import { findInvalidMessage, type PersistedAgentSession } from "../session/store.ts";
 import { readRunTiming } from "../session/timing.ts";
 import { telemetryBus } from "../telemetry.ts";
@@ -137,22 +137,22 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
   // Importing a snapshot invalidates prior provider chaining/routing
   // for both the previous and the restored session.
   try {
-    clearInteractionChains(prevSid);
+    clearInteractionChains(providerStateKey(prevSid, agent.stateOwner));
   } catch {
     // why: clearing provider state is best effort; what is left expires by itself.
   }
   try {
-    clearSessionRouting(prevSid);
+    clearSessionRouting(providerStateKey(prevSid, agent.stateOwner));
   } catch {
     // why: clearing provider state is best effort; what is left expires by itself.
   }
   try {
-    clearInteractionChains(agent.sessionId);
+    clearInteractionChains(providerStateKey(agent.sessionId, agent.stateOwner));
   } catch {
     // why: clearing provider state is best effort; what is left expires by itself.
   }
   try {
-    clearSessionRouting(agent.sessionId);
+    clearSessionRouting(providerStateKey(agent.sessionId, agent.stateOwner));
   } catch {
     // why: clearing provider state is best effort; what is left expires by itself.
   }

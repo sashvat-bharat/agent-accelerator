@@ -295,12 +295,13 @@ export interface AgentConfig {
   onWake?: BackgroundWakeHandler;
 }
 
-/** Context passed to `AgentConfig.onWake` / `agent.onWake(...)` when background sub-agent completions wake an idle agent. */
+/** Context passed to `AgentConfig.onWake` / `agent.onWake(...)` when background sub-agents or tools wake an idle agent. */
 export interface BackgroundWakeInfo {
   taskId: string;
   workerId: string;
   workerName: string;
-  kind: "dynamic" | "fixed";
+  /** `"tool"` for a `background: true` tool call: `workerId` is the call's id, `workerName` the tool's name. */
+  kind: "dynamic" | "fixed" | "tool";
   status: "completed" | "failed";
   /** Additional background task ids coalesced into this wake turn when multiple workers settled together. */
   taskIds: string[];
