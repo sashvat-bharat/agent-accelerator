@@ -11,6 +11,7 @@
 - With `stateless: true` and sub-agents, the turn that reports an answer now sees the conversation of the run that started the sub-agent. Before, the model got the answer without the question.
 - A sub-agent run that cannot start (for example, its model is no longer on your list) is now a failed task. Before, the sub-agent stayed busy for good, and waiting for it froze the process.
 - A `ModelProvider.*` result used as `dynamicSubagents.model` or as a sub-agent's `model` now keeps its key, address and thinking level. Before, workers lost them and failed with a missing address. A helper with its own address no longer gets the main agent's key or headers, even when both name the same provider.
+- Sub-agents written as data now have the main agent's `maxTurns` and `serviceTier`, as dynamic workers do. Before, they had unlimited turns and the default tier.
 
 ## Upgrading to 1.7.5
 

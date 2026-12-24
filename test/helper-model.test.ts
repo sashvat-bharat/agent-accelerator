@@ -64,3 +64,16 @@ describe("a worker model with its own key and address", () => {
     ]);
   });
 });
+
+describe("a sub-agent written as data", () => {
+  it("has the main agent's turn limit and service tier, as dynamic workers do", () => {
+    const agent = lead([], {
+      maxTurns: 1,
+      serviceTier: "flex",
+      dynamicSubagents: { enabled: false, model: own },
+      subagents: [{ name: "helper", description: "Helps.", instructions: "Help." }],
+    });
+    const helper = agent.fixedWorker("helper")!;
+    expect([helper.maxTurns, helper.serviceTier]).toEqual([1, "flex"]);
+  });
+});

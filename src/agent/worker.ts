@@ -376,6 +376,8 @@ export function buildSubAgentConfig(parent: Agent, spec: SubAgentSpec, position:
     apiKey: connection.apiKey,
     baseUrl: connection.baseUrl,
     ...(connection.level ? { thinking: connection.level } : {}),
+    serviceTier: parent.serviceTier,
+    maxTurns: parent.maxTurns,
     ...parent.inheritableConfig(),
   };
   workerConfigs.add(config); // SDK-built: never takes the spending-cap settings, like every other SDK-built worker
