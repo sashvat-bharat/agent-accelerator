@@ -19,18 +19,20 @@ export class NamedSessions {
   constructor(
     private readonly defaultId: () => string,
     private readonly defaultContext: () => AgentContext,
-    private readonly create: () => AgentContext
+    private readonly create: () => AgentContext,
+    /** The key this Agent keeps a session's provider state under. */
+    private readonly stateKey: (id: string) => string
   ) {}
 
   // Forgets a session's provider chain and routing state; in: every removal below, out: nothing.
   private forget(id: string): void {
     try {
-      clearInteractionChains(id);
+      clearInteractionChains(this.stateKey(id));
     } catch {
       // why: clearing provider state is best effort; what is left expires by itself.
     }
     try {
-      clearSessionRouting(id);
+      clearSessionRouting(this.stateKey(id));
     } catch {
       // why: clearing provider state is best effort; what is left expires by itself.
     }

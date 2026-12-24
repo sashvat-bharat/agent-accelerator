@@ -71,6 +71,19 @@ interface SessionRoutingState {
 }
 
 const sessionRouting = new Map<string, SessionRoutingState>();
+/** The most sessions provider state is kept for; the one unused longest goes first. */
+export const MAX_SESSION_STATES = 2_000;
+
+/** The key provider state is kept under for one Agent's session, so two Agents on one session id never share a server-side chain or routing. */
+export function providerStateKey(sessionId: string, owner: string): string {
+  return `${sessionId}\u0000${owner}`;
+}
+
+/** Deletes the state under a key, and under every Agent's key of it when it is a plain session id. */
+export function deleteSessionState<T>(states: Map<string, T>, key: string): void {
+  states.delete(key);
+  for (const other of states.keys()) if (other.startsWith(`${key}\u0000`)) states.delete(other);
+}
 
 /** Records which provider served a turn so adapters can detect switches. */
 export function noteProviderTurn(sessionId: string | undefined, providerId: string): void {
@@ -80,7 +93,10 @@ export function noteProviderTurn(sessionId: string | undefined, providerId: stri
     state.mixedProviders = true;
   }
   state.lastProvider = providerId;
+  sessionRouting.delete(sessionId); // re-inserted: the map's order is by last use
   sessionRouting.set(sessionId, state);
+  const oldest = sessionRouting.keys().next().value;
+  if (sessionRouting.size > MAX_SESSION_STATES && oldest !== undefined) sessionRouting.delete(oldest);
 }
 
 /** Returns the provider id that served the previous turn in this session. */
@@ -97,7 +113,7 @@ export function isMixedProviderSession(sessionId: string | undefined): boolean {
 
 /** Clears routing state for a session (mainly for tests). */
 export function clearSessionRouting(sessionId?: string): void {
-  if (sessionId) sessionRouting.delete(sessionId);
+  if (sessionId) deleteSessionState(sessionRouting, sessionId);
   else sessionRouting.clear();
 }
 

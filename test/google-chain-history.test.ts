@@ -58,3 +58,37 @@ for (const mode of ["run", "stream"] as const) {
     });
   });
 }
+
+describe("two Agents on one session id", () => {
+  it("never continue each other's chain, and closing one leaves the other's", async () => {
+    const sent: Array<{ who: string; previous: unknown }> = [];
+    const turns: Record<string, number> = {};
+    const shared = (who: string) =>
+      new Agent({
+        model: "google/gemini-3.5-flash-lite",
+        apiKey: `key-${who}`,
+        sessionId: "shared",
+        fetch: (async (_url: string, init: RequestInit) => {
+          sent.push({ who, previous: JSON.parse(String(init.body)).previous_interaction_id });
+          turns[who] = (turns[who] ?? 0) + 1;
+          return new Response(JSON.stringify(interaction(`v1_${who}${turns[who]}`, answer.steps)), { status: 200 });
+        }) as unknown as typeof fetch,
+      });
+    const a = shared("a");
+    const b = shared("b");
+    await a.run("one");
+    await b.run("one");
+    await a.run("two");
+    await b.run("two");
+    await b.close();
+    await a.run("three");
+    expect(sent.map((s) => [s.who, s.previous])).toEqual([
+      ["a", undefined],
+      ["b", undefined],
+      ["a", "v1_a1"],
+      ["b", "v1_b1"],
+      ["a", "v1_a2"],
+    ]);
+    await a.close();
+  });
+});

@@ -491,7 +491,7 @@ function toolCallOf(block: ResponseBlock): ToolCallRecord {
 function readWholeReply(
   reply: { status: number; statusText: string; headers: Record<string, string>; text: string },
   modelId: string,
-  sessionId: string | undefined,
+  stateKey: string | undefined,
   startTime: number,
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
@@ -512,7 +512,7 @@ function readWholeReply(
   const problem = messageReplyProblem(parsed);
   if (problem) throw badReplyError("anthropic", modelId, request.url, problem, reply.text);
   const message = parsed as MessageObject; // checked by messageReplyProblem above
-  noteProviderTurn(sessionId, "anthropic");
+  noteProviderTurn(stateKey, "anthropic");
   return parseMessage(message, modelId, Date.now() - startTime, {
     request,
     response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: message },
@@ -770,7 +770,7 @@ export class AnthropicMessagesProvider implements Provider {
     const doCall = async (): Promise<ProviderGenerateResult> => {
       const res = await this.doFetch(url, body, options, apiKey, options?.signal);
       this.throwIfError(res.status, url, res.text, clean, res.headers);
-      return readWholeReply(res, clean, sessionId, startTime, rawRequest);
+      return readWholeReply(res, clean, options?.stateKey ?? sessionId, startTime, rawRequest);
     };
 
     return withRetries(doCall, {
@@ -826,7 +826,7 @@ export class AnthropicMessagesProvider implements Provider {
             readWholeReply(
               { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
               clean,
-              sessionId,
+              options?.stateKey ?? sessionId,
               startTime,
               rawRequest
             ),
@@ -978,7 +978,7 @@ export class AnthropicMessagesProvider implements Provider {
         }
 
         const hasTerminal = sawStop || stopReason !== undefined;
-        noteProviderTurn(sessionId, "anthropic");
+        noteProviderTurn(options?.stateKey ?? sessionId, "anthropic");
         // Anthropic ends every message with message_stop (no [DONE]): a stream without it, or with a cut tool call, is incomplete.
         const incomplete = incompleteStreamCheck({
           provider: "anthropic",

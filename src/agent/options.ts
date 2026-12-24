@@ -14,6 +14,7 @@ import type { CacheOption, ServiceTier, ThinkingConfig, ThinkingLevel } from "..
 import type { Prompts } from "../prompts/prompts.ts";
 import { validateModelThinking } from "../models/catalog.ts";
 import { telemetryBus } from "../telemetry.ts";
+import { providerStateKey } from "../providers.ts";
 
 /** The bare level of a `thinking` option (`"high"` or `{ level: "high" }`); in: the Agent constructor, the run starters and `buildProviderOptions`, out: a level or undefined. */
 export function levelOfThinking(thinking: ThinkingOption | undefined): ThinkingLevel | undefined {
@@ -82,6 +83,8 @@ export interface ProviderOptionSource {
   cache?: CacheOption;
   serviceTier?: ServiceTier;
   sessionId: string;
+  /** Tells this Agent's provider state apart from another Agent's on the same session id. */
+  stateOwner: string;
   outputSpec?: StructuredOutputSpec;
   prompts: Prompts;
   googleTier?: "free" | "paid";
@@ -118,6 +121,7 @@ export function buildProviderOptions(
     ...(agent.cache ? { cache: agent.cache } : {}),
     serviceTier: agent.serviceTier,
     sessionId,
+    stateKey: providerStateKey(sessionId, agent.stateOwner),
     ...(agent.outputSpec ? { output: agent.outputSpec } : {}),
     prompts: { structuredOutput: agent.prompts.structuredOutput, toolBridge: agent.prompts.toolBridge },
     ...(agent.googleTier ? { googleTier: agent.googleTier } : {}),

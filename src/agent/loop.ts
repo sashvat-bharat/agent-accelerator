@@ -1376,12 +1376,12 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       answeredTurns++;
 
       // Canonical session routing: lets adapters detect provider switches.
-      noteProviderTurn(runOptions?.sessionId || options?.sessionId, provider.id);
+      noteProviderTurn(providerOptions.stateKey ?? providerOptions.sessionId, provider.id);
 
       promoteThinkingIfAllowed(genResult, runOptions);
 
       // Count the reply and record the assistant turn in context
-      keepReply(context, runOptions?.sessionId || options?.sessionId, () => {
+      keepReply(context, providerOptions.stateKey ?? providerOptions.sessionId, () => {
         recordModelTurn(config, accumulatedUsage, genResult.usage, spec, limits.maxTotalTokens);
         context.addAssistantMessage(
           genResult.text,
@@ -1597,7 +1597,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       used.outOfTurns = used.turns >= maxTurns; // set before `willRetry` is asked
     }
     try {
-      settleFailedRun(config, err, preRunCp, sessionIdForRollback, isAbort, toolsExecuted);
+      settleFailedRun(config, err, preRunCp, config.options?.stateKey ?? sessionIdForRollback, isAbort, toolsExecuted);
     } catch {
       // why: rollback is best-effort — the original error takes precedence.
     }
@@ -1891,11 +1891,11 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         throwIfCancelled({ usage: accumulatedUsage, turns, text: (turnResponse as { text?: string })?.text });
         lastResponse = turnResponse;
         // Canonical session routing: lets adapters detect provider switches.
-        noteProviderTurn(runOptions?.sessionId || options?.sessionId, provider.id);
+        noteProviderTurn(providerOptions.stateKey ?? providerOptions.sessionId, provider.id);
 
         promoteThinkingIfAllowed(turnResponse, runOptions);
 
-        keepReply(context, runOptions?.sessionId || options?.sessionId, () => {
+        keepReply(context, providerOptions.stateKey ?? providerOptions.sessionId, () => {
           recordModelTurn(config, accumulatedUsage, turnResponse.usage, spec2, streamLimits.maxTotalTokens);
           context.addAssistantMessage(
             turnResponse.text,
@@ -2147,7 +2147,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       // Streaming onFailure rollback (same policy as runAgentLoop;
       // aborts excluded so partial history survives).
       try {
-        settleFailedRun(config, err, streamPreCp, streamSessionId, isAbort, toolsExecuted);
+        settleFailedRun(config, err, streamPreCp, config.options?.stateKey ?? streamSessionId, isAbort, toolsExecuted);
       } catch {
         // why: rollback is best-effort — the original error takes precedence.
       }

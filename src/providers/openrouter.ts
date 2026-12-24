@@ -1092,7 +1092,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
 
         // Did the stream really end? Read before the tool-call and refusal overrides below, which also set sawFinishReason.
         const hasTerminal = completedBody !== undefined || sawFinishReason || sawUsage;
-        noteProviderTurn(sessionId, "openrouter");
+        noteProviderTurn(options?.stateKey ?? sessionId, "openrouter");
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;

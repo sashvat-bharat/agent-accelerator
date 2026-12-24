@@ -330,7 +330,7 @@ function responseFailure(error: unknown, modelId: string): Error {
 function readWholeReply(
   reply: { status: number; statusText: string; headers: Record<string, string>; text: string },
   modelId: string,
-  sessionId: string | undefined,
+  stateKey: string | undefined,
   startTime: number,
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
@@ -353,7 +353,7 @@ function readWholeReply(
   const response = parsed as ResponsesObject; // checked by responsesReplyProblem above
   // Stateless turns never establish chains, but the session store still
   // records the turn so other providers' switch detection keeps working.
-  noteProviderTurn(sessionId, "openai");
+  noteProviderTurn(stateKey, "openai");
   return parseResponse(response, modelId, Date.now() - startTime, {
     request,
     response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: response },
@@ -902,7 +902,7 @@ export class OpenAIResponsesProvider implements Provider {
     const doCall = async (): Promise<ProviderGenerateResult> => {
       const res = await this.doFetch(url, body, options, apiKey, sessionId, options?.signal);
       this.throwIfError(res.status, url, res.text, clean, res.headers);
-      return readWholeReply(res, clean, sessionId, startTime, rawRequest);
+      return readWholeReply(res, clean, options?.stateKey ?? sessionId, startTime, rawRequest);
     };
 
     try {
@@ -973,7 +973,7 @@ export class OpenAIResponsesProvider implements Provider {
             readWholeReply(
               { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
               clean,
-              sessionId,
+              options?.stateKey ?? sessionId,
               startTime,
               rawRequest
             ),
@@ -1225,7 +1225,7 @@ export class OpenAIResponsesProvider implements Provider {
 
         // Did the stream really end? Read before the tool-call and refusal overrides below, which also set sawFinishReason.
         const hasTerminal = completedBody !== undefined || sawFinishReason || sawUsage;
-        noteProviderTurn(sessionId, "openai");
+        noteProviderTurn(options?.stateKey ?? sessionId, "openai");
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;

@@ -174,6 +174,8 @@ export interface ProviderRequestOptions {
   toolChoice?: "auto" | "none" | "required" | "validated" | { type: "function"; function: { name: string } };
   signal?: AbortSignal;
   sessionId?: string;
+  /** What the built-in adapters keep this session's chain and routing state under (unset: `sessionId`). Set by the Agent; never sent. @internal */
+  stateKey?: string;
   env?: Record<string, string>;
   maxRetries?: number;
   maxRetryDelayMs?: number;

@@ -16,6 +16,7 @@
 
 - On Google, a reply that comes back `failed`, or a turn cut short right after you switched from another provider, no longer leaves the conversation chained to the wrong turn.
 - On Google, a reply that the history does not get (an empty one, or one that passed a budget or token limit) no longer stays the end of the chain. Before, the next run sent tool results Google had already answered.
+- Two `Agent`s with the same `sessionId` no longer share one Google conversation, and closing or resetting one no longer clears the other's. A new `Agent` on a `sessionId` another one used sends its history once, instead of continuing the old chain.
 
 ## Upgrading to 1.7.5
 

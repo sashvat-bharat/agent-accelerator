@@ -599,7 +599,7 @@ function readWholeReply(
   reply: { status: number; statusText: string; headers: Record<string, string>; text: string },
   prefix: string,
   modelId: string,
-  sessionId: string | undefined,
+  stateKey: string | undefined,
   startTime: number,
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
@@ -622,7 +622,7 @@ function readWholeReply(
   const response = parsed as ChatResponse; // checked by chatReplyProblem above
   // Stateless turns never establish chains, but the session store still
   // records the turn so other providers' switch detection keeps working.
-  noteProviderTurn(sessionId, prefix);
+  noteProviderTurn(stateKey, prefix);
   return parseResponse(response, prefix, modelId, Date.now() - startTime, {
     request,
     response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: response },
@@ -996,7 +996,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     const doCall = async (): Promise<ProviderGenerateResult> => {
       const res = await this.doFetch(url, body, options, apiKey, sessionId, options?.signal);
       this.throwIfError(res.status, url, res.text, clean, res.headers);
-      return readWholeReply(res, this.prefix, clean, sessionId, startTime, rawRequest);
+      return readWholeReply(res, this.prefix, clean, options?.stateKey ?? sessionId, startTime, rawRequest);
     };
 
     try {
@@ -1063,7 +1063,7 @@ export class OpenAICompatibleChatProvider implements Provider {
               { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
               prefix,
               clean,
-              sessionId,
+              options?.stateKey ?? sessionId,
               startTime,
               rawRequest
             ),
@@ -1221,7 +1221,7 @@ export class OpenAICompatibleChatProvider implements Provider {
 
         // Did the stream really end? Read before the tool-call and refusal overrides below, which also set sawFinishReason.
         const hasTerminal = completedBody !== undefined || sawFinishReason || sawUsage;
-        noteProviderTurn(sessionId, prefix);
+        noteProviderTurn(options?.stateKey ?? sessionId, prefix);
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;

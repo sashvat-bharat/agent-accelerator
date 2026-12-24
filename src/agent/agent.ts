@@ -91,7 +91,7 @@ import {
   type SteerEntry,
 } from "./loop.ts";
 import { isRetryableRun, readRetryAfterMs, sleep } from "../utils/retry.ts";
-import { createSessionId, nowMs, newRunId, previewPrompt } from "../utils/session.ts";
+import { createSessionId, nowMs, newRunId, previewPrompt, createTrackingId } from "../utils/session.ts";
 import { chargeBudgetUsage, checkBudget, subscribeToSubAgentForSessions, type SubAgentTrace } from "./delegation.ts";
 import { reportImageCallsTo, type ImagePriceSource } from "../image/spend.ts";
 import {
@@ -122,7 +122,7 @@ import {
 import { SessionJournal } from "../session/journal.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { ToolLogs, type ToolLogWriter } from "../session/tool-log.ts";
-import { clearSessionRouting, normalizeStructuredOutput } from "../providers.ts";
+import { clearSessionRouting, normalizeStructuredOutput, providerStateKey } from "../providers.ts";
 import type { ModelSpec, StructuredOutputSpec } from "../types/model.ts";
 import type { ModelProviderInstance, OwnConnection } from "../providers/registry.ts";
 import { clearInteractionChains } from "../providers/google.ts";
@@ -298,11 +298,14 @@ export class Agent {
   readonly runLimits: AgentRunLimits;
   /** The active run and the waiting queue (see `run-control.ts`). */
   private readonly rc: RunControl;
+  /** Keys this Agent's provider state (server-side chains, routing) apart from other Agents on the same session id. @internal */
+  readonly stateOwner: string = createTrackingId().slice(0, 12);
   /** Named session contexts for `sessionId` runs (LRU 100 + TTL). */
   private readonly named: NamedSessions = new NamedSessions(
     () => this.sessionId,
     () => this.context,
-    () => new AgentContext(this.getFullInstructions())
+    () => new AgentContext(this.getFullInstructions()),
+    (id) => providerStateKey(id, this.stateOwner)
   );
   /** Coalesced persistence single-flight flag. */
   persistScheduled = false;
@@ -834,8 +837,8 @@ export class Agent {
     const dir = this.persistFolderFor(this.sessionId);
     if (dir) unlockFolder(dir, { removeIfEmpty: this.persistConfig?.dir !== undefined });
     unregisterSessionFolder(this.sessionId);
-    clearInteractionChains(this.sessionId);
-    clearSessionRouting(this.sessionId);
+    clearInteractionChains(providerStateKey(this.sessionId, this.stateOwner));
+    clearSessionRouting(providerStateKey(this.sessionId, this.stateOwner));
     this.named.clear(); // and the provider state of every named session
     unregisterAgent(this);
   }
@@ -1348,12 +1351,12 @@ export class Agent {
     this.activeMark = undefined;
     // Reset also drops session-scoped provider chaining/routing.
     try {
-      clearInteractionChains(sid);
+      clearInteractionChains(providerStateKey(sid, this.stateOwner));
     } catch {
       // why: clearing provider state is best effort; what is left expires by itself.
     }
     try {
-      clearSessionRouting(sid);
+      clearSessionRouting(providerStateKey(sid, this.stateOwner));
     } catch {
       // why: clearing provider state is best effort; what is left expires by itself.
     }
@@ -1838,6 +1841,7 @@ export class Agent {
       cache: this.cache,
       serviceTier: this.serviceTier,
       sessionId: this.sessionId,
+      stateOwner: this.stateOwner,
       outputSpec: this.outputSpec,
       prompts: this.prompts,
       googleTier: this.googleTier,
