@@ -55,7 +55,7 @@ import { normalizeMediaInput } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { ConfigError, isAbortError, abortError } from "../types/errors.ts";
 import { DEFAULT_PROMPTS } from "../prompts/prompts.ts";
 import {
@@ -917,7 +917,10 @@ export class OpenRouterChatCompletionsProvider implements Provider {
             "[Agent Accelerator] Missing OpenRouter API key. Set OPENROUTER_API_KEY or pass apiKey."
           );
         }
-        assertModalitiesSupported(context, "openrouter", clean);
+        context = readableContext(context, "openrouter", clean, {
+          note: options?.prompts?.mediaOmitted,
+          check: (fresh) => assertModalitiesSupported(fresh, "openrouter", clean),
+        });
         const baseUrl = resolveBaseUrl(options);
         const url = `${baseUrl}/chat/completions`;
         const sessionId = options?.sessionId;

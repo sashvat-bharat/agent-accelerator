@@ -51,7 +51,7 @@ import { ConfigError, ValidationError, isAbortError, abortError } from "../types
 import { safeStringify } from "../utils/serialization.ts";
 import { stripSchemaForGoogle } from "../tools/schema.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { badReplyError, interactionReplyProblem } from "./reply-guard.ts";
 import { withRetries, sleep, isRetryableRun } from "../utils/retry.ts";
 import { shouldEchoSignature } from "../utils/headers.ts";
@@ -1286,7 +1286,10 @@ export class GoogleInteractionsProvider implements Provider {
     // Fail fast before any network call when the catalog knows the model
     // lacks the requested modality (clear one-liner instead of a provider 400).
     // Unknown models skip the guard; the provider verdict surfaces concisely.
-    assertModalitiesSupported(context, "google", clean);
+    context = readableContext(context, "google", clean, {
+      note: options?.prompts?.mediaOmitted,
+      check: (fresh) => assertModalitiesSupported(fresh, "google", clean),
+    });
     const baseUrl = resolveBaseUrl(options);
     const url = `${baseUrl}/interactions`;
     const sessionId = options?.sessionId;
@@ -1392,7 +1395,10 @@ export class GoogleInteractionsProvider implements Provider {
             "[Agent Accelerator] Missing Google API key. Set GEMINI_API_KEY (or GOOGLE_API_KEY) or pass apiKey."
           );
         }
-        assertModalitiesSupported(context, "google", clean);
+        context = readableContext(context, "google", clean, {
+          note: options?.prompts?.mediaOmitted,
+          check: (fresh) => assertModalitiesSupported(fresh, "google", clean),
+        });
         const baseUrl = resolveBaseUrl(options);
         const url = `${baseUrl}/interactions?alt=sse`;
         const sessionId = options?.sessionId;

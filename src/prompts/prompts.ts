@@ -13,6 +13,7 @@ const FILES = {
   structuredOutput: "structured-output.md",
   additionalContext: "additional-context.md",
   toolBridge: "tool-bridge.md",
+  mediaOmitted: "media-omitted.md",
   toolTruncatedArguments: "tool-truncated-arguments.md",
   toolNotFound: "tool-not-found.md",
   toolSchemaError: "tool-schema-error.md",
@@ -45,7 +46,7 @@ function readPrompt(file: string): string {
  * The prompts as shipped. Placeholders (`{{name}}`) are filled in by the SDK: `reasoningDirective` none;
  * `structuredOutput` `{{schema}}`; `additionalContext` `{{context}}`; `toolTruncatedArguments`, `toolRepeatBlocked`
  * `{{tool}}`; `toolNotFound` `{{tool}}`, `{{suggestion}}`; `toolSchemaError` `{{tool}}`, `{{detail}}`, `{{keys}}`,
- * `{{expected}}`; `toolInterrupted` `{{tool}}`, `{{id}}`; `workerReplied` `{{id}}`, `{{text}}`; `workerFailed` `{{id}}`,
+ * `{{expected}}`; `toolInterrupted` `{{tool}}`, `{{id}}`; `mediaOmitted` `{{kind}}`; `workerReplied` `{{id}}`, `{{text}}`; `workerFailed` `{{id}}`,
  * `{{reason}}`; `backgroundStarted` `{{tool}}`, `{{id}}`; `backgroundFinished` `{{tool}}`, `{{id}}`, `{{text}}`;
  * `backgroundFailed` `{{tool}}`, `{{id}}`, `{{reason}}`; `subagentsTool` `{{TOOLS}}`, `{{LIMIT}}`; `scheduledActionsTool` `{{TOOLS}}`.
  */

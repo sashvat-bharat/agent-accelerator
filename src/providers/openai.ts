@@ -51,7 +51,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.
 import { clampCacheKey } from "../utils/cache.ts";
 import { normalizeMediaInput } from "../utils/media.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { assertModalitiesSupported, assertNoVideoPartsOnResponses } from "./modalities.ts";
+import { assertModalitiesSupported, assertNoVideoPartsOnResponses, readableContext } from "./modalities.ts";
 import { badReplyError, carriesError, responsesReplyProblem } from "./reply-guard.ts";
 import { ConfigError } from "../types/errors.ts";
 import { withRetries } from "../utils/retry.ts";
@@ -400,6 +400,19 @@ function replayItems(
   if (!keep.some((i) => i.type === "reasoning") || toolCalls.some((c) => hasTruncatedToolArguments(c.arguments)))
     return undefined;
   return { provider: "openai", steps: keep };
+}
+
+// The context this adapter can send: the new input checked, older media the model cannot read noted; in: generate/stream, out: the context to build from.
+function readable(context: ProviderContext, modelId: string, options?: ProviderRequestOptions): ProviderContext {
+  return readableContext(context, "openai", modelId, {
+    wire: ["video"],
+    note: options?.prompts?.mediaOmitted,
+    // Refuses what the model or the Responses wire cannot take; in: the new input, out: nothing or a ValidationError.
+    check: (fresh) => {
+      assertModalitiesSupported(fresh, "openai", modelId);
+      assertNoVideoPartsOnResponses(fresh, "openai", modelId);
+    },
+  });
 }
 
 // True when a finished turn's stored items can go into a stateless request and still say what the history says: sealed reasoning, a message or call after it, nothing cut off; in: an assistant message and its items, out: boolean.
@@ -916,8 +929,7 @@ export class OpenAIResponsesProvider implements Provider {
     // lacks the requested modality (e.g. gpt-5-nano is text+image only, so
     // audio/pdf/video get a one-line `unsupported X input` instead of a
     // confusing `file_url too long` / `Failed to download file.`).
-    assertModalitiesSupported(context, "openai", clean);
-    assertNoVideoPartsOnResponses(context, "openai", clean);
+    context = readable(context, clean, options);
     const baseUrl = resolveBaseUrl(options);
     const url = `${baseUrl}/responses`;
     const sessionId = options?.sessionId;
@@ -978,8 +990,7 @@ export class OpenAIResponsesProvider implements Provider {
             "[Agent Accelerator] Missing OpenAI API key. Set OPENAI_API_KEY (or OPENAI_BASE_API_KEY) or pass apiKey."
           );
         }
-        assertModalitiesSupported(context, "openai", clean);
-        assertNoVideoPartsOnResponses(context, "openai", clean);
+        context = readable(context, clean, options);
         const baseUrl = resolveBaseUrl(options);
         const url = `${baseUrl}/responses`;
         const sessionId = options?.sessionId;

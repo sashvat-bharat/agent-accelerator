@@ -192,7 +192,7 @@ export interface ProviderRequestOptions {
   /** `fetch` implementation used for the provider request (defaults to global `fetch`). */
   fetch?: typeof fetch;
   /** The SDK prompts adapters put in a request (`AgentConfig.prompts`); defaults when unset. */
-  prompts?: Pick<Prompts, "structuredOutput" | "toolBridge">;
+  prompts?: Pick<Prompts, "structuredOutput" | "toolBridge" | "mediaOmitted">;
   /** Per-request timeout in ms (set by the loop from `limits.requestTimeoutMs`; unset = none). */
   timeoutMs?: number;
   /** `false` leaves `stream_options` out of a generic OpenAI-compatible request (the `compat.no_stream_options` setting does the same for every call). */

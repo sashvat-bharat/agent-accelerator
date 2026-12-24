@@ -123,7 +123,11 @@ export function buildProviderOptions(
     sessionId,
     stateKey: providerStateKey(sessionId, agent.stateOwner),
     ...(agent.outputSpec ? { output: agent.outputSpec } : {}),
-    prompts: { structuredOutput: agent.prompts.structuredOutput, toolBridge: agent.prompts.toolBridge },
+    prompts: {
+      structuredOutput: agent.prompts.structuredOutput,
+      toolBridge: agent.prompts.toolBridge,
+      mediaOmitted: agent.prompts.mediaOmitted,
+    },
     ...(agent.googleTier ? { googleTier: agent.googleTier } : {}),
     ...(toolChoice !== undefined ? { toolChoice } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),

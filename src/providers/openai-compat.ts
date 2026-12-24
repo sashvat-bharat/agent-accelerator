@@ -60,7 +60,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive, shouldEchoSignature } fr
 import { normalizeMediaInput } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { badReplyError, chatReplyProblem } from "./reply-guard.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
@@ -365,6 +365,24 @@ function assertNoVideoOrFileParts(context: ProviderContext, prefix: string, mode
       ? `[${prefix}/${modelId}] unsupported video input (generic OpenAI-compatible endpoints carry text/image/audio only). Use a video-capable model (e.g. google/gemini-*) or drop the video part.`
       : `[${prefix}/${modelId}] unsupported file input (generic OpenAI-compatible endpoints carry text/image/audio only). Use a file-capable model (e.g. google/gemini-*) or convert the document to text before sending it.`;
   throw new ValidationError(message, { provider: prefix, model: modelId });
+}
+
+// The context this adapter can send: the new input checked, older media the model or the wire cannot take noted; in: generate/stream, out: the context to build from.
+function readable(
+  context: ProviderContext,
+  prefix: string,
+  modelId: string,
+  options?: ProviderRequestOptions
+): ProviderContext {
+  return readableContext(context, prefix, modelId, {
+    wire: ["video", "file"],
+    note: options?.prompts?.mediaOmitted,
+    // Refuses what the model or the wire cannot take; in: the new input, out: nothing or a ValidationError.
+    check: (fresh) => {
+      assertModalitiesSupported(fresh, prefix, modelId);
+      assertNoVideoOrFileParts(fresh, prefix, modelId);
+    },
+  });
 }
 
 /** The provider prefix and model id a request is for, named in its input errors. */
@@ -972,8 +990,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     // Fail fast before any network call when the catalog knows the model
     // lacks the requested modality. Unknown models skip the guard; the
     // endpoint verdict surfaces concisely. Cheap local checks run first.
-    assertModalitiesSupported(context, this.prefix, clean);
-    assertNoVideoOrFileParts(context, this.prefix, clean);
+    context = readable(context, this.prefix, clean, options);
     const baseUrl = this.baseUrl(options, clean);
     const apiKey = this.requireApiKey(baseUrl, options);
     const url = `${baseUrl}/chat/completions`;
@@ -1026,8 +1043,7 @@ export class OpenAICompatibleChatProvider implements Provider {
 
     (async () => {
       try {
-        assertModalitiesSupported(context, prefix, clean);
-        assertNoVideoOrFileParts(context, prefix, clean);
+        context = readable(context, prefix, clean, options);
         const baseUrl = this.baseUrl(options, clean);
         const apiKey = this.requireApiKey(baseUrl, options);
         const url = `${baseUrl}/chat/completions`;

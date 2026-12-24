@@ -38,6 +38,7 @@ Every prompt you leave out keeps its default. An unknown name, an empty text, or
 | `structuredOutput` | System prompt, only for a model without native JSON output (after a `[Structured Output]` line) | **`{{schema}}`** |
 | `additionalContext` | Start of a user turn that has `additionalContext` (then a blank line) | **`{{context}}`** |
 | `toolBridge` | A short assistant turn between a tool result and the next user message, on OpenRouter and compatible endpoints | none |
+| `mediaOmitted` | In place of an image, audio, video or document of an earlier turn that the model in use cannot read | `{{kind}}` |
 | `toolTruncatedArguments` | Result of a call whose streamed arguments never parsed | `{{tool}}` |
 | `toolNotFound` | Result of a call to an unknown tool | `{{tool}}`, `{{suggestion}}` (" Did you mean 'x'?" or empty) |
 | `toolSchemaError` | Result of a call whose arguments fail the tool's schema | `{{tool}}`, `{{detail}}`, `{{keys}}`, `{{expected}}` |

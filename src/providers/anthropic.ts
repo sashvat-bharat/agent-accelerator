@@ -45,7 +45,7 @@ import { buildSessionHeaders, setHeaderCaseInsensitive } from "../utils/headers.
 import { normalizeMediaInput } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
-import { assertModalitiesSupported } from "./modalities.ts";
+import { assertModalitiesSupported, readableContext } from "./modalities.ts";
 import { badReplyError, messageReplyProblem } from "./reply-guard.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { withRetries } from "../utils/retry.ts";
@@ -809,7 +809,10 @@ export class AnthropicMessagesProvider implements Provider {
     if (!apiKey) {
       throw new ConfigError("[Agent Accelerator] Missing Anthropic API key. Set ANTHROPIC_API_KEY or pass apiKey.");
     }
-    assertModalitiesSupported(context, "anthropic", clean);
+    context = readableContext(context, "anthropic", clean, {
+      note: options?.prompts?.mediaOmitted,
+      check: (fresh) => assertModalitiesSupported(fresh, "anthropic", clean),
+    });
     const url = `${resolveBaseUrl(options)}/messages`;
     const sessionId = options?.sessionId;
     const body = await this.buildBody(
@@ -856,7 +859,10 @@ export class AnthropicMessagesProvider implements Provider {
         if (!apiKey) {
           throw new ConfigError("[Agent Accelerator] Missing Anthropic API key. Set ANTHROPIC_API_KEY or pass apiKey.");
         }
-        assertModalitiesSupported(context, "anthropic", clean);
+        context = readableContext(context, "anthropic", clean, {
+          note: options?.prompts?.mediaOmitted,
+          check: (fresh) => assertModalitiesSupported(fresh, "anthropic", clean),
+        });
         const url = `${resolveBaseUrl(options)}/messages`;
         const sessionId = options?.sessionId;
         const body = await this.buildBody(
