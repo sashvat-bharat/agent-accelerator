@@ -14,6 +14,8 @@
 - A `ModelProvider.*` result used as `dynamicSubagents.model` or as a sub-agent's `model` now keeps its key, address and thinking level. Before, workers lost them and failed with a missing address. A helper with its own address no longer gets the main agent's key or headers, even when both name the same provider.
 - Sub-agents written as data now have the main agent's `maxTurns` and `serviceTier`, as dynamic workers do. Before, they had unlimited turns and the default tier.
 
+- On Google, a reply that comes back `failed`, or a turn cut short right after you switched from another provider, no longer leaves the conversation chained to the wrong turn.
+
 ## Upgrading to 1.7.5
 
 1.7.5 fixes more bugs, most of them about wrong or doubled charges, lost history and sessions that share one `Agent`. No public name, option or file format changes.

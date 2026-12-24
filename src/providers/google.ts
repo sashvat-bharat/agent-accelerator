@@ -871,7 +871,7 @@ function readWholeInteraction(
   };
 }
 
-// Records a whole finished interaction and maps it: the chain pointer (dropped when nothing is stored), the provider turn and the token check, then the result (a failed one throws); in: generate, and a stream request answered in one piece, out: ProviderGenerateResult.
+// Maps a whole finished interaction (a failed one throws), then records it: the chain pointer (dropped when nothing is stored), the provider turn and the token check; a failed reply never becomes the chain's end; in: generate, and a stream request answered in one piece, out: ProviderGenerateResult.
 function finishWholeInteraction(
   reply: InteractionReply,
   modelId: string,
@@ -881,6 +881,10 @@ function finishWholeInteraction(
   request: ProviderRawData["request"]
 ): ProviderGenerateResult {
   const { interaction } = reply;
+  const parsed = parseInteraction(interaction, modelId, Date.now() - startTime, {
+    request,
+    response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: interaction },
+  });
   if (interaction.id && sessionId && store !== false) {
     setChain(sessionId, { interactionId: interaction.id, model: modelId, at: Date.now() });
   } else if (store === false && sessionId) {
@@ -888,10 +892,6 @@ function finishWholeInteraction(
     lastTurnTotals.delete(sessionId);
   }
   noteProviderTurn(sessionId, "google");
-  const parsed = parseInteraction(interaction, modelId, Date.now() - startTime, {
-    request,
-    response: { status: reply.status, statusText: reply.statusText, headers: reply.headers, body: interaction },
-  });
   checkTurnTokens(sessionId, parsed.usage);
   return parsed;
 }
@@ -1084,7 +1084,12 @@ export class GoogleInteractionsProvider implements Provider {
       if (switched) {
         // Cross-provider turn: the Google server never saw the other
         // provider's turns, so send the full canonical history explicitly and
-        // statelessly, then resume chaining fresh on the next turn.
+        // statelessly, then resume chaining fresh on the next turn. The old
+        // pointer goes now: a reply that is cut or fails must not leave it.
+        if (sessionId) {
+          interactionChains.delete(sessionId);
+          lastTurnTotals.delete(sessionId);
+        }
         body.input = await fullHistorySteps(context, download);
         // Background runs need storage (`store: false` is a 400); this turn then simply starts a fresh chain.
         if (!body.background) body.store = false;
