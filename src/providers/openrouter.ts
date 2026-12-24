@@ -983,6 +983,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
         let finishReason = "stop";
         let sawFinishReason = false;
         let sawUsage = false;
+        let sawDone = false;
         let refusalSeen = false;
         let badFrames = 0;
         let responseId: string | undefined;
@@ -990,6 +991,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
         const handleMessage = (data: string): void => {
           if (!data) return;
           if (data === "[DONE]") {
+            sawDone = true;
             sawFinishReason = sawFinishReason || completedBody !== undefined || sawUsage;
             return;
           }
@@ -1113,6 +1115,7 @@ export class OpenRouterChatCompletionsProvider implements Provider {
           hasTerminal,
           empty: !text && !cleanThinking && toolCalls.length === 0,
           unfinishedCall: hasUnfinishedToolCall(calls.values(), toolCalls),
+          cut: !sawDone,
         });
         if (incomplete) {
           eventStream.fail(incomplete);

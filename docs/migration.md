@@ -23,6 +23,8 @@
 - A prompt the SDK refuses before any request (a `ValidationError`, for example a video the model cannot read) is no longer left in the history, where it failed every later run. `onFailure: "keep"` leaves it.
 - `stream()` reports a failure after `onFailure` has been applied. Before, you could get the error first, and a run started at once could be undone by the rollback.
 - You can switch to a model that reads less in the same conversation. Images, audio, video and documents of turns already answered are sent as a short note (the `mediaOmitted` prompt) to a model that cannot read them; the history keeps them. Such a part in a new prompt is still refused.
+- On OpenRouter and compatible endpoints, a stream that stops half way, with no `finish_reason`, usage or `[DONE]`, now fails as a retryable `incomplete_stream`. Before, the half answer was returned as a finished one.
+- On compatible endpoints, an `error` sent as plain text is now reported, in a stream and in a whole reply.
 
 ## Upgrading to 1.7.5
 

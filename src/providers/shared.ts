@@ -650,15 +650,16 @@ export async function readSseData(
   if (linked.signal.aborted || eventStream.isCancelled()) throw abort();
 }
 
-// The error to fail with when a stream ended without its final event while carrying no content or an unfinished tool call, whatever the body's content type (a JSON body never gets here: openStreamResponse reads it whole); in: the adapter's state after reading, out: `eventStream.fail`, else undefined.
+// The error to fail with when a stream ended without its final event while carrying no content or an unfinished tool call, or, for a wire that marks no end of its own (`cut`), with half an answer; whatever the body's content type (a JSON body never gets here: openStreamResponse reads it whole); in: the adapter's state after reading, out: `eventStream.fail`, else undefined.
 export function incompleteStreamCheck(a: {
   provider: string;
   modelId: string;
   hasTerminal: boolean;
   empty: boolean;
   unfinishedCall: boolean;
+  cut?: boolean;
 }): Error | undefined {
-  if (a.hasTerminal || !(a.empty || a.unfinishedCall)) return undefined;
+  if (a.hasTerminal || !(a.empty || a.unfinishedCall || a.cut)) return undefined;
   return incompleteStreamError(a.provider, a.modelId);
 }
 

@@ -601,10 +601,13 @@ function withCompatSignature(sig: string | undefined): {
 
 // Throws a concise error for an HTTP 200 reply that carries only `error`; in: parseResponse, out: a thrown error.
 function throwResponseError(response: ChatResponse, prefix: string, modelId: string): void {
+  const sent: unknown = response.error;
+  const text = typeof sent === "string" ? sent.trim() : ""; // some servers send `error` as plain text
   const message =
-    response.error && typeof response.error.message === "string" && response.error.message
+    text ||
+    (response.error && typeof response.error.message === "string" && response.error.message
       ? response.error.message
-      : "OpenAI-compatible response failed";
+      : "OpenAI-compatible response failed");
   const failure: Record<string, unknown> & Error = new Error(message) as Record<string, unknown> & Error;
   if (response.error?.code !== undefined) failure["code"] = response.error.code;
   const status = errorCodeStatus(response.error?.code); // a rate limit or an overload sent with HTTP 200 is retried
@@ -1114,6 +1117,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         let finishReason = "stop";
         let sawFinishReason = false;
         let sawUsage = false;
+        let sawDone = false;
         let refusalSeen = false;
         let badFrames = 0;
         let responseId: string | undefined;
@@ -1121,6 +1125,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         const handleMessage = (data: string): void => {
           if (!data) return;
           if (data === "[DONE]") {
+            sawDone = true;
             sawFinishReason = sawFinishReason || completedBody !== undefined || sawUsage;
             return;
           }
@@ -1133,12 +1138,17 @@ export class OpenAICompatibleChatProvider implements Provider {
           }
           // Mid-stream provider error: top-level `error`, HTTP stays 200.
           // Must surface — resolving empty success hides it.
-          const topError = msg["error"] as { message?: string; code?: string | number } | undefined;
-          if (topError && typeof topError === "object") {
+          const sent = msg["error"];
+          const errorText = typeof sent === "string" ? sent.trim() : ""; // some servers send `error` as plain text
+          const topError = (sent && typeof sent === "object" ? sent : errorText ? {} : undefined) as
+            | { message?: string; code?: string | number }
+            | undefined;
+          if (topError) {
             const message =
-              typeof topError.message === "string" && topError.message
+              errorText ||
+              (typeof topError.message === "string" && topError.message
                 ? topError.message
-                : "OpenAI-compatible streaming error";
+                : "OpenAI-compatible streaming error");
             const failure: Record<string, unknown> & Error = new Error(message) as Record<string, unknown> & Error;
             if (topError.code !== undefined) failure["code"] = topError.code;
             const status = errorCodeStatus(topError.code); // a rate limit or an overload in the stream is retried
@@ -1255,6 +1265,7 @@ export class OpenAICompatibleChatProvider implements Provider {
           hasTerminal,
           empty: !text && !cleanThinking && toolCalls.length === 0,
           unfinishedCall: hasUnfinishedToolCall(calls.values(), toolCalls),
+          cut: !sawDone,
         });
         if (incomplete) {
           eventStream.fail(incomplete);
