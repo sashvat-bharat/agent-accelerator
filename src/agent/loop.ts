@@ -44,6 +44,7 @@ import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { previewPrompt } from "../utils/session.ts";
 import { DEFAULT_PROMPTS, fillPrompt, type Prompts } from "../prompts/prompts.ts";
 import { noteProviderTurn, normalizeStructuredOutput, parseStructuredOutput } from "../providers.ts";
+import { clearInteractionChains } from "../providers/google.ts";
 import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
@@ -845,6 +846,16 @@ function recordModelTurn(
   checkTokenLimit(accumulated, maxTotalTokens, config.attempts?.used.totalTokens);
 }
 
+// Counts a reply and adds it to the history. One the history does not get (empty, or a budget or token limit threw on it) must not stay the end of a server-side chain, or the next request repeats what that reply already answered; in: both loops after each model call, out: the history, else the session's chain dropped.
+function keepReply(context: AgentContext, sessionId: string | undefined, keep: () => void): void {
+  const before = context.messages.length;
+  try {
+    keep();
+  } finally {
+    if (context.messages.length === before && sessionId) clearInteractionChains(sessionId);
+  }
+}
+
 // Finalizes a turn draft, records it in the run timing collector, and notifies `onTurnTiming`; in: both loops at turn end, out: TurnTimingTrace.
 function commitTurnTiming(
   runTiming: RunTimingCollector,
@@ -1369,16 +1380,17 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
       promoteThinkingIfAllowed(genResult, runOptions);
 
-      recordModelTurn(config, accumulatedUsage, genResult.usage, spec, limits.maxTotalTokens);
-
-      // Record assistant turn in context
-      context.addAssistantMessage(
-        genResult.text,
-        genResult.toolCalls,
-        genResult.thinking,
-        genResult.thoughtSignature,
-        genResult.providerSteps
-      );
+      // Count the reply and record the assistant turn in context
+      keepReply(context, runOptions?.sessionId || options?.sessionId, () => {
+        recordModelTurn(config, accumulatedUsage, genResult.usage, spec, limits.maxTotalTokens);
+        context.addAssistantMessage(
+          genResult.text,
+          genResult.toolCalls,
+          genResult.thinking,
+          genResult.thoughtSignature,
+          genResult.providerSteps
+        );
+      });
 
       emitThinkingTrace(genResult, turns, provider.id, modelId, runOptions?.sessionId || options?.sessionId);
 
@@ -1883,15 +1895,16 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
 
         promoteThinkingIfAllowed(turnResponse, runOptions);
 
-        recordModelTurn(config, accumulatedUsage, turnResponse.usage, spec2, streamLimits.maxTotalTokens);
-
-        context.addAssistantMessage(
-          turnResponse.text,
-          turnResponse.toolCalls,
-          turnResponse.thinking,
-          turnResponse.thoughtSignature,
-          turnResponse.providerSteps
-        );
+        keepReply(context, runOptions?.sessionId || options?.sessionId, () => {
+          recordModelTurn(config, accumulatedUsage, turnResponse.usage, spec2, streamLimits.maxTotalTokens);
+          context.addAssistantMessage(
+            turnResponse.text,
+            turnResponse.toolCalls,
+            turnResponse.thinking,
+            turnResponse.thoughtSignature,
+            turnResponse.providerSteps
+          );
+        });
 
         emitThinkingTrace(turnResponse, turns, provider.id, modelId, runOptions?.sessionId || options?.sessionId);
 

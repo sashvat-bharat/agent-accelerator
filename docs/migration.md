@@ -15,6 +15,7 @@
 - Sub-agents written as data now have the main agent's `maxTurns` and `serviceTier`, as dynamic workers do. Before, they had unlimited turns and the default tier.
 
 - On Google, a reply that comes back `failed`, or a turn cut short right after you switched from another provider, no longer leaves the conversation chained to the wrong turn.
+- On Google, a reply that the history does not get (an empty one, or one that passed a budget or token limit) no longer stays the end of the chain. Before, the next run sent tool results Google had already answered.
 
 ## Upgrading to 1.7.5
 
