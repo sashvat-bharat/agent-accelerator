@@ -4,7 +4,17 @@
 
 ## Upgrading to 1.8.0
 
-1.8.0 adds background tools and fixes more bugs. No name is removed or renamed.
+1.8.0 adds background tools and fixes more bugs, most of them about what reaches the model: server-side chains, reasoning, inputs a model cannot read and half answers. No name is removed or renamed.
+
+A few changes show in a running program. Check these before you upgrade:
+
+- Claude and OpenAI are sent the reasoning of earlier turns, so input token counts are higher and a `maxTotalTokens` limit or a `budget` may stop work sooner.
+- On OpenRouter and compatible endpoints, a stream cut half way now fails instead of returning the half answer.
+- A prompt the SDK refuses is taken out of the history, and `stream()` reports a failure after the rollback.
+- Media of earlier turns that a model cannot read is sent as a note, where the call used to fail.
+- With Claude, a schema with a map is asked for in the prompt, or its tool is sent without `strict`.
+
+All the changes:
 
 - New: `tool({ background: true })`. The call answers "started" at once and the result arrives later, as a sub-agent's does. `onWake`'s `info.kind` gains `"tool"`, and three prompts are added: `backgroundStarted`, `backgroundFinished`, `backgroundFailed`. Saved sessions keep these calls in `background/` as tasks of kind `"tool"`, so they survive a restart. `agent.backgroundTools` lists and cancels the running ones (type `BackgroundToolCall`). See [Background tools](guides/tools.md#background-tools).
 - A background task whose record cannot be written (disk full, a damaged or deleted file) still delivers its answer, and reports `session.background_write_failed`. Before, the answer was lost, `wait()` threw and the process could exit on an unhandled rejection.
@@ -13,7 +23,6 @@
 - A sub-agent run that cannot start (for example, its model is no longer on your list) is now a failed task. Before, the sub-agent stayed busy for good, and waiting for it froze the process.
 - A `ModelProvider.*` result used as `dynamicSubagents.model` or as a sub-agent's `model` now keeps its key, address and thinking level. Before, workers lost them and failed with a missing address. A helper with its own address no longer gets the main agent's key or headers, even when both name the same provider.
 - Sub-agents written as data now have the main agent's `maxTurns` and `serviceTier`, as dynamic workers do. Before, they had unlimited turns and the default tier.
-
 - On Google, a reply that comes back `failed`, or a turn cut short right after you switched from another provider, no longer leaves the conversation chained to the wrong turn.
 - On Google, a reply that the history does not get (an empty one, or one that passed a budget or token limit) no longer stays the end of the chain. Before, the next run sent tool results Google had already answered.
 - Two `Agent`s with the same `sessionId` no longer share one Google conversation, and closing or resetting one no longer clears the other's. A new `Agent` on a `sessionId` another one used sends its history once, instead of continuing the old chain.
