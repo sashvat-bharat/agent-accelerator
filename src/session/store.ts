@@ -622,10 +622,15 @@ function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSessio
     ...(typeof obj.epoch === "string" ? { epoch: obj.epoch } : {}),
     ...(Array.isArray(obj.runs)
       ? {
-          runs: (obj.runs as SessionRunMark[]).map((r) => {
-            const timing = r?.timing !== undefined ? readRunTiming(r.timing) : undefined;
-            return timing ? { ...r, timing } : { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}) };
-          }),
+          runs: obj.runs
+            .filter(
+              (r): r is SessionRunMark =>
+                isRecord(r) && typeof r.id === "string" && typeof r.i === "number" && typeof r.at === "number"
+            )
+            .map((r) => {
+              const timing = r.timing !== undefined ? readRunTiming(r.timing) : undefined;
+              return timing ? { ...r, timing } : { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}) };
+            }),
         }
       : {}),
     ...(isRecord(obj.usage) ? { usage: obj.usage as unknown as UsageTotals } : {}),
@@ -723,6 +728,30 @@ export function quarantineIfCorrupt(file: string): void {
       fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
   } catch {
     // why: no file yet, or it cannot be read: nothing to quarantine.
+  }
+}
+
+/** Renames a journal whose non-final lines contain invalid JSON or non-object records to `*.corrupt-<ts>` before a snapshot overwrites it. */
+export function quarantineJournalIfCorrupt(file: string): void {
+  try {
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    for (let k = 0; k < lines.length; k++) {
+      const line = lines[k]?.trim() ?? "";
+      if (!line) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        if (lines.slice(k + 1).some((l) => l.trim())) fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+        return;
+      }
+      if (!isRecord(parsed)) {
+        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+        return;
+      }
+    }
+  } catch {
+    // why: no journal yet or already unreadable.
   }
 }
 
@@ -1058,7 +1087,12 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
       parts?: unknown;
     };
     try {
-      rec = JSON.parse(line);
+      const parsed: unknown = JSON.parse(line);
+      if (!isRecord(parsed)) {
+        stop("not a JSON object", k);
+        break;
+      }
+      rec = parsed;
     } catch {
       if (lines.slice(k + 1).some((l) => l.trim())) stop("not valid JSON", k); // a torn LAST line is just a cut-off write
       break;
@@ -1188,18 +1222,20 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
         }
         return { session: single, dir };
       }
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
       // path does not exist yet — fall through to session.json lookup
     }
     const file = path.join(dir, "session.json");
-    const read = readWithBackup(file, isLoadableSession);
+    const read = readWithBackup(file, isLoadableSession, { throwOnReadError: true });
     if (!read) return null;
     const snapshot = sessionFromPayload(read.text, file, limits);
     if (!snapshot) return null;
     let journal: string | undefined;
     try {
       journal = fs.readFileSync(path.join(dir, JOURNAL_FILE), "utf8");
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
       journal = undefined; // no journal: the snapshot is the whole session
     }
     const data = journal ? replayJournal(snapshot, journal, path.join(dir, JOURNAL_FILE)) : snapshot;
@@ -1209,7 +1245,10 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
     return { session: data, dir };
   } catch (err) {
     if (err instanceof SessionLoadError) throw err;
-    return null;
+    throw new SessionLoadError(
+      `[Agent Accelerator] Could not read session "${sessionPath}": ${err instanceof Error ? err.message : String(err)}`,
+      { file: sessionPath }
+    );
   }
 }
 

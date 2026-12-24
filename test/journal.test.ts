@@ -149,6 +149,41 @@ describe("session journal", () => {
     expect(loaded.pending?.queue.map((q) => q.prompt)).toEqual(["follow up"]);
   });
 
+  it("skips non-object run marks and journal lines, and quarantines a damaged journal before overwriting", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(user("one"));
+    await t.flush();
+    const snap = JSON.parse(t.snapshot());
+    snap.runs = [null, { id: "r1", i: 0, at: 1 }];
+    fs.writeFileSync(path.join(t.dir, "session.json"), JSON.stringify(snap), "utf8");
+    expect(loadSessionDir(t.dir)!.session.runs).toEqual([{ id: "r1", i: 0, at: 1 }]);
+
+    const journalFile = path.join(t.dir, JOURNAL_FILE);
+    fs.appendFileSync(journalFile, `null\n${JSON.stringify({ t: "msg", i: 1, m: user("two") })}\n`, "utf8");
+    const warned: string[] = [];
+    const off = telemetryBus.onEvent((e) => warned.push(e.code));
+    try {
+      expect(loadSessionDir(t.dir)!.session.messages).toHaveLength(1);
+      expect(warned).toContain("session.journal_corrupt");
+    } finally {
+      off();
+    }
+
+    // A fresh agent writing a snapshot renames the damaged journal to *.corrupt-<ts> before replacing it.
+    const next = new Agent({ model, persist: { dir: t.root }, sessionId: t.agent.sessionId });
+    next.context.messages.push(user("fresh"));
+    next.persistNow();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fs.readdirSync(t.dir).some((f) => f.startsWith(`${JOURNAL_FILE}.corrupt-`))).toBe(true);
+  });
+
+  it("throws SessionLoadError instead of returning null when session.json exists but cannot be read", () => {
+    const root = tmp();
+    const dir = path.join(root, "s-unreadable");
+    fs.mkdirSync(path.join(dir, "session.json"), { recursive: true }); // EISDIR: exists, unreadable as a file
+    expect(() => loadSessionDir(dir)).toThrow();
+  });
+
   it("ignores a torn last line", async () => {
     const t = persisted();
     t.agent.context.messages.push(user("one"));

@@ -17,6 +17,7 @@ import {
   mediaFileName,
   ownMediaRef,
   quarantineIfCorrupt,
+  quarantineJournalIfCorrupt,
   serializeSession,
   stripRedundantRawArguments,
   type SessionAgentLike,
@@ -181,7 +182,10 @@ export class SessionJournal {
     const messages = agent.context.messages;
     const epoch = randomUUID();
     const target = path.join(this.dir, "session.json");
-    if (this.epoch === undefined) quarantineIfCorrupt(target);
+    if (this.epoch === undefined) {
+      quarantineIfCorrupt(target);
+      quarantineJournalIfCorrupt(path.join(this.dir, JOURNAL_FILE));
+    }
     const pending = this.pendingOf(agent);
     const tools = agent.toolRecords ?? [];
     const data = buildSessionData(
