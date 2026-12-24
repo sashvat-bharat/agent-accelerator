@@ -64,6 +64,7 @@ import { NamedSessions } from "./named-sessions.ts";
 import { checkModelAllowed, importSessionInto } from "./agent-session.ts";
 import { doPersist, persistNow } from "./agent-persist.ts";
 import { listTrackedSubAgents, mergeSubagentTraces, trackSubAgent } from "./agent-tracking.ts";
+import { BackgroundTools } from "./background-tools.ts";
 import { RunControl, isPiped, type QueuedPrompt } from "./run-control.ts";
 import { BackgroundWakeController, formatBackgroundDelivery, type WakeDeliveryItem } from "./background-wake.ts";
 import { BackgroundTaskStore } from "../session/background.ts";
@@ -72,7 +73,7 @@ import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
 import { resolveHooks } from "./hooks.ts";
 import { applyEditable, toEditableConfig } from "./config-blocks.ts";
-import { assertNoToolCollisions } from "../tools/executor.ts";
+import { assertNoToolCollisions, type BackgroundToolLauncher } from "../tools/executor.ts";
 import {
   type AgentLoopConfig,
   type RunAttempts,
@@ -334,6 +335,10 @@ export class Agent {
   private readonly launchHistories = new Map<string, Message[]>();
   /** What the stateless wake turn being started goes on from. */
   private wakeHistory: Message[][] = [];
+  /** The `background: true` tool calls still running. */
+  private readonly backgroundTools: BackgroundTools;
+  /** A one-shot SDK worker (a scheduled run): nothing can reach it later, so its tools never run in the background. */
+  private readonly oneShot: boolean;
   /** What to do with a cut-off run at construction (see `AgentConfig.resume`). */
   private readonly resumeMode: "automatic" | "explicit";
   /** How often a failed run is tried again (see `AgentConfig.runRetries`). */
@@ -550,6 +555,8 @@ export class Agent {
       saveNow: () => this.flushPersist(),
       startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
     });
+    this.oneShot = isWorkerConfig(config) && config.stateless === true;
+    this.backgroundTools = new BackgroundTools(this.prompts, (item) => this.wakeController.deliverItems([item]));
     // Run limits (sub-agents inherit unless overridden).
     this.runLimits = resolveAgentLimits(config);
 
@@ -684,18 +691,25 @@ export class Agent {
 
   /** True while a background sub-agent runs or its answer has not reached the conversation. @internal */
   awaitsSubagents(): boolean {
-    return (this.workerRegistry?.hasActive() ?? false) || this.wakeController.hasPending();
+    return (
+      (this.workerRegistry?.hasActive() ?? false) || this.backgroundTools.active || this.wakeController.hasPending()
+    );
   }
 
-  /** Cancels every background sub-agent this agent has running. @internal */
+  /** Cancels every background sub-agent and tool this agent has running. @internal */
   cancelSubagents(): void {
+    this.backgroundTools.cancel("Agent run cancelled");
     for (const worker of this.workerRegistry?.list() ?? [])
       if (worker.busy) void this.workerRegistry?.cancel(worker.id).catch(noop);
   }
 
-  /** Waits until all active background sub-agents (both dynamic and fixed) finish and returns their settled replies. */
-  waitForSubagents(): Promise<WorkerReply[]> {
-    return this.workerRegistry ? this.workerRegistry.waitAll() : Promise.resolve([]);
+  /** Waits until all background sub-agents and `background: true` tools finish; returns the sub-agents' replies. */
+  async waitForSubagents(): Promise<WorkerReply[]> {
+    for (;;) {
+      const replies = this.workerRegistry ? await this.workerRegistry.waitAll() : [];
+      if (!this.backgroundTools.active) return replies;
+      await this.backgroundTools.wait();
+    }
   }
 
   /** Subscribes to automatic idle wake-up streams triggered when background sub-agent work settles. Returns an unsubscribe function. */
@@ -761,6 +775,7 @@ export class Agent {
 
   /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
   leaveSession(sessionId: string): void {
+    this.backgroundTools.cancel("The session was left", sessionId);
     this.wakeController.cancelPending();
     this.workerRegistry?.closeLive();
     this.workerRegistry = undefined;
@@ -791,6 +806,7 @@ export class Agent {
     this.workerRegistry?.recordBeforeClose(); // while the session can still be saved
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
+    this.backgroundTools.cancel("Agent closed");
     this.wakeController.cancelPending();
     this.rc.closeAll(abortError("Agent closed"));
     this.workerRegistry?.closeLive();
@@ -1326,6 +1342,7 @@ export class Agent {
   // Ends what the cleared conversation still had going: its running sub-agents are cancelled and their results, waiting or saved, are dropped; in: reset, out: cancelled tasks and task records.
   private dropBackgroundWork(): void {
     this.workerRegistry?.cancelSession(undefined);
+    this.backgroundTools.cancel("The conversation was reset", this.sessionId);
     this.wakeController.dropSession(this.sessionId);
     const store = this.backgroundTaskStore();
     if (!store) return;
@@ -1872,6 +1889,7 @@ export class Agent {
         maxTurns: this.maxTurns,
         ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
         ...this.ownMediaDir(),
+        ...this.backgroundLauncher(runOptions?.sessionId || this.sessionId),
         onFailure: this.onFailure,
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
         ...(this.budget || this.chat || this.budgetParent
@@ -2041,6 +2059,12 @@ export class Agent {
     return record.sessionId === undefined || record.sessionId === this.sessionId;
   }
 
+  // The launcher of a run's `background: true` tools, when their result can still reach this Agent later: not a one-shot run, nor a worker whose task is over; in: the loop configs, out: `background` or nothing.
+  private backgroundLauncher(sessionId: string): { background?: BackgroundToolLauncher } {
+    if (this.oneShot || (this.parentSessionId !== undefined && !this.collectingResults)) return {};
+    return { background: (call, task) => this.backgroundTools.start(call, sessionId, task) };
+  }
+
   // Injects settled background worker output into the active steerInbox of its own session without mutating prefix history; in: wakeController, out: boolean.
   private injectBackgroundCompletion(
     prompt: string,
@@ -2122,6 +2146,7 @@ export class Agent {
       maxTurns: this.maxTurns,
       ...(this.fileAccess ? { fileAccess: this.fileAccess } : {}),
       ...this.ownMediaDir(),
+      ...this.backgroundLauncher(options?.sessionId || this.sessionId),
       onFailure: this.onFailure,
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
       ...(this.budget || this.chat || this.budgetParent
@@ -2298,6 +2323,7 @@ export class Agent {
       if (resumed.includes(kept)) this.launchHistories.set(taskId, history);
     for (const turn of res.timing?.turns ?? []) {
       for (const sub of turn.subagents) if (sub.taskId) this.launchHistories.set(sub.taskId, history);
+      for (const t of turn.tools) if (t.backgroundTaskId) this.launchHistories.set(t.backgroundTaskId, history);
     }
     for (const taskId of this.launchHistories.keys()) {
       if (this.launchHistories.size <= 64) break;

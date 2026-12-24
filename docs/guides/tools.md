@@ -48,6 +48,7 @@ Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. A key 
 | `maxConcurrency` | How many calls of this tool run at once in the whole process: across runs, sessions, agents and worker copies that share the tool. |
 | `repeatable` | Allow the same call several times in a row. |
 | `replay` | `"safe"` means it may run again after a crash. |
+| `background` | `true` runs the call in the [background](#background-tools): the model goes on, and the result arrives later. |
 | `maxResultChars` | Longest string result kept for the model. Default 20,000. `Infinity` keeps the whole result. |
 | `redactError` | Rewrites an error message before the model sees it. |
 | `strict` | Passed on to providers that support strict schemas. |
@@ -222,6 +223,41 @@ const agent = new Agent({
 - **`onYield`** continues in the same run, with the same `maxTurns`, budget and `AgentResponse`. A hook that always continues never ends, so set `maxTurns` or a budget. It is not called after the last turn `maxTurns` allows: the run ends with that answer. A `beforeRequest` or `onYield` that throws fails the run.
 - **Workers inherit hooks**, so delegating cannot get around an approval gate. `ctx.agentName` tells the agents apart.
 - An unknown hook name, or a value that is not a function, is a `ConfigError`.
+
+## Background tools
+
+A slow tool (a long report, a render, a slow API) does not have to hold the conversation. With `background: true` the call answers "started" at once, the model replies to the user, and the result arrives later, the way a [sub-agent's answer](workers.md) does.
+
+```ts
+import { Agent, tool } from "agent-accelerator";
+import { z } from "zod";
+
+const build_report = tool({
+  description: "Build the yearly sales report. Takes minutes.",
+  input: z.object({ year: z.number() }),
+  background: true,
+  execute: async ({ year }, ctx) => {
+    const res = await fetch(`https://reports.example.com/${year}`, { signal: ctx.signal });
+    return res.text();
+  },
+});
+
+const agent = new Agent({ model: "google/gemini-3.5-flash-lite", tools: { build_report } });
+agent.onWake((stream, info) => {
+  // info.kind is "tool", info.workerName is "build_report"
+  void stream.result().then((res) => console.log(res.text));
+});
+
+await agent.run("Build the 2025 report, and meanwhile tell me what you will check in it.");
+await agent.waitForIdle(); // only if your program would otherwise exit
+```
+
+- **What is checked first.** The arguments and `beforeTool` come first: a call they refuse is answered at once and nothing starts.
+- **Where the result goes.** Into the run in progress if the agent is busy, else into a turn the agent starts by itself (`onWake`), in the session that made the call. The model gets the [`backgroundFinished` or `backgroundFailed` prompt](prompts.md); media returned with `toolContent` is delivered as its text.
+- **The other options hold**: `timeoutMs`, `maxAttempts`, `maxConcurrency`, `maxResultChars`, `redactError` and `afterTool` apply to the call as usual.
+- **Stopping.** `ctx.signal` belongs to the call: aborting the run that started it does not stop it. `close()` and `reset()` do, and so does cancelling a sub-agent that runs it. `ctx.stop()` has no run left to end.
+- **Waiting.** `agent.waitForIdle()` and `agent.waitForSubagents()` wait for background tools too. A sub-agent reads its own before it answers. A scheduled run has nowhere to deliver a later result, so the tool runs there as usual.
+- **Restarts.** A call that is still running when the process ends is lost.
 
 ## After a crash
 

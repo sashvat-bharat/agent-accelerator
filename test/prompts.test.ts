@@ -29,7 +29,7 @@ function recorder() {
 describe("DEFAULT_PROMPTS and resolvePrompts", () => {
   it("ships every prompt as non-empty text without a trailing newline, frozen", () => {
     const names = Object.keys(DEFAULT_PROMPTS);
-    expect(names.length).toBe(13);
+    expect(names.length).toBe(16);
     for (const n of names) {
       const text = (DEFAULT_PROMPTS as Record<string, string>)[n]!;
       expect(text.length).toBeGreaterThan(0);
@@ -64,6 +64,11 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
     );
     expect(DEFAULT_PROMPTS.workerReplied).toBe("[worker {{id}}] replied:\n{{text}}");
     expect(DEFAULT_PROMPTS.workerFailed).toBe("[worker {{id}}] failed: {{reason}}");
+    expect(DEFAULT_PROMPTS.backgroundStarted).toBe(
+      "{{tool}} is running in the background as task {{id}}. Its result arrives later in a message. Do not call it again to check: go on with other work, or answer now."
+    );
+    expect(DEFAULT_PROMPTS.backgroundFinished).toBe("[background {{tool}} {{id}}] finished:\n{{text}}");
+    expect(DEFAULT_PROMPTS.backgroundFailed).toBe("[background {{tool}} {{id}}] failed: {{reason}}");
   });
 
   it("applies overrides per name and rejects unknown names, empty texts and non-objects with a ConfigError", () => {
@@ -81,6 +86,8 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
       ["additionalContext", "context"],
       ["workerReplied", "text"],
       ["workerFailed", "reason"],
+      ["backgroundFinished", "text"],
+      ["backgroundFailed", "reason"],
       ["subagentsTool", "TOOLS"],
       ["scheduledActionsTool", "TOOLS"],
     ];

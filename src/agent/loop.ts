@@ -26,6 +26,7 @@ import { AgentContext } from "./context.ts";
 import { toStandardToolDeclarations } from "../tools/tool.ts";
 import {
   executeToolCalls,
+  type BackgroundToolLauncher,
   findToolDefinition,
   isRepeatableTool,
   isReplaySafe,
@@ -122,6 +123,8 @@ export interface AgentLoopConfig {
   onTurnUsage?: (usage: TokenUsage, spec: ModelSpec | undefined) => void;
   /** Called the moment each tool call finishes, before the rest of its batch (the crash-proof record of finished work). */
   onToolResult?: (result: ToolResultRecord) => void;
+  /** Takes over `background: true` tool calls (unset: this Agent cannot receive a result later, so they run as usual). */
+  background?: BackgroundToolLauncher;
   /** Called when a model turn asked for tools, before any runs: earlier turns' results are in the history, so a saved result of theirs must not answer one of these calls (some models reuse ids like `call_0`). */
   onToolBatch?: () => void;
   /** Opens the log file of one tool call (see `ToolLogs`); unset when the Agent does not persist to a folder. */
@@ -1008,6 +1011,7 @@ async function executeToolCallsWithRepeatGuard(options: {
   signal?: AbortSignal;
   sessionId?: string;
   onSubagentEvent?: ExecuteToolsOptions["onSubagentEvent"];
+  background?: BackgroundToolLauncher;
 }): Promise<{ results: ToolResultRecord[]; fingerprints: Set<string> }> {
   const { toolCalls, previousFingerprints, repeatCounts } = options;
   const currentFingerprints = new Set<string>();
@@ -1055,6 +1059,7 @@ async function executeToolCallsWithRepeatGuard(options: {
           hooks: options.hooks,
           fileRoots: options.fileRoots,
           fetch: options.fetch,
+          background: options.background,
         })
       : [];
   const byId = new Map<string, ToolResultRecord[]>();
@@ -1205,6 +1210,7 @@ async function finishInterruptedTools(
         hooks: config.hooks,
         fileRoots: config.fileAccess?.roots,
         fetch: config.options?.fetch,
+        background: config.background,
       })
     : [];
   const ran = new Map([...skipped, ...executed.map((r): [string, ToolResultRecord] => [r.id, r])]);
@@ -1458,6 +1464,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         hooks: config.hooks,
         fileRoots: config.fileAccess?.roots,
         fetch: config.options?.fetch,
+        background: config.background,
       });
       turnDraft.toolBatchMs = elapsedSince(toolBatchStart);
       const results = guarded.results;
@@ -1975,6 +1982,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           hooks: config.hooks,
           fileRoots: config.fileAccess?.roots,
           fetch: config.options?.fetch,
+          background: config.background,
           onSubagentEvent: (ev) => {
             try {
               outerStream.push({

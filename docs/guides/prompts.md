@@ -44,6 +44,8 @@ Every prompt you leave out keeps its default. An unknown name, an empty text, or
 | `toolRepeatBlocked` | Result of the 3rd identical call in a row (the result also carries `errorCode: "repeat_blocked"`) | `{{tool}}` |
 | `toolInterrupted` | Result placed behind a call a crash or interrupt left without one | `{{tool}}`, `{{id}}` |
 | `workerReplied`, `workerFailed` | The header of a `subagents` spawn/message answer | `{{id}}`, **`{{text}}`** / **`{{reason}}`** |
+| `backgroundStarted` | Result of a `background: true` tool call, at once | `{{tool}}`, `{{id}}` |
+| `backgroundFinished`, `backgroundFailed` | The message that brings a background tool's result later | `{{tool}}`, `{{id}}`, **`{{text}}`** / **`{{reason}}`** |
 | `subagentsTool` | The `subagents` tool description | **`{{TOOLS}}`**, `{{LIMIT}}` |
 | `scheduledActionsTool` | The `scheduled_actions` tool description | **`{{TOOLS}}`** |
 

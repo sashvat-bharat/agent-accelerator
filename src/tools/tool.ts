@@ -58,6 +58,8 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
    * `true` for idempotent tools, `false` otherwise. Honored by repeat guards.
    */
   repeatable?: boolean;
+  /** Run the call in the background and deliver its result later (see `ToolDefinition.background`). */
+  background?: boolean;
   /**
    * After a crash, `"safe"` lets a call that was cut off before its result was saved be run again on resume. Without it
    * (and without `idempotent: true`) the call is not run again: the model gets an "interrupted" result instead.
@@ -120,6 +122,7 @@ export function tool<TInput = any, TOutput = any>(
     ...(options.idempotent !== undefined ? { idempotent: options.idempotent } : {}),
     ...(options.repeatable !== undefined ? { repeatable: options.repeatable } : {}),
     ...(options.replay !== undefined ? { replay: options.replay } : {}),
+    ...(options.background !== undefined ? { background: options.background } : {}),
     ...(options.maxResultChars !== undefined ? { maxResultChars: options.maxResultChars } : {}),
     ...(options.redactError !== undefined ? { redactError: options.redactError } : {}),
     ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),

@@ -86,6 +86,12 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
    */
   replay?: "safe";
   /**
+   * Run the call in the background: once its arguments and `beforeTool` pass, the model is told it started and the
+   * run goes on; the result arrives later, the way a sub-agent's answer does (`onWake`). Its `ctx.signal` belongs to
+   * the call, not the run. An Agent that cannot receive it later (a scheduled run) runs the tool as usual.
+   */
+  background?: boolean;
+  /**
    * Maximum characters of a string tool result kept for model context.
    * Longer strings are truncated with a `[Truncated: ...]` marker.
    * `0`/omitted uses the executor default (20000).
