@@ -133,6 +133,22 @@ describe("session journal", () => {
     expect(loadSessionDir(t.dir)!.session.systemPrompt).toBe("new rules");
   });
 
+  it("keeps waiting prompts and finished tool results in session.json when the journal has an old epoch", async () => {
+    const t = persisted();
+    t.agent.context.messages.push(user("one"));
+    (t.agent as unknown as { toolRecords: Array<{ id: string; name: string; result: string }> }).toolRecords = [
+      { id: "c1", name: "save_file", result: "saved" },
+    ];
+    (t.agent as unknown as { pendingPrompts: () => { steer: []; queue: Array<{ prompt: string }> } }).pendingPrompts =
+      () => ({ steer: [], queue: [{ prompt: "follow up" }] });
+    await t.flush();
+    // Simulate a crash after session.json was replaced with a new epoch, before journal.ndjson was rewritten.
+    fs.writeFileSync(path.join(t.dir, JOURNAL_FILE), `${JSON.stringify({ t: "base", e: "old-epoch" })}\n`, "utf8");
+    const loaded = loadSessionDir(t.dir)!.session;
+    expect(loaded.tools).toEqual([{ id: "c1", name: "save_file", result: "saved" }]);
+    expect(loaded.pending?.queue.map((q) => q.prompt)).toEqual(["follow up"]);
+  });
+
   it("ignores a torn last line", async () => {
     const t = persisted();
     t.agent.context.messages.push(user("one"));

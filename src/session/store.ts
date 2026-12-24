@@ -630,6 +630,19 @@ function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSessio
       : {}),
     ...(isRecord(obj.usage) ? { usage: obj.usage as unknown as UsageTotals } : {}),
     ...(Array.isArray(obj.fixedUsage) ? { fixedUsage: readFixedUsage(obj.fixedUsage) } : {}),
+    ...(isRecord(obj.pending) &&
+    Array.isArray(obj.pending.steer) &&
+    Array.isArray(obj.pending.queue) &&
+    obj.pending.steer.length + obj.pending.queue.length > 0
+      ? { pending: obj.pending as unknown as SessionPending }
+      : {}),
+    ...(Array.isArray(obj.tools)
+      ? {
+          tools: obj.tools.filter(
+            (t): t is SessionToolRecord => isRecord(t) && typeof t.id === "string" && typeof t.name === "string"
+          ),
+        }
+      : {}),
   };
 }
 
