@@ -195,7 +195,7 @@ export {
 } from "./types/errors.ts";
 export type { AgentAccelErrorCode, AgentAccelErrorContext } from "./types/errors.ts";
 // Normalized run limits (sub-agents inherit unless overridden)
-export type { AgentRunLimits } from "./agent/options.ts";
+export type { AgentRunLimits } from "./types/agent.ts";
 
 // Telemetry bus: warnings, anomalies and per-turn thinking traces (attach with `telemetryBus.onEvent`)
 export { telemetryBus } from "./telemetry.ts";
