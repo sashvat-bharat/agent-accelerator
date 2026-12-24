@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Agent, SessionTelemetry } from "../src/index.ts";
+import { Agent, SessionTelemetry, registerModel } from "../src/index.ts";
 import { formatSessionBanner, type PersistedAgentSession } from "../src/session/store.ts";
 import type { AgentResponse } from "../src/types/response.ts";
 import { chatReply, recordingFetch } from "./helpers.ts";
@@ -70,5 +70,23 @@ describe("saved totals", () => {
     t.add(usage(), UNKNOWN);
     const saved = { messages: [], model: UNKNOWN, sessionId: "abcdef123456" } as unknown as PersistedAgentSession;
     expect(formatSessionBanner(saved, t, "/tmp/s.json")).toContain("cost unknown total");
+  });
+
+  test("formatBar shows the last turn's context share instead of cumulative totals and cache reads", () => {
+    const model = "bar-test/ctx-1m";
+    registerModel({ id: "ctx-1m", name: "ctx-1m", provider: "bar-test", contextWindow: 1_000_000, maxOutputTokens: 8_192, capabilities: {} });
+    const t = new SessionTelemetry();
+    const turnUsage = { inputTokens: 100_000, outputTokens: 1_000, totalTokens: 101_000, cachedTokens: 90_000 };
+    t.add(turnUsage, model);
+    t.add(turnUsage, model);
+    t.add(turnUsage, model);
+    const bar = t.formatBar({
+      usage: turnUsage,
+      provider: "bar-test",
+      model: "ctx-1m",
+      durationMs: 5,
+      finishReason: "stop",
+    } as never);
+    expect(bar).toContain("10.1%/1.0M");
   });
 });

@@ -302,7 +302,7 @@ export class SessionTelemetry {
     const totCWLabel = totCW > 0 ? ` CW${formatSessionTokens(totCW)}` : "";
     const modelStr = opts?.model ?? `${res.provider}/${res.model}`;
     const window = getSessionContextWindow(modelStr);
-    const usedTokens = this.totals.input + this.totals.output + this.totals.cacheRead;
+    const usedTokens = inTok + outTok;
     // An unknown model's window is not guessed: the share of it is shown as unknown.
     const context =
       window !== undefined && window > 0
