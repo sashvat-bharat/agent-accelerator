@@ -408,13 +408,16 @@ export class Scheduler {
     return !!this.agents.get(agentName)?.deref();
   }
 
-  // True while the process that started a run is still running it: its heartbeat is fresh and (same host) its pid exists; this process counts only for runs in this.running; in: the dead-run sweep and delete, out: the heartbeat or undefined.
+  // True while the process that started a run is still running it: on the same host the pid must be alive (a different process than ours); on another host the heartbeat must be fresh; this process counts only for runs in this.running; in: the dead-run sweep and delete, out: the heartbeat or undefined.
   private liveOwner(id: string): { pid: number } | undefined {
     if (this.running.has(id)) return { pid: process.pid };
     const hb = readHeartbeat(this.home, id);
-    if (!hb || hb.ageMs > HEARTBEAT_STALE_MS) return undefined;
-    if (hb.pid === process.pid && hb.host === os.hostname()) return undefined; // an earlier scheduler of this very process is gone
-    if (hb.host === os.hostname() && !processAlive(hb.pid)) return undefined;
+    if (!hb) return undefined;
+    if (hb.host === os.hostname()) {
+      if (hb.pid === process.pid || !processAlive(hb.pid)) return undefined;
+      return { pid: hb.pid };
+    }
+    if (hb.ageMs > HEARTBEAT_STALE_MS) return undefined;
     return { pid: hb.pid };
   }
 
@@ -441,9 +444,22 @@ export class Scheduler {
     const file = findRunFile(this.home, t.id, parseLocalIso(current.deliverAt), current.cookStartedAt);
     const run = file ? readRun(this.home, file) : undefined;
     if (!file || !run) {
-      this.markMissed(t.id, "interrupted", "cooking", t.schedule.onMissed);
+      this.markMissed(t.id, "interrupted", "cooking", t.schedule.onMissed, current.cookStartedAt);
       return;
     }
+    // Re-read under the action mutex so a run that finished and delivered after this tick's snapshot is never re-added or cleared.
+    const claimed = updateTask(this.home, t.id, (rec) => {
+      if (!rec || rec.state !== "cooking" || rec.current?.cookStartedAt !== current.cookStartedAt) return false;
+      if (rec.lastRun?.file === file) {
+        delete rec.current;
+        rec.state = rec.nextDeliverAt ? "waiting" : "done";
+        return false;
+      }
+      delete rec.current;
+      rec.state = rec.nextDeliverAt ? "waiting" : "done";
+      return true;
+    });
+    if (!claimed) return;
     updateDeliveries(this.home, t.id, (pending) => {
       if (pending.some((p) => p.file === file)) return;
       pending.push({
@@ -455,19 +471,21 @@ export class Scheduler {
         ...(run.header["late"] === "true" ? { late: true } : {}),
       });
     });
-    updateTask(this.home, t.id, (rec) => {
-      if (!rec || rec.state !== "cooking") return;
-      delete rec.current;
-      rec.state = rec.nextDeliverAt ? "waiting" : "done";
-    });
     this.invalidate();
   }
 
-  // Marks a run whose moment passed as missed, then applies the action's onMissed policy: `skip` moves on to the next time, `run` runs it now, unset waits for run_now / skip; only when the action is still in the state the caller saw (`from`), so two processes never both mark it; in: the sweeps, out: task.json + the missed (and skipped / started) events.
-  private markMissed(id: string, reason: string, from: "waiting" | "cooking", policy?: "skip" | "run"): void {
+  // Marks a run whose moment passed as missed, then applies the action's onMissed policy: `skip` moves on to the next time, `run` runs it now, unset waits for run_now / skip; only when the action is still in the state (and cooking run) the caller saw, so two processes never both mark it; in: the sweeps, out: task.json + the missed (and skipped / started) events.
+  private markMissed(
+    id: string,
+    reason: string,
+    from: "waiting" | "cooking",
+    policy?: "skip" | "run",
+    cookStartedAt?: string
+  ): void {
     let name = id;
     const changed = updateTask(this.home, id, (t) => {
       if (!t || t.state !== from) return false; // another process already dealt with it
+      if (cookStartedAt !== undefined && t.current?.cookStartedAt !== cookStartedAt) return false;
       name = t.name;
       t.state = "missed";
       delete t.current;
@@ -843,6 +861,14 @@ export class Scheduler {
     const body = ok ? outcome.res.text.trim() || "[The worker returned no text.]" : `The run failed: ${outcome.error}`;
     writeDefinition(this.home, task.id, definition); // before the run file, so a header never names a missing definition
     const file = writeRunFile(this.home, task.id, deliverAt, header, body);
+    const stillOwns = updateTask(this.home, task.id, (t) => {
+      // Only this run: if another process already recovered the action and started a new run, drop this stalled result.
+      if (!t || t.state !== "cooking" || t.current?.cookStartedAt !== startedAt) return false;
+      delete t.current;
+      t.state = t.nextDeliverAt ? "waiting" : "done";
+      return true;
+    });
+    if (!stillOwns) return;
     updateDeliveries(this.home, task.id, (pending) => {
       pending.push({
         id: task.id,
@@ -852,12 +878,6 @@ export class Scheduler {
         deliverAt: header.deliverAt,
         ...(run.missed ? { late: true } : {}),
       });
-    });
-    updateTask(this.home, task.id, (t) => {
-      // Only this run: after a 60 s stall another process may have recovered the action and started a new run.
-      if (!t || t.state !== "cooking" || t.current?.cookStartedAt !== startedAt) return;
-      delete t.current;
-      t.state = t.nextDeliverAt ? "waiting" : "done";
     });
     const data = {
       id: task.id,
