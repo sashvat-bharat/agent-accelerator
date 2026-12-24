@@ -30,7 +30,7 @@ console.log(telemetry.totals, turnCost);
 | `cachedTokens`, `cacheReadTokens`, `cacheWriteTokens` | Tokens served from, or written to, the prompt cache. |
 | `thinkingTokens` | Tokens the model spent on reasoning. |
 | `cost` | The cost, when it is known. |
-| `inputDetails`, `outputDetails` | On OpenRouter only: audio, video or image tokens, when the route reports them. They are parts of input and output, for reading only. They never change the cost. |
+| `inputDetails`, `outputDetails` | On Google and OpenRouter: audio, video or image tokens, when the provider reports them. They are parts of input and output. Audio input tokens are priced at the model's audio input rate when the catalog lists one (never billed twice). |
 
 Cached tokens are always a part of input. Anthropic reports them outside its own `input_tokens`, and the SDK adds them back. Usage of workers is added to the parent's total.
 

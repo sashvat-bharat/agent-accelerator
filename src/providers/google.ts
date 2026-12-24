@@ -838,6 +838,16 @@ function mapUsage(raw?: InteractionObject["usage"]): TokenUsage {
   // total_cached_tokens > total_input_tokens (which yields >100% hit rates
   // and negative non-cached costs downstream). Clamp at the boundary.
   const cached = Math.min(raw?.total_cached_tokens ?? 0, input);
+  const details: { audioTokens?: number; videoTokens?: number; imageTokens?: number } = {};
+  for (const entry of raw?.input_tokens_by_modality ?? []) {
+    const n = typeof entry.tokens === "number" && Number.isFinite(entry.tokens) && entry.tokens > 0 ? entry.tokens : 0;
+    if (!n) continue;
+    const mod = entry.modality?.toLowerCase();
+    if (mod === "audio") details.audioTokens = (details.audioTokens ?? 0) + n;
+    else if (mod === "video") details.videoTokens = (details.videoTokens ?? 0) + n;
+    else if (mod === "image") details.imageTokens = (details.imageTokens ?? 0) + n;
+  }
+  const hasDetails = Object.keys(details).length > 0;
   return {
     inputTokens: input,
     outputTokens: output,
@@ -846,6 +856,7 @@ function mapUsage(raw?: InteractionObject["usage"]): TokenUsage {
     cacheReadTokens: cached,
     cacheWriteTokens: 0,
     thinkingTokens: thought,
+    ...(hasDetails ? { inputDetails: details } : {}),
   };
 }
 

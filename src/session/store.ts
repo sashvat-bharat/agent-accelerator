@@ -1521,9 +1521,11 @@ function resolveEffectivePricing(
  * - Else catalog pricing via `resolveEffectivePricing` (source `catalog`).
  * - Else returns `undefined` (source `unknown` is implicit) — unknown stays
  *   unknown, never a fabricated 0 object.
- * - Audio tokens (`usage.audioTokens` / `usage.inputAudioTokens` when present)
- *   price at `pricing.inputAudioPerMillion` / `cost.input_audio` and fold into
- *   the total (separately itemized in `breakdown.audioMicroUSD`).
+ * - Audio input tokens (`usage.inputDetails?.audioTokens`, or legacy
+ *   `usage.inputAudioTokens` / `usage.audioTokens`) are treated as a subset of
+ *   fresh input and billed at `pricing.inputAudioPerMillion` /
+ *   `cost.input_audio` when the model has an audio price (separately itemized
+ *   in `breakdown.audioMicroUSD`, included in `inputCost`).
  * - `opts.serviceTier` (`flex` 0.5x, `priority` 2x, estimates) scales the
  *   catalog total; provider-reported costs are never rescaled.
  * - Cache reads and writes are subsets of the input tokens; a missing cache price bills at the input rate.
@@ -1566,7 +1568,10 @@ export function priceUsage(
   const cachedTokens = usage.cachedTokens ?? usage.cacheReadTokens ?? 0;
   const cacheWriteTokens = usage.cacheWriteTokens ?? 0;
   const audioTokens =
-    (usage as { audioTokens?: unknown }).audioTokens ?? (usage as { inputAudioTokens?: unknown }).inputAudioTokens ?? 0;
+    usage.inputDetails?.audioTokens ??
+    (usage as { inputAudioTokens?: unknown }).inputAudioTokens ??
+    (usage as { audioTokens?: unknown }).audioTokens ??
+    0;
   const audioCount =
     typeof audioTokens === "number" && Number.isFinite(audioTokens) && audioTokens > 0 ? Math.round(audioTokens) : 0;
   const pricing = resolveEffectivePricing(spec, inputTokens);
@@ -1577,18 +1582,20 @@ export function priceUsage(
   // Cache reads and writes are both a SUBSET of the input tokens (OpenRouter `prompt_tokens` includes them), so the
   // plain input rate applies only to what is neither read from nor written to the cache.
   const freshInput = Math.max(0, inputTokens - cachedTokens - cacheWriteTokens);
+  const billedAudio = pricing.audio > 0 ? Math.min(audioCount, freshInput) : 0;
+  const freshTextInput = freshInput - billedAudio;
   // Integer micro-USD accumulation: microUSD = tokens * pricePerMillion
   // ($P per 1M tokens == $P/1e6 per token == P micro-USD per token).
   // A catalog entry without a cache price bills those tokens at the input rate: cache reads/writes are never free.
-  const inputMicroUSD = Math.round(freshInput * pricing.input * multiplier);
+  const inputMicroUSD = Math.round(freshTextInput * pricing.input * multiplier);
   const cacheReadMicroUSD = Math.round(cachedTokens * (pricing.cacheRead ?? pricing.input) * multiplier);
   const cacheWriteMicroUSD = Math.round(cacheWriteTokens * (pricing.cacheWrite ?? pricing.input) * multiplier);
   const outputMicroUSD = Math.round(outputTokens * pricing.output * multiplier);
-  const audioMicroUSD = Math.round(audioCount * pricing.audio * multiplier);
+  const audioMicroUSD = Math.round(billedAudio * pricing.audio * multiplier);
   const totalMicroUSD = inputMicroUSD + cacheReadMicroUSD + cacheWriteMicroUSD + outputMicroUSD + audioMicroUSD;
   return {
-    inputCost: toDollars(inputMicroUSD),
-    outputCost: toDollars(outputMicroUSD + audioMicroUSD),
+    inputCost: toDollars(inputMicroUSD + audioMicroUSD),
+    outputCost: toDollars(outputMicroUSD),
     cacheReadCost: toDollars(cacheReadMicroUSD),
     cacheWriteCost: toDollars(cacheWriteMicroUSD),
     totalCost: toDollars(totalMicroUSD),
