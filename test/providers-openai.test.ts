@@ -939,3 +939,26 @@ describe("OpenAI tool-call ids from any provider (audit)", () => {
     for (const c of calls) expect(c.id.startsWith("fc_")).toBe(true);
   });
 });
+
+describe("OpenAI: a file that is not a web link", () => {
+  const block = async (part: Record<string, unknown>) => {
+    let sent: any;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return Response.json(TEXT_RESPONSE);
+    }) as unknown as typeof globalThis.fetch;
+    await new OpenAIResponsesProvider().generate(
+      "gpt-5.5",
+      { messages: [{ role: "user", content: [part as never] }] },
+      { apiKey: "k", fetch }
+    );
+    return sent.input[0].content[0];
+  };
+
+  it("travels as file_data with a name: file_url is for web links, and has a length limit", async () => {
+    const bytes = new TextEncoder().encode("%PDF-1.4");
+    const sent = await block({ type: "file", file: bytes, mimeType: "application/pdf" });
+    expect(sent).toEqual({ type: "input_file", filename: "file.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" });
+    expect((await block({ type: "file", file: bytes, mimeType: "text/plain", filename: "notes.txt" })).filename).toBe("notes.txt");
+  });
+});

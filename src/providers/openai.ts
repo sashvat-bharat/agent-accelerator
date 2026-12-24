@@ -121,7 +121,7 @@ import {
 type ResponseContentPart =
   | { type: "input_text"; text: string }
   | { type: "input_image"; image_url: string; detail?: "low" | "auto" | "high" | "original" }
-  | { type: "input_file"; file_url: string; filename?: string }
+  | { type: "input_file"; file_url?: string; file_data?: string; filename?: string }
   | { type: "output_text"; text: string; annotations?: unknown[] }
   | { type: "reasoning_text"; text: string }
   | { type: string; [k: string]: unknown };
@@ -240,7 +240,23 @@ function imageDetail(part: ContentPart): { detail?: (typeof IMAGE_DETAIL)[keyof 
   return resolution ? { detail: IMAGE_DETAIL[resolution] } : {};
 }
 
-// Text and media parts as input_text, input_image and input_file blocks; web links pass through, the rest is inlined as data URLs; in: a user message's parts, out: fullHistoryInput.
+// Endings for mime types whose subtype is not the usual one; in: inlineFileName, out: the ending.
+const FILE_ENDINGS: Record<string, string> = {
+  "text/plain": "txt",
+  "text/markdown": "md",
+  "audio/mpeg": "mp3",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+};
+
+// The name of an inline file that came without one (the API reads the type from it); in: its mime type, out: e.g. "file.pdf".
+function inlineFileName(mimeType: string): string {
+  const subtype = mimeType.split("/")[1]?.split(";")[0] ?? "";
+  return `file.${FILE_ENDINGS[mimeType] ?? (/^[a-z0-9]{1,8}$/.test(subtype) ? subtype : "bin")}`;
+}
+
+// Text and media parts as input_text, input_image and input_file blocks; web links pass through, the rest is inlined as data URLs (`file_data` for files); in: a user message's parts, out: fullHistoryInput.
 async function contentPartsToBlocks(parts: ContentPart[]): Promise<ResponseContentPart[]> {
   const blocks: ResponseContentPart[] = [];
   for (const part of parts) {
@@ -284,8 +300,8 @@ async function contentPartsToBlocks(parts: ContentPart[]): Promise<ResponseConte
         const filename = (part as { filename?: string }).filename;
         blocks.push({
           type: "input_file",
-          file_url: norm.dataUrl,
-          ...(typeof filename === "string" && filename ? { filename } : {}),
+          filename: typeof filename === "string" && filename ? filename : inlineFileName(norm.mimeType),
+          file_data: norm.dataUrl,
         });
       }
     }
