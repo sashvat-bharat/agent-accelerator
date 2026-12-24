@@ -131,4 +131,25 @@ describe("schemas that are not Zod 4", () => {
       /of tool "t"/
     );
   });
+
+  test("inlines $ref against $defs for plain JSON Schemas before stripping for Google", async () => {
+    const { stripSchemaForGoogle, zodToJsonSchema } = await import("../src/tools/schema.ts");
+    const raw = {
+      type: "object",
+      $defs: { Point: { type: "object", properties: { x: { type: "number" } }, required: ["x"] } },
+      properties: { start: { $ref: "#/$defs/Point" } },
+      required: ["start"],
+    };
+    const converted = zodToJsonSchema(raw);
+    expect(converted["$defs"]).toBeUndefined();
+    expect(converted["properties"]).toEqual({
+      start: { type: "object", properties: { x: { type: "number" } }, required: ["x"] },
+    });
+    const stripped = stripSchemaForGoogle(raw);
+    expect(stripped["$defs"]).toBeUndefined();
+    expect(JSON.stringify(stripped)).not.toContain("$ref");
+    expect(stripped["properties"]).toEqual({
+      start: { type: "object", properties: { x: { type: "number" } }, required: ["x"] },
+    });
+  });
 });

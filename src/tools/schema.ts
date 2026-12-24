@@ -32,7 +32,7 @@ export function zodToJsonSchema(schema: unknown, where = "a schema"): Json {
 
   // If already a plain JSON Schema object
   if (isJson(schema) && !("parse" in schema) && !("safeParse" in schema) && !("_def" in schema)) {
-    return schema;
+    return cleanJsonSchema(schema);
   }
 
   // Check if Zod schema
@@ -299,5 +299,5 @@ function stripKeywords(schema: unknown): unknown {
  */
 /** Removes JSON Schema keywords rejected by Google OpenAPI 3 schemas. */
 export function stripSchemaForGoogle(schema: Json): Json {
-  return stripKeywords(schema) as Json;
+  return stripKeywords(cleanJsonSchema(schema)) as Json;
 }
