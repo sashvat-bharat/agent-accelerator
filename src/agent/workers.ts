@@ -1294,17 +1294,17 @@ export class WorkerRegistry {
     let streamDetach: (() => void) | undefined;
     const recovered = params.recoveredSteers ?? [];
     const fresh = !shouldResumeWorker && !abortController.signal.aborted && !params.signal?.aborted;
+    // A run that cannot even start fails its task like any other failure, so the worker is never left busy.
+    let startError: { error: unknown } | undefined;
     if (fresh) {
-      let stream: ReturnType<Agent["stream"]>;
       try {
-        stream = agent.stream(text, { onTurn: live.onWorkerTurn });
-      } catch (err) {
-        run.close(false);
-        throw err;
+        const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
+        streamDetach = live.attachToStream(stream);
+        run.add(stream.result());
+        for (const steer of recovered) run.steer(steer);
+      } catch (error) {
+        startError = { error };
       }
-      streamDetach = live.attachToStream(stream);
-      run.add(stream.result());
-      for (const steer of recovered) run.steer(steer);
     }
 
     const promise = (async (): Promise<WorkerReply> => {
@@ -1312,6 +1312,7 @@ export class WorkerRegistry {
       let settledReply: WorkerReply;
       let cancelled = false;
       try {
+        if (startError) throw startError.error;
         if (abortController.signal.aborted || params.signal?.aborted) {
           throw new Error("aborted before the worker started");
         }

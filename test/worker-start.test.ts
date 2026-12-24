@@ -126,3 +126,29 @@ describe("reopening a session right after closing it", () => {
     await again.close();
   });
 });
+
+describe("a worker whose run cannot even start", () => {
+  it("fails that task and stays usable, instead of staying busy for ever", async () => {
+    const { faux, make } = setup();
+    const agent = make();
+    const { id } = await agent.workers.spawn({ name: "w", task: "one" });
+    await agent.workers.wait(id);
+    // As when the model list changes under an already built worker: stream() throws at once.
+    const original = Agent.prototype.stream;
+    Agent.prototype.stream = function (this: Agent, ...args: Parameters<Agent["stream"]>) {
+      if (this.name === "w") throw new ValidationError("that model is gone");
+      return original.apply(this, args);
+    };
+    try {
+      await agent.workers.message(id, "two");
+      const replies = await agent.workers.waitAll();
+      expect(replies.at(-1)?.error).toContain("that model is gone");
+    } finally {
+      Agent.prototype.stream = original;
+    }
+    await agent.workers.message(id, "three");
+    expect((await agent.workers.wait(id)).text).toBe("re: three");
+    expect(faux.calls).toHaveLength(2);
+    await agent.close();
+  });
+});
