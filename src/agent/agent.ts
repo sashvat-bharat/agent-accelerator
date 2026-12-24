@@ -193,6 +193,8 @@ export class Agent {
   readonly modelStringOrSpec: string | ModelSpec;
   /** Configured dynamic sub-agent model, if enabled. */
   readonly subagentModel?: string | ModelSpec;
+  /** The `ModelProvider.*` result the worker model came as, with its own key, address and level. @internal */
+  readonly workerHelper?: ModelProviderInstance;
   /** Normalized dynamic sub-agent spawning policy. */
   readonly dynamicSubagents?: {
     enabled: boolean;
@@ -414,6 +416,11 @@ export class Agent {
     // Worker model: dynamicSubagents.model, else the saved or default worker model.
     const dynModel = resolveDynamicModelInput(dynRaw, this.home);
     this.subagentModel = dynModel;
+    const rawWorker = (dynRaw as { model?: unknown } | undefined)?.model;
+    this.workerHelper =
+      typeof rawWorker === "object" && rawWorker !== null && "model" in rawWorker
+        ? (rawWorker as ModelProviderInstance)
+        : undefined;
     if (dynRaw) checkModelAllowed(dynModel, this.ownConnection); // the developer's worker model must be on the list too
     const dynEnabled = dynRaw ? (dynRaw.enabled ?? true) : false;
     if (dynRaw) {
