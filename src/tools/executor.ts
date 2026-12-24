@@ -527,18 +527,25 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
 // What an abandoned tool wait fails with.
 const stopped = (): Error => new Error("Tool execution aborted");
 
-// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), and calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends; in: runSingle, out: the tool's result or a thrown timeout/abort.
+// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends, and reports whether it settled via `onStarted`; in: runSingle, out: the tool's result or a thrown timeout/abort.
 async function executeAttempt(
   toolDef: ToolDefinition,
   parsedInput: unknown,
   context: ToolExecutionContext,
   timeoutMs: number | undefined,
-  onSettled?: () => void
+  onSettled?: () => void,
+  onStarted?: (state: { settled: boolean }) => void
 ): Promise<unknown> {
   // Starts the tool's own work; `onSettled` runs when that work really ends, also after a timeout or an abort stopped waiting for it.
   const start = (ctx: ToolExecutionContext): Promise<unknown> => {
+    const state = { settled: false };
+    onStarted?.(state);
     const running = (async () => toolDef.execute(parsedInput as never, ctx))();
-    if (onSettled) running.then(onSettled, onSettled);
+    const finish = (): void => {
+      state.settled = true;
+      onSettled?.();
+    };
+    running.then(finish, finish);
     return running;
   };
   if (!isTimerDelay(timeoutMs)) return raceAbort(start(context), context.signal, stopped); // off: unset, 0, Infinity, or longer than a timer can wait
@@ -912,10 +919,13 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         }
         const attemptStartWall = nowMs();
         const attemptStartMono = monotonicNowMs();
+        let attemptState = { settled: true };
         try {
           const settled = releaseSlot;
           releaseSlot = undefined; // from here the attempt frees it when the tool's own work ends
-          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled);
+          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled, (s) => {
+            attemptState = s;
+          });
           attemptTimings.push({
             attempt,
             startedAt: attemptStartWall,
@@ -942,10 +952,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           if (attemptAborted) throw new Error("Tool execution aborted");
           if (stopReason !== undefined) throw err; // ctx.stop: not a failure, never retried
           timedOut = err?.toolTimeout === true;
-          const willRetry =
-            isTransientError(err) &&
-            attempt < maxAttempts &&
-            !(err?.code === "ETIMEDOUT" && (!configuredTries || configuredTries <= 0));
+          const blockedByLiveAttempt = timedOut && !attemptState.settled;
+          const noTimeoutRetry = timedOut && (!configuredTries || configuredTries <= 0);
+          const willRetry = isTransientError(err) && attempt < maxAttempts && !noTimeoutRetry && !blockedByLiveAttempt;
           trace("attempt_failed", "warn", {
             attempt,
             maxAttempts,
@@ -954,13 +963,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             progress: capJson(progress),
           });
           if (!isTransientError(err) || attempt >= maxAttempts) throw err;
-          // A timeout is a deliberate per-attempt deadline, not a parent
-          // cancellation (which rejects via the abort signal instead and is
-          // never retried). Retrying timeouts by default would make timeoutMs
-          // ineffective; callers opt into timeout retries with explicit
-          // maxAttempts. Note ctx.signal is cooperative: the timeout races the
-          // tool body, but a tool that ignores the signal still resolves.
-          if (err?.code === "ETIMEDOUT" && (!configuredTries || configuredTries <= 0)) throw err;
+          // The executor's own per-attempt deadline (`err.toolTimeout`) is not retried by default (a network ETIMEDOUT still is).
+          // Callers opt in with explicit `maxAttempts`, and we never start a second attempt while the previous one is still running.
+          if (noTimeoutRetry || blockedByLiveAttempt) throw err;
           const delayMs = Math.min(30_000, 250 * 2 ** Math.min(attempt - 1, 7));
           trace("retry_scheduled", "info", { attempt, nextAttempt: attempt + 1, delayMs });
           await waitForRetry(delayMs, signal);
