@@ -882,17 +882,32 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         },
       };
 
-      // Validate input if Zod schema is provided
-      let parsedInput = callArguments;
-      if (toolDef.input && typeof toolDef.input.safeParse === "function") {
-        const parseRes = toolDef.input.safeParse(callArguments);
+      // Validate input if Zod schema is provided (supports async refine/transform via safeParseAsync)
+      let parsedInput: unknown = callArguments;
+      const inputSchema = toolDef.input as
+        | {
+            safeParse?: (v: unknown) => { success: boolean; data?: unknown; error?: { message: string } };
+            safeParseAsync?: (v: unknown) => Promise<{ success: boolean; data?: unknown; error?: { message: string } }>;
+          }
+        | undefined;
+      if (
+        inputSchema &&
+        (typeof inputSchema.safeParseAsync === "function" || typeof inputSchema.safeParse === "function")
+      ) {
+        const parseRes =
+          typeof inputSchema.safeParseAsync === "function"
+            ? await inputSchema.safeParseAsync(callArguments)
+            : typeof inputSchema.safeParse === "function"
+              ? inputSchema.safeParse(callArguments)
+              : { success: true, data: callArguments };
         if (!parseRes.success) {
           const receivedKeys =
             callArguments && typeof callArguments === "object" && !Array.isArray(callArguments)
               ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
               : typeof callArguments;
           const expectedParams = expectedParameters(toolDef);
-          const detail = truncateResultString(parseRes.error.message, Math.min(2000, charLimit));
+          const errorMsg = parseRes.error?.message ?? "Invalid tool input";
+          const detail = truncateResultString(errorMsg, Math.min(2000, charLimit));
           const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
           trace("call_blocked", "warn", { reason: "schema_validation", detail: detail });
           return {
