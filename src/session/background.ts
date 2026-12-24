@@ -34,6 +34,7 @@ export interface BackgroundTaskCreate {
   callId?: string;
   parentRunId?: string;
   sessionId?: string;
+  priorRunId?: string;
   instructions?: string;
   tools?: readonly string[];
   wake?: boolean;
@@ -138,6 +139,7 @@ export function parseBackgroundTask(raw: string): BackgroundTaskRecord | null {
   if (parsed.callId !== undefined && typeof parsed.callId !== "string") return null;
   if (parsed.parentRunId !== undefined && typeof parsed.parentRunId !== "string") return null;
   if (parsed.sessionId !== undefined && typeof parsed.sessionId !== "string") return null;
+  if (parsed.priorRunId !== undefined && typeof parsed.priorRunId !== "string") return null;
   if (parsed.instructions !== undefined && typeof parsed.instructions !== "string") return null;
   if (parsed.wake !== undefined && typeof parsed.wake !== "boolean") return null;
   if (parsed.error !== undefined && typeof parsed.error !== "string") return null;
@@ -187,6 +189,7 @@ export function parseBackgroundTask(raw: string): BackgroundTaskRecord | null {
   if (parsed.callId !== undefined) record.callId = parsed.callId;
   if (parsed.parentRunId !== undefined) record.parentRunId = parsed.parentRunId;
   if (parsed.sessionId !== undefined) record.sessionId = parsed.sessionId;
+  if (parsed.priorRunId !== undefined) record.priorRunId = parsed.priorRunId;
   if (parsed.instructions !== undefined) record.instructions = parsed.instructions;
   if (tools !== undefined) record.tools = tools;
   if (parsed.wake !== undefined) record.wake = parsed.wake;
@@ -319,6 +322,7 @@ export class BackgroundTaskStore {
     if (init.callId !== undefined) record.callId = init.callId;
     if (init.parentRunId !== undefined) record.parentRunId = init.parentRunId;
     if (init.sessionId !== undefined) record.sessionId = init.sessionId;
+    if (init.priorRunId !== undefined) record.priorRunId = init.priorRunId;
     if (init.instructions !== undefined) record.instructions = init.instructions;
     if (init.tools !== undefined) record.tools = [...init.tools];
     if (init.wake !== undefined) record.wake = init.wake;

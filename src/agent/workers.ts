@@ -638,6 +638,7 @@ export class WorkerRegistry {
               wake: true,
               replayed: true,
               existingTaskId: record.id,
+              priorRunId: record.priorRunId,
               recoveredSteers: unappliedSteers(worker, record),
               onSettle: this.fixedSettleCleanup(fixedEntry, worker, template, ownsCopy),
             });
@@ -675,6 +676,7 @@ export class WorkerRegistry {
             wake: true,
             replayed: true,
             existingTaskId: record.id,
+            priorRunId: record.priorRunId,
             recoveredSteers: unappliedSteers(worker, record),
           });
         } catch (err) {
@@ -1194,6 +1196,7 @@ export class WorkerRegistry {
     sessionId?: string;
     replayed: boolean;
     existingTaskId?: string;
+    priorRunId?: string;
     recoveredSteers?: string[];
     onSettle?: () => Promise<void>;
   }): WorkerLaunch {
@@ -1227,6 +1230,7 @@ export class WorkerRegistry {
         callId: params.callId,
         parentRunId: lineageBase.parentRunId,
         ...(target ? { sessionId: target } : {}),
+        priorRunId: agent.runMarks.at(-1)?.id ?? "",
         task: text,
         instructions: meta.instructions,
         tools: meta.tools,
@@ -1281,8 +1285,10 @@ export class WorkerRegistry {
     entry.active = active;
 
     // For fresh runs (or crashed runs killed before turn 0 persisted), start a stream synchronously so `steer()` works immediately.
+    // A recovered task has begun only if the worker saved a run after the one it had before; else what its history ends with is an earlier answer.
+    const begun = params.priorRunId === undefined || (agent.runMarks.at(-1)?.id ?? "") !== params.priorRunId;
     const shouldResumeWorker = params.existingTaskId
-      ? agent.interrupted().length > 0 || savedAnswer(agent.context.messages) !== undefined
+      ? begun && (agent.interrupted().length > 0 || savedAnswer(agent.context.messages) !== undefined)
       : params.replayed;
 
     let streamDetach: (() => void) | undefined;

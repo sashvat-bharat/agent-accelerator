@@ -7,6 +7,7 @@
 1.8.0 adds background tools and fixes more bugs. No name is removed or renamed.
 
 - A background task whose record cannot be written (disk full, a damaged or deleted file) still delivers its answer, and reports `session.background_write_failed`. Before, the answer was lost, `wait()` threw and the process could exit on an unhandled rejection.
+- After a crash, a sub-agent's task that had not started now starts afresh. Before, it could be answered with the sub-agent's previous answer. Saved task records gain a `priorRunId` field.
 
 ## Upgrading to 1.7.5
 

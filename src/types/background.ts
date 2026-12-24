@@ -32,6 +32,8 @@ export interface BackgroundTaskRecord {
   /** Set when a named session's run started the task: its result goes to that session only. */
   sessionId?: string;
   task: string;
+  /** The worker's last run before this task ("" for none): after a crash, a task whose own run was never saved starts afresh. */
+  priorRunId?: string;
   instructions?: string;
   tools?: string[];
   wake?: boolean;

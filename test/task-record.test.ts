@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import path from "node:path";
-import { Agent, fauxProvider, telemetryBus } from "../src/index.ts";
+import { Agent, BackgroundTaskStore, fauxProvider, loadSessionDir, telemetryBus } from "../src/index.ts";
 
 // A background task whose record cannot be written still gives its answer: only the record is lost.
 
@@ -62,4 +62,40 @@ describe("a task record that cannot be written", () => {
       }
     });
   }
+});
+
+describe("a task whose run was never saved (a crash right after it was recorded)", () => {
+  it("starts afresh after the restart instead of answering with the earlier task's answer", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-record-"));
+    dirs.push(dir);
+    const faux = fauxProvider([(r) => `re: ${r.lastUserText}`], { repeatLast: true });
+    const make = () =>
+      new Agent({ ...faux.config, sessionId: "lead", persist: { dir }, dynamicSubagents: { model: faux.config.model } });
+    const first = make();
+    const { id, sessionId } = await first.workers.spawn({ name: "w", task: "one" });
+    await first.workers.wait(id);
+    await first.workers.message(id, "two");
+    await first.workers.wait(id);
+    const store = BackgroundTaskStore.forSession(dir, "lead");
+    const workerRuns = loadSessionDir(path.join(dir, "lead", "workers", sessionId))!.session.runs!;
+    // Each task records the run the worker had finished before it.
+    expect(store.list().sort((a, b) => a.startedAt - b.startedAt).map((t) => t.priorRunId)).toEqual(["", workerRuns[0]!.id]);
+    await first.close();
+
+    // What a process leaves when it dies between writing the record of a third task and saving its prompt.
+    store.create({
+      id: `${id}-third`,
+      kind: "dynamic",
+      workerId: id,
+      workerName: "w",
+      workerSessionId: sessionId,
+      task: "three",
+      priorRunId: workerRuns[1]!.id,
+      wake: true,
+    });
+    const again = make();
+    await again.waitForIdle();
+    expect(store.get(`${id}-third`)?.result?.text).toBe("re: three");
+    await again.close();
+  });
 });
