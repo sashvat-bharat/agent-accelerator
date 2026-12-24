@@ -703,7 +703,7 @@ describe("OpenAI reasoning replay (current tool loop)", () => {
     expect(input.filter((i: any) => i.type === "function_call").length).toBe(1); // not rebuilt a second time
   });
 
-  it("does not replay the reasoning of a finished turn", async () => {
+  it("replays an earlier turn's reasoning too, but never reasoning with nothing after it", async () => {
     const bodies = capture();
     const finished = { role: "assistant" as const, content: "It is sunny.", providerSteps: { provider: "openai", steps: [REASONING] } };
     await new OpenAIResponsesProvider().generate(
@@ -711,8 +711,10 @@ describe("OpenAI reasoning replay (current tool loop)", () => {
       { messages: [user("Weather?"), assistant([REASONING, CALL]), toolResult, finished, user("And tomorrow?")] },
       { apiKey: "k" }
     );
-    expect(bodies[0].input.some((i: any) => i.type === "reasoning")).toBe(false);
-    expect(bodies[0].input.filter((i: any) => i.type === "function_call").length).toBe(1); // rebuilt from the stored call
+    const input = bodies[0].input;
+    expect(input.filter((i: any) => i.type === "reasoning")).toEqual([REASONING]); // the tool turn's, not the lone one
+    expect(input.filter((i: any) => i.type === "function_call").length).toBe(1); // not rebuilt a second time
+    expect(JSON.stringify(input)).toContain("It is sunny."); // rebuilt from its text
   });
 
   it("ignores steps stored by another provider and rebuilds the call", async () => {

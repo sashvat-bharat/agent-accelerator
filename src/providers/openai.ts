@@ -40,7 +40,7 @@ import type {
   ProviderGenerateResult,
   ProviderRawData,
 } from "../types/model.ts";
-import type { ProviderContext, ContentPart, ProviderSteps } from "../types/message.ts";
+import type { ProviderContext, ContentPart, ProviderSteps, Message } from "../types/message.ts";
 import { beforeFirst } from "../utils/text.ts";
 import { CHAT_REPLY_LIMIT, readTextCapped } from "../utils/body.ts";
 import type { StandardToolDeclaration, ToolCallRecord } from "../types/tool.ts";
@@ -89,6 +89,7 @@ import {
   stripModelScope,
   resultToOutput,
   hasTruncatedToolArguments,
+  sameAnswer,
   callIdsByName,
   wireSafeId,
 } from "./shared.ts";
@@ -164,7 +165,7 @@ interface ResponsesOutputItem {
   arguments?: string;
   status?: string;
   role?: string;
-  content?: Array<{ type?: string; text?: string; annotations?: unknown[] }>;
+  content?: Array<{ type?: string; text?: string; refusal?: string; annotations?: unknown[] }>;
   summary?: Array<string | { type?: string; text?: string }>;
   encrypted_content?: string;
   output?: unknown;
@@ -385,6 +386,25 @@ function replayItems(
   return { provider: "openai", steps: keep };
 }
 
+// True when a finished turn's stored items can go into a stateless request and still say what the history says: sealed reasoning, a message or call after it, nothing cut off; in: an assistant message and its items, out: boolean.
+function replayableLater(m: Message, items: ResponsesOutputItem[]): boolean {
+  let text = "";
+  const calls: Array<[string, unknown]> = [];
+  for (const item of items) {
+    if (item.status === "incomplete") return false;
+    if (item.type === "reasoning" && !item.encrypted_content) return false;
+    if (item.type === "message") {
+      for (const block of item.content ?? []) {
+        if (block.type === "output_text") text += block.text ?? "";
+        else if (block.type === "refusal") text += block.refusal ?? "";
+      }
+    } else if (item.type === "function_call") {
+      calls.push([item.name ?? "", parseArguments(item.arguments)]);
+    }
+  }
+  return (text !== "" || calls.length > 0) && sameAnswer(m, text, calls);
+}
+
 /**
  * Builds the FULL explicit history (stateless — no server state, no
  * chaining). Assistant items intentionally carry no provider `id`/`status`:
@@ -407,7 +427,8 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
   }
   const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
 
-  // Assistant turns after the last user message (the current tool loop) replay the items the model returned, reasoning included.
+  // Assistant turns replay the items the model returned, reasoning included: all of the current tool loop, and earlier ones
+  // that a stateless request can still take (the API leaves out reasoning it cannot use, it does not fail on it).
   let lastUser = -1;
   context.messages.forEach((m, i) => {
     if (m.role === "user") lastUser = i;
@@ -416,7 +437,11 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
   for (let i = 0; i < context.messages.length; i++) {
     const m = context.messages[i]!;
     if (m.role === "system") continue;
-    if (m.role === "assistant" && i > lastUser && m.providerSteps?.provider === "openai") {
+    if (
+      m.role === "assistant" &&
+      m.providerSteps?.provider === "openai" &&
+      (i > lastUser || replayableLater(m, m.providerSteps.steps as ResponsesOutputItem[]))
+    ) {
       for (const step of m.providerSteps.steps as ResponseInputItem[]) {
         // A result is sent with the normalized call id, so the call it answers carries the same one (a no-op for real `call_...` ids).
         items.push(

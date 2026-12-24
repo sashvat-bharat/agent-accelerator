@@ -20,9 +20,11 @@
  *   `inputTokens`, like every other adapter.
  * - Tool-use ids (`toolu_...`) are provider-generated and echoed verbatim; ids from other providers are made safe for
  *   `^[a-zA-Z0-9_-]+$` consistently on the call and on its result.
- * - Thinking blocks (and `redacted_thinking`) of the CURRENT tool loop are stored as `providerSteps` and replayed unmodified
- *   (a modified block is a 400); those of finished turns are not resent (the API strips them anyway).
+ * - Thinking blocks (and `redacted_thinking`) are stored as `providerSteps` and replayed unmodified, in later runs too, so
+ *   the model keeps its reasoning and the cached prefix stays. A block is tied to the system prompt, tools and messages before
+ *   it (a 400 otherwise), so its turn carries a fingerprint of them and is replayed only while that still matches.
  */
+import { createHash } from "node:crypto";
 import type {
   Provider,
   ProviderId,
@@ -74,6 +76,7 @@ import {
   bareMime,
   callIdsByName,
   wireSafeId,
+  sameAnswer,
 } from "./shared.ts";
 import { getModelFromCatalog, getModelsForProvider, createGenericModelSpec } from "../models/catalog.ts";
 import { modelSupportsStructuredOutput } from "../models/catalog.ts";
@@ -327,7 +330,8 @@ function replayBlocks(m: Message): RequestBlock[] | undefined {
   for (const raw of steps.steps) {
     const b = raw as ResponseBlock;
     // why: a thinking block is sent back exactly as the API gave it, including fields this SDK does not model.
-    if (b.type === "thinking" || b.type === "redacted_thinking") out.push({ ...b } as unknown as RequestBlock);
+    if ((b.type === "thinking" && b.signature) || b.type === "redacted_thinking")
+      out.push({ ...b } as unknown as RequestBlock);
     else if (b.type === "text" && b.text) out.push({ type: "text", text: b.text });
     else if (b.type === "tool_use" && b.id && b.name) {
       out.push({ type: "tool_use", id: b.id, name: b.name, input: (b.input as Record<string, unknown>) ?? {} });
@@ -349,14 +353,49 @@ function pushBlocks(messages: AnthropicMessage[], role: "user" | "assistant", bl
   }
 }
 
+// The fingerprint of what comes before a turn (system, tools, every earlier message, thinking left out): the API accepts a thinking block only while these are unchanged; in: the wire request, out: a function from the messages so far to a short hash.
+function prefixHasher(system: string | undefined, tools: unknown): (messages: AnthropicMessage[]) => string {
+  // Adds one value to the running hash; in: the hash so far and a value, out: the new hash.
+  const add = (hash: string, value: unknown): string =>
+    createHash("sha256").update(hash).update(JSON.stringify(value)).digest("hex").slice(0, 32);
+  // A message as the fingerprint sees it; in: one wire message, out: its role and its blocks other than thinking.
+  const seen = (m: AnthropicMessage): unknown => [
+    m.role,
+    m.content.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking"),
+  ];
+  let chain = add("", [system ?? "", tools ?? []]);
+  let done = 0;
+  return (messages) => {
+    // Only the last message can still grow (blocks of one role are merged into it), so it is never kept in the chain.
+    for (const m of messages.slice(done, -1)) {
+      chain = add(chain, seen(m));
+      done++;
+    }
+    const last = messages[done];
+    return last ? add(chain, seen(last)) : chain;
+  };
+}
+
+// True while the saved blocks still say what the history says; in: an assistant message and its replay blocks, out: boolean.
+function matchesHistory(m: Message, blocks: RequestBlock[]): boolean {
+  let text = "";
+  const calls: Array<[string, unknown]> = [];
+  for (const b of blocks) {
+    if (b.type === "text") text += b.text;
+    else if (b.type === "tool_use") calls.push([b.name, b.input]);
+  }
+  return (text !== "" || calls.length > 0) && sameAnswer(m, text, calls);
+}
+
 /**
- * Builds the FULL explicit history (stateless). Roles alternate (same-role neighbours are merged), tool results sit in a user
- * message ahead of any text, assistant turns of the current tool loop replay their stored thinking blocks, and every other
- * turn is rebuilt from the canonical text and tool calls (thinking of finished turns is never resent).
+ * Builds the FULL explicit history (stateless). Roles alternate (same-role neighbours are merged) and tool results sit in a
+ * user message ahead of any text. A turn's stored thinking blocks are replayed, in this run and later ones, while what came
+ * before the turn is unchanged; otherwise the turn is rebuilt from its text and tool calls.
  */
 async function fullHistoryMessages(
   context: ProviderContext,
   modelId: string,
+  prefixOf: (messages: AnthropicMessage[]) => string,
   download?: MediaDownload
 ): Promise<AnthropicMessage[]> {
   const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
@@ -384,8 +423,10 @@ async function fullHistoryMessages(
           : await contentPartsToBlocks(m.content, modelId, download);
       pushBlocks(messages, "user", blocks);
     } else if (m.role === "assistant") {
-      const replay = i > lastUser ? replayBlocks(m) : undefined;
-      if (replay) {
+      const replay = replayBlocks(m);
+      const stored = m.providerSteps?.prefix;
+      // A turn saved without a fingerprint (by an older version) is replayed only inside its own tool loop.
+      if (replay && (stored ? stored === prefixOf(messages) && matchesHistory(m, replay) : i > lastUser)) {
         pushBlocks(messages, "assistant", replay);
         continue;
       }
@@ -475,8 +516,8 @@ function mapStopReason(reason: string | null | undefined): string {
   }
 }
 
-// The blocks worth replaying (text, tool_use, thinking, redacted_thinking) with null citations dropped; in: parse and stream, out: providerSteps, only when the turn has thinking.
-function stepsOf(blocks: ResponseBlock[]): ProviderGenerateResult["providerSteps"] {
+// The blocks worth replaying (text, tool_use, thinking, redacted_thinking) with null citations dropped, with the fingerprint of the request they answered; in: parse and stream, out: providerSteps, only when the turn has thinking.
+function stepsOf(blocks: ResponseBlock[], request: MessagesRequestBody): ProviderGenerateResult["providerSteps"] {
   const keep = blocks
     .filter((b) => ["text", "tool_use", "thinking", "redacted_thinking"].includes(b.type))
     .map((b) => {
@@ -484,7 +525,7 @@ function stepsOf(blocks: ResponseBlock[]): ProviderGenerateResult["providerSteps
       return rest;
     });
   return keep.some((b) => b.type === "thinking" || b.type === "redacted_thinking")
-    ? { provider: "anthropic", steps: keep }
+    ? { provider: "anthropic", steps: keep, prefix: prefixHasher(request.system, request.tools)(request.messages) }
     : undefined;
 }
 
@@ -569,7 +610,10 @@ function parseMessage(
     provider: "anthropic",
     raw,
     durationMs,
-    providerSteps: stepsOf(cut && final ? [...blocks.slice(0, -1), { ...final, input: {} }] : blocks),
+    providerSteps: stepsOf(
+      cut && final ? [...blocks.slice(0, -1), { ...final, input: {} }] : blocks,
+      raw.request.body as MessagesRequestBody
+    ),
   };
 }
 
@@ -643,14 +687,15 @@ export class AnthropicMessagesProvider implements Provider {
     const maxTokens =
       outputTokenCap(options) ?? Math.min(catalogSpec?.maxOutputTokens ?? MAX_TOKENS_UNKNOWN_MODEL, MAX_TOKENS_CAP);
 
+    const aTools = toAnthropicTools(tools);
+    const download = { signal: options?.signal, fetch: options?.fetch };
     const body: MessagesRequestBody = {
       model: modelId,
       max_tokens: maxTokens,
-      messages: await fullHistoryMessages(context, modelId, { signal: options?.signal, fetch: options?.fetch }),
+      messages: await fullHistoryMessages(context, modelId, prefixHasher(system || undefined, aTools), download),
       ...(stream ? { stream: true } : {}),
     };
     if (system) body.system = system;
-    const aTools = toAnthropicTools(tools);
     if (aTools) {
       body.tools = aTools;
       const choice = mapToolChoiceToAnthropic(options?.toolChoice, !NO_FORCED_TOOL_USE.has(modelId), ref);
@@ -1040,7 +1085,7 @@ export class AnthropicMessagesProvider implements Provider {
             },
           },
           durationMs: Date.now() - startTime,
-          providerSteps: stepsOf(blocks),
+          providerSteps: stepsOf(blocks, body),
         });
         eventStream.push({ type: "done", delta: "", usage: mapped, finishReason, responseId });
         eventStream.end(finalResponse);

@@ -315,6 +315,7 @@ describe("Anthropic generate: response", () => {
     const res = await provider.generate(MODEL, hi, { apiKey: API_KEY, fetch: api.fn, thinking: { level: "high" } });
     expect(res.thinking).toBe("The user greets me; answer briefly.");
     expect(res.providerSteps).toEqual({
+      prefix: expect.any(String),
       provider: "anthropic",
       steps: [t1, { type: "redacted_thinking", data: expect.any(String) }, { type: "text", text: "Hello!" }],
     });
@@ -845,6 +846,7 @@ describe("Anthropic stream", () => {
     expect(res.thinking).toBe("I need to find the GCD of 1071 and 462 using the Euclidean algorithm.");
     expect(res.usage.thinkingTokens).toBe(100);
     expect(res.providerSteps).toEqual({
+      prefix: expect.any(String),
       provider: "anthropic",
       steps: [
         { type: "thinking", thinking: "I need to find the GCD of 1071 and 462 using the Euclidean algorithm.", signature: "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds" },

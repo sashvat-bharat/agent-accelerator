@@ -348,6 +348,21 @@ export function hasTruncatedToolArguments(args: unknown): boolean {
   return isTruncatedArguments(args);
 }
 
+/** True while a turn's stored wire items still say what the history says (the text and the tool calls), so an edited answer is sent as edited. */
+export function sameAnswer(message: Message, text: string, calls: Array<[string, unknown]>): boolean {
+  const parts =
+    typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+  let held = "";
+  const heldCalls: Array<[string, unknown]> = [];
+  for (const part of parts) {
+    if (part.type === "text") held += part.text;
+    // A cut call is stored on the wire with an empty input.
+    else if (part.type === "tool_call")
+      heldCalls.push([part.name, hasTruncatedToolArguments(part.arguments) ? {} : (part.arguments ?? {})]);
+  }
+  return JSON.stringify([held.trim(), heldCalls]) === JSON.stringify([text.trim(), calls]);
+}
+
 // True when a stream with no terminal event left a tool call whose arguments never fully arrived (none at all, or cut mid-JSON); in: the adapter's assembled calls and their records, out: its incomplete_stream guard.
 export function hasUnfinishedToolCall(
   calls: Iterable<{ startArgs: string; deltaArgs: string }>,
