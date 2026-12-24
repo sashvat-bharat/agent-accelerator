@@ -491,18 +491,53 @@ class Semaphore {
   }
 }
 
-/** The slots of each tool that sets `maxConcurrency`, for the whole process: every copy of one `tool()` definition shares them (a plain tool object, its `execute` function). */
-const toolSlots = new WeakMap<object, Semaphore>();
+/** The slots of each tool that sets `maxConcurrency`, for the whole process, keyed by tool identity and limit so copies with different limits do not override each other. */
+const toolSlots = new WeakMap<object, Map<number, Semaphore>>();
 
-// The slots a tool's calls share, created on first use; undefined for a tool without `maxConcurrency`; in: runSingle, out: the semaphore.
+// The slots a tool's calls share for its `maxConcurrency`, created on first use; undefined for a tool without `maxConcurrency`; in: runSingle, out: the semaphore.
 function toolSlotsOf(def: ToolDefinition): Semaphore | undefined {
   const limit = integerOption(def.maxConcurrency);
   if (!limit || limit <= 0) return undefined;
   const key: unknown = Reflect.get(def, TOOL_IDENTITY) ?? def.execute;
   if (!key || (typeof key !== "object" && typeof key !== "function")) return undefined;
-  let slots = toolSlots.get(key);
-  if (!slots) toolSlots.set(key, (slots = new Semaphore(limit)));
+  let byLimit = toolSlots.get(key);
+  if (!byLimit) toolSlots.set(key, (byLimit = new Map<number, Semaphore>()));
+  let slots = byLimit.get(limit);
+  if (!slots) byLimit.set(limit, (slots = new Semaphore(limit)));
   return slots;
+}
+
+// Acquires a per-tool concurrency slot, bounding the wait by `timeoutMs` when set so one stuck call cannot freeze every later call forever; in: runSingle, out: the release function.
+async function acquireToolSlot(
+  slots: Semaphore,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined
+): Promise<() => void> {
+  if (!isTimerDelay(timeoutMs)) return slots.acquire(signal);
+  const controller = new AbortController();
+  const forward = () => controller.abort(signal?.reason);
+  if (signal?.aborted) forward();
+  else signal?.addEventListener("abort", forward, { once: true });
+  let timedOutWait = false;
+  const timer = setTimeout(() => {
+    timedOutWait = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await slots.acquire(controller.signal);
+  } catch (err) {
+    if (timedOutWait && !signal?.aborted) {
+      throw Object.assign(new Error(`Timed out waiting for a free tool slot after ${timeoutMs}ms`), {
+        code: "ETIMEDOUT",
+        transient: true,
+        toolTimeout: true,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forward);
+  }
 }
 
 // Waits the retry backoff, rejecting `Tool execution aborted` as soon as the run aborts; in: runSingle's retry loop, out: nothing.
@@ -829,10 +864,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         }
       }
 
-      const globalWaitStart = monotonicNowMs();
-      releaseGlobal = await globalSemaphore.acquire(signal);
-      concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - globalWaitStart);
-
       const context: ToolExecutionContext = {
         toolCallId: call.id,
         agentName,
@@ -904,31 +935,30 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         }
       }
 
-      // A background call goes on by itself from here: it passed its checks, and it gives up its place in the batch.
-      if (onItsOwn) {
-        onItsOwn();
-        releaseGlobal?.();
-        releaseGlobal = undefined;
-      }
-
       const configuredTries = integerOption(toolDef.maxAttempts);
-      // Total attempt count. Default is a single attempt: only tools marked
-      // idempotent opt into a bounded retry default (3 attempts). An explicit
-      // maxAttempts overrides both defaults. An unbounded retry loop on a
-      // persistently failing dependency (e.g. steady 503/429) would hang the
-      // agent loop forever, so retries are always bounded.
-      // Attempts run serially in the while loop below — never concurrently —
-      // so a non-idempotent tool cannot execute twice at the same time.
       const isIdempotent = toolDef.idempotent === true;
       const maxAttempts = configuredTries && configuredTries > 0 ? configuredTries : isIdempotent ? 3 : 1;
       const timeoutMs = numericOption(toolDef.timeoutMs);
-      // `maxConcurrency`: a slot shared by every agent of the process, taken only by a call that will run (a schema
-      // error never waits for one) and held until the tool's own work ends.
+      // `maxConcurrency`: acquire the per-tool slot BEFORE the global batch slot so a waiting serial tool never blocks unrelated tools.
       const slots = toolSlotsOf(toolDef);
-      if (slots) {
+      if (slots && !onItsOwn) {
         const slotWaitStart = monotonicNowMs();
-        releaseSlot = await slots.acquire(signal);
+        releaseSlot = await acquireToolSlot(slots, signal, timeoutMs);
         concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - slotWaitStart);
+      }
+      if (!onItsOwn) {
+        const globalWaitStart = monotonicNowMs();
+        releaseGlobal = await globalSemaphore.acquire(signal);
+        concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - globalWaitStart);
+      }
+      // A background call goes on by itself from here: it passed its checks, and it takes no batch slot.
+      if (onItsOwn) {
+        onItsOwn();
+        if (slots) {
+          const slotWaitStart = monotonicNowMs();
+          releaseSlot = await acquireToolSlot(slots, signal, timeoutMs);
+          concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - slotWaitStart);
+        }
       }
       // Telemetry starts when the tool body is about to run, excluding queue
       // wait and schema validation. Retries/backoff remain part of this call.
@@ -942,7 +972,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         trace("attempt_started", "info", { attempt, maxAttempts });
         if (!releaseSlot && slots) {
           const retrySlotStart = monotonicNowMs();
-          releaseSlot = await slots.acquire(signal); // a retry waits for a free slot again
+          releaseSlot = await acquireToolSlot(slots, signal, timeoutMs); // a retry waits for a free slot again
           concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - retrySlotStart);
         }
         const attemptStartWall = nowMs();

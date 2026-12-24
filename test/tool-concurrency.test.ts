@@ -50,28 +50,28 @@ describe("maxConcurrency", () => {
     expect(c.stats().max).toBe(1);
   });
 
-  it("keeps a timed-out call's slot until the tool's own work ends", async () => {
+  it("keeps a timed-out call's slot until the tool's own work ends, and times out waiters after timeoutMs", async () => {
     const c = counter();
     const t = tool({ name: "stubborn", description: "d", input: z.object({}), maxConcurrency: 1, timeoutMs: 20, execute: c.execute }); // ignores its signal
     const [timedOut] = await batch(t, "a");
     expect([timedOut?.isError, String(timedOut?.result)]).toEqual([true, expect.stringContaining("timed out")]);
-    const next = batch(t, "b");
-    await settle(30);
-    expect(c.stats()).toMatchObject({ started: 1, running: 1 }); // the second call waits: the first still runs
-    c.open();
-    await next;
-    expect(c.stats()).toMatchObject({ max: 1, started: 2, running: 0 });
-  });
-
-  it("makes a retry after a timeout wait for the attempt that is still running", async () => {
-    const c = counter();
-    const t = tool({ name: "retried", description: "d", input: z.object({}), maxConcurrency: 1, timeoutMs: 20, maxAttempts: 2, execute: c.execute });
-    const done = batch(t);
-    await settle(400); // past the timeout and the retry backoff (250 ms)
+    const [busy] = await batch(t, "b"); // times out waiting for the stuck slot instead of hanging forever
+    expect([busy?.isError, String(busy?.result)]).toEqual([true, expect.stringContaining("free tool slot")]);
     expect(c.stats()).toMatchObject({ started: 1, running: 1 });
     c.open();
-    await done;
-    expect(c.stats()).toMatchObject({ max: 1, started: 2 });
+    await settle(10);
+    expect(c.stats()).toMatchObject({ max: 1, started: 1, running: 0 });
+  });
+
+  it("refuses to retry after a timeout while the first attempt is still running", async () => {
+    const c = counter();
+    const t = tool({ name: "retried", description: "d", input: z.object({}), maxConcurrency: 1, timeoutMs: 20, maxAttempts: 2, execute: c.execute });
+    const [res] = await batch(t);
+    expect(res?.isError).toBe(true);
+    expect(c.stats()).toMatchObject({ started: 1, running: 1 });
+    c.open();
+    await settle(10);
+    expect(c.stats()).toMatchObject({ max: 1, started: 1, running: 0 });
   });
 
   it("answers a call with bad arguments at once, without waiting for a slot", async () => {
@@ -91,5 +91,28 @@ describe("maxConcurrency", () => {
     const t = tool({ name: "free", description: "d", input: z.object({}), execute: (i, ctx) => c.execute(i, ctx, 20) });
     await Promise.all([batch(t, "a"), batch(t, "b")]);
     expect(c.stats().max).toBe(2);
+  });
+
+  it("keeps separate semaphores for copies of a tool with different maxConcurrency limits", async () => {
+    const c = counter();
+    const one = tool({ name: "shared_limit", description: "d", input: z.object({}), maxConcurrency: 1, execute: (i, ctx) => c.execute(i, ctx, 25) });
+    const two: ToolDefinition = { ...one, maxConcurrency: 2 };
+    await batch(one, "first"); // creates the limit-1 semaphore first
+    await Promise.all([batch(two, "a"), batch(two, "b")]);
+    expect(c.stats().max).toBe(2);
+  });
+
+  it("does not let waiting serial tool calls block unrelated fast tools", async () => {
+    const c = counter();
+    const slow = tool({ name: "serial_slow", description: "d", input: z.object({}), maxConcurrency: 1, execute: c.execute });
+    const fast = tool({ name: "fast", description: "d", input: z.object({}), execute: async () => "quick" });
+    const many = Array.from({ length: 10 }, (_, i) => call("serial_slow", `s${i}`));
+    const batchDone = executeToolCalls({ tools: { serial_slow: slow, fast }, toolCalls: [...many, call("fast", "f1")] });
+    // Even while 10 serial_slow calls wait behind s0, fast runs immediately without waiting for global batch slots.
+    await settle(15);
+    expect(c.stats().started).toBe(1);
+    c.open();
+    const results = await batchDone;
+    expect(results.find((r) => r.id === "f1")?.result).toBe("quick");
   });
 });
