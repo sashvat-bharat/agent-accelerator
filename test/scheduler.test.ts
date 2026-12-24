@@ -1940,9 +1940,9 @@ describe("several processes on one home", () => {
     return b;
   }
   // Writes the heartbeat a live OTHER process (our parent's pid) would keep; in: a test, out: the .heartbeat file.
-  function fakeOwner(h: Harness, id: string, pid = process.ppid): string {
+  function fakeOwner(h: Harness, id: string, pid = process.ppid, host = os.hostname()): string {
     const file = path.join(h.home, "scheduled", id, ".heartbeat");
-    fs.writeFileSync(file, JSON.stringify({ pid, host: os.hostname(), token: "other" }));
+    fs.writeFileSync(file, JSON.stringify({ pid, host, token: "other" }));
     return file;
   }
 
@@ -2082,6 +2082,23 @@ describe("several processes on one home", () => {
       t.current = { cookStartedAt: iso(18, 50), deliverAt: iso(19, 0) };
     });
     fakeOwner(h, rec.id);
+    const b = other(h, agent);
+    h.set(18, 55);
+    b.tick();
+    expect(readTasks(h.home)[0]!.state).toBe("cooking");
+    expect(of("scheduled_action.missed")).toHaveLength(0);
+  });
+
+  it("treats a matching pid on a different host as another live container", () => {
+    const h = harness();
+    const { of } = capture();
+    const agent = h.agent(mockFetch(() => chatReply()).fn);
+    const rec = createScheduledAction(agent, input());
+    editTask(h.home, (t) => {
+      t.state = "cooking";
+      t.current = { cookStartedAt: iso(18, 50), deliverAt: iso(19, 0) };
+    });
+    fakeOwner(h, rec.id, process.pid, "other-container");
     const b = other(h, agent);
     h.set(18, 55);
     b.tick();

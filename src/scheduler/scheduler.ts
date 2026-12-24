@@ -413,7 +413,7 @@ export class Scheduler {
     if (this.running.has(id)) return { pid: process.pid };
     const hb = readHeartbeat(this.home, id);
     if (!hb || hb.ageMs > HEARTBEAT_STALE_MS) return undefined;
-    if (hb.pid === process.pid) return undefined; // an earlier scheduler of this very process is gone
+    if (hb.pid === process.pid && hb.host === os.hostname()) return undefined; // an earlier scheduler of this very process is gone
     if (hb.host === os.hostname() && !processAlive(hb.pid)) return undefined;
     return { pid: hb.pid };
   }
