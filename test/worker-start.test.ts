@@ -104,3 +104,25 @@ describe("closing while a fixed sub-agent is working", () => {
     await again.close();
   });
 });
+
+describe("reopening a session right after closing it", () => {
+  it("does not resume the task close() cancelled, so waiting for sub-agents ends cleanly", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-start-"));
+    dirs.push(dir);
+    const faux = fauxProvider([() => new Promise<string>((resolve) => setTimeout(() => resolve("late"), 30))], {
+      repeatLast: true,
+    });
+    const make = () =>
+      new Agent({ ...faux.config, sessionId: "lead", persist: { dir }, dynamicSubagents: { model: faux.config.model } });
+    const first = make();
+    await first.workers.spawn({ name: "w", task: "go" }, { wake: true });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    first.close();
+    const again = make(); // before the cancelled run has settled
+    await again.waitForIdle();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(faux.calls).toHaveLength(1);
+    expect(BackgroundTaskStore.forSession(dir, "lead").list().map((t) => t.status)).toEqual(["cancelled"]);
+    await again.close();
+  });
+});
