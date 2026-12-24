@@ -257,7 +257,7 @@ await agent.waitForIdle(); // only if your program would otherwise exit
 - **The other options hold**: `timeoutMs`, `maxAttempts`, `maxConcurrency`, `maxResultChars`, `redactError` and `afterTool` apply to the call as usual.
 - **Stopping.** `ctx.signal` belongs to the call: aborting the run that started it does not stop it. `close()` and `reset()` do, and so does cancelling a sub-agent that runs it. `ctx.stop()` has no run left to end.
 - **Waiting.** `agent.waitForIdle()` and `agent.waitForSubagents()` wait for background tools too. A sub-agent reads its own before it answers. A scheduled run has nowhere to deliver a later result, so the tool runs there as usual.
-- **Restarts.** A call that is still running when the process ends is lost.
+- **Restarts.** With `persist: { dir }`, each call of the Agent's own session is saved under `<session>/background/`. After a restart a finished result is delivered, and a call that was still running is run again only if the tool is `idempotent: true` or `replay: "safe"` (arguments checks and `beforeTool` again). Any other is reported to the model as interrupted: it may have partly run. A named session's calls live in memory only.
 
 ## After a crash
 

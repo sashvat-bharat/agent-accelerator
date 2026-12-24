@@ -1,8 +1,8 @@
 import type { SubAgentExecutionMetadata } from "./response.ts";
 import type { RunTimingTrace } from "./timing.ts";
 
-/** Whether a background task came from a dynamic worker or a fixed sub-agent. */
-export type BackgroundTaskKind = "dynamic" | "fixed";
+/** Whether a background task came from a dynamic worker, a fixed sub-agent or a `background: true` tool call. */
+export type BackgroundTaskKind = "dynamic" | "fixed" | "tool";
 
 /** Persisted lifecycle status of one background sub-agent task. */
 export type BackgroundTaskStatus = "running" | "completed" | "failed" | "delivered" | "cancelled";
@@ -19,7 +19,7 @@ export interface BackgroundTaskResult {
   metadata?: SubAgentExecutionMetadata;
 }
 
-/** Durable on-disk state for one background sub-agent task (`<session>/background/<taskId>.json`). */
+/** Durable on-disk state for one background task (`<session>/background/<taskId>.json`). A tool call's `workerId` is the call's id, its `workerName` the tool and its `task` the arguments as JSON. */
 export interface BackgroundTaskRecord {
   version: 1;
   id: string;

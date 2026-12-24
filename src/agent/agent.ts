@@ -64,7 +64,7 @@ import { NamedSessions } from "./named-sessions.ts";
 import { checkModelAllowed, importSessionInto } from "./agent-session.ts";
 import { doPersist, persistNow } from "./agent-persist.ts";
 import { listTrackedSubAgents, mergeSubagentTraces, trackSubAgent } from "./agent-tracking.ts";
-import { BackgroundTools } from "./background-tools.ts";
+import { BackgroundTools, toolDelivery } from "./background-tools.ts";
 import { RunControl, isPiped, type QueuedPrompt } from "./run-control.ts";
 import { BackgroundWakeController, formatBackgroundDelivery, type WakeDeliveryItem } from "./background-wake.ts";
 import { BackgroundTaskStore } from "../session/background.ts";
@@ -73,7 +73,12 @@ import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
 import { resolveHooks } from "./hooks.ts";
 import { applyEditable, toEditableConfig } from "./config-blocks.ts";
-import { assertNoToolCollisions, type BackgroundToolLauncher } from "../tools/executor.ts";
+import {
+  assertNoToolCollisions,
+  executeToolCalls,
+  resolveTool,
+  type BackgroundToolLauncher,
+} from "../tools/executor.ts";
 import {
   type AgentLoopConfig,
   type RunAttempts,
@@ -556,7 +561,13 @@ export class Agent {
       startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
     });
     this.oneShot = isWorkerConfig(config) && config.stateless === true;
-    this.backgroundTools = new BackgroundTools(this.prompts, (item) => this.wakeController.deliverItems([item]));
+    this.backgroundTools = new BackgroundTools(
+      this.prompts,
+      (item) => this.wakeController.deliverItems([item]),
+      // A named session lives in memory, so its calls are not saved.
+      (sessionId) => (sessionId === this.sessionId ? this.backgroundTaskStore() : undefined),
+      (err) => this.persistConfig?.onPersistError?.(err)
+    );
     // Run limits (sub-agents inherit unless overridden).
     this.runLimits = resolveAgentLimits(config);
 
@@ -1995,6 +2006,16 @@ export class Agent {
 
   // Maps a persisted completed/failed background task record into a `WakeDeliveryItem` for restart recovery; in: recoverBackgroundWork, out: WakeDeliveryItem.
   private wakeDeliveryFromRecord(record: BackgroundTaskRecord): WakeDeliveryItem {
+    if (record.kind === "tool") {
+      return toolDelivery(this.prompts, {
+        taskId: record.id,
+        callId: record.workerId,
+        name: record.workerName,
+        text: record.result?.text ?? record.error ?? "",
+        failed: record.status === "failed",
+        sessionId: this.sessionId,
+      });
+    }
     const message = formatBackgroundDelivery(this.prompts, {
       workerId: record.workerId,
       text: record.result?.text ?? "",
@@ -2038,8 +2059,47 @@ export class Agent {
     const active = store.listActive().filter((r) => r.wake === true && this.isOwnTask(r));
     if (active.length > 0) {
       this.beginChat(); // before they spend: the cap must know what the chat already has
-      this.workers.recoverBackgroundTasks(active);
+      for (const record of active) if (record.kind === "tool") this.resumeToolTask(record);
+      const workerTasks = active.filter((record) => record.kind !== "tool");
+      if (workerTasks.length > 0) this.workers.recoverBackgroundTasks(workerTasks);
     }
+  }
+
+  // Takes up a background tool call a dead process left running: one that is safe to repeat runs again (checks and hooks included), any other is reported as interrupted; in: recoverBackgroundWork, out: a running call under its old task id.
+  private resumeToolTask(record: BackgroundTaskRecord): void {
+    let args: Record<string, unknown> = {};
+    try {
+      args = JSON.parse(record.task);
+    } catch {
+      // why: a hand-edited record: the tool's schema refuses what does not fit.
+    }
+    const call = { id: record.callId ?? record.workerId, name: record.workerName, arguments: args };
+    const definition = resolveTool(this.tools, call.name).definition;
+    const interrupted: ToolResultRecord = {
+      id: call.id,
+      name: call.name,
+      result: "The program ended while it was running, and it is not safe to run again: it may have partly run.",
+      isError: true,
+      durationMs: 0,
+    };
+    const controller = new AbortController();
+    const done =
+      definition && (definition.idempotent === true || definition.replay === "safe")
+        ? executeToolCalls({
+            tools: this.tools,
+            toolCalls: [call],
+            agentName: this.name,
+            sessionId: this.sessionId,
+            signal: controller.signal,
+            prompts: this.prompts,
+            ...(this.hooks ? { hooks: this.hooks } : {}),
+            ...(this.fileAccess?.roots ? { fileRoots: this.fileAccess.roots } : {}),
+            ...(this.callDefaults.fetch ? { fetch: this.callDefaults.fetch } : {}),
+            openToolLog: (c, sessionId) => this.openToolLog(c, sessionId),
+          }).then(([result]) => result ?? interrupted)
+        : Promise.resolve(interrupted);
+    const cancel = (reason: string) => controller.abort(new Error(reason));
+    this.backgroundTools.start(call, this.sessionId, { done, cancel }, record.id);
   }
 
   // Closes the saved tasks a named session started before a restart: that session lived in memory, so their results have nowhere to go; in: the constructor only (nothing runs yet), out: cancelled task records.

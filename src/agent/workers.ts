@@ -13,7 +13,7 @@ import type { Message } from "../types/message.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { writeFileDurable } from "../utils/durable.ts";
 import { noop } from "../utils/noop.ts";
-import { BackgroundTaskStore } from "../session/background.ts";
+import { BackgroundTaskStore, writeTaskRecord } from "../session/background.ts";
 import { sessionDirFor, loadSessionDir } from "../session/store.ts";
 import { telemetryBus } from "../telemetry.ts";
 import { hashSessionPart, newRunId, newTurnId, nowMs } from "../utils/session.ts";
@@ -314,23 +314,9 @@ export class WorkerRegistry {
     }
   }
 
-  // Writes a task's record. A write that fails (disk full, a record damaged, deleted or already final) is reported and costs only the record, never the answer; in: the settlement and recovery paths, out: the record, or undefined.
+  // A task record write that never loses the answer (`writeTaskRecord`); in: the settlement and recovery paths, out: the record, or undefined.
   private writeRecord(taskId: string, write: () => BackgroundTaskRecord | undefined): BackgroundTaskRecord | undefined {
-    try {
-      return write();
-    } catch (err) {
-      telemetryBus.emitWarning(
-        "session.background_write_failed",
-        `[Agent Accelerator] Could not save the record of background task "${taskId}": ${err instanceof Error ? err.message : String(err)}`,
-        { taskId }
-      );
-      try {
-        this.parent.persistConfig?.onPersistError?.(err);
-      } catch {
-        // why: your `onPersistError` callback must never break the run.
-      }
-      return undefined;
-    }
+    return writeTaskRecord(taskId, write, this.parent.persistConfig?.onPersistError);
   }
 
   // Returns `<session>/background/` store when the parent persists to disk, else undefined; in: background task lifecycle, out: store.

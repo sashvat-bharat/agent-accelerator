@@ -29,7 +29,10 @@ export interface BackgroundToolTask {
 }
 
 /** Takes over a background call and returns the task id the model is told. */
-export type BackgroundToolLauncher = (call: { id: string; name: string }, task: BackgroundToolTask) => string;
+export type BackgroundToolLauncher = (
+  call: { id: string; name: string; arguments: unknown },
+  task: BackgroundToolTask
+) => string;
 
 export interface ExecuteToolsOptions {
   tools: Record<string, ToolDefinition>;
@@ -404,7 +407,7 @@ interface ResolvedTool {
 }
 
 // Finds the tool a call names (exact, then case/format-insensitive), else suggests the closest name; in: runSingle and findToolDefinition, out: ResolvedTool.
-function resolveTool(tools: Record<string, ToolDefinition>, requestedName: string): ResolvedTool {
+export function resolveTool(tools: Record<string, ToolDefinition>, requestedName: string): ResolvedTool {
   const direct = Object.hasOwn(tools, requestedName) ? tools[requestedName] : undefined; // not an inherited member such as `constructor`
   if (direct) return { definition: direct, name: direct.name || requestedName };
 
@@ -1144,7 +1147,10 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     const early = await Promise.race([done, onItsOwn]);
     signal?.removeEventListener("abort", forward);
     if (early) return early;
-    const taskId = launcher({ id: call.id, name }, { done, cancel: (reason) => controller.abort(new Error(reason)) });
+    const taskId = launcher(
+      { id: call.id, name, arguments: call.arguments },
+      { done, cancel: (reason) => controller.abort(new Error(reason)) }
+    );
     const durationMs = elapsedSince(startMono);
     return {
       id: call.id,

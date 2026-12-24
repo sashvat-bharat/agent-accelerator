@@ -21,7 +21,7 @@ export const BACKGROUND_DIR = "background";
 
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const STATUSES = new Set<string>(["running", "completed", "failed", "delivered", "cancelled"]);
-const KINDS = new Set<string>(["dynamic", "fixed"]);
+const KINDS = new Set<string>(["dynamic", "fixed", "tool"]);
 
 /** Initial fields required to register a new durable background task record. */
 export interface BackgroundTaskCreate {
@@ -467,5 +467,28 @@ export class BackgroundTaskStore {
     const cloned = structuredClone(record);
     writeFileDurable(file, JSON.stringify(cloned, null, 2) + "\n");
     return cloned;
+  }
+}
+
+/** Writes a task's record. A write that fails (disk full, a record damaged, deleted or already final) is reported on the bus and to `onError`, and costs only the record. */
+export function writeTaskRecord(
+  taskId: string,
+  write: () => BackgroundTaskRecord | undefined,
+  onError?: (error: unknown) => void
+): BackgroundTaskRecord | undefined {
+  try {
+    return write();
+  } catch (err) {
+    telemetryBus.emitWarning(
+      "session.background_write_failed",
+      `[Agent Accelerator] Could not save the record of background task "${taskId}": ${err instanceof Error ? err.message : String(err)}`,
+      { taskId }
+    );
+    try {
+      onError?.(err);
+    } catch {
+      // why: your `onPersistError` callback must never break the run.
+    }
+    return undefined;
   }
 }
