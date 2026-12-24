@@ -301,3 +301,145 @@ function stripKeywords(schema: unknown): unknown {
 export function stripSchemaForGoogle(schema: Json): Json {
   return stripKeywords(cleanJsonSchema(schema)) as Json;
 }
+
+// Checks whether a value matches a single JSON Schema primitive/container type name; in: validateJsonSchemaNode, out: boolean.
+function matchesSchemaType(value: unknown, type: string): boolean {
+  if (type === "null") return value === null;
+  if (type === "boolean") return typeof value === "boolean";
+  if (type === "string") return typeof value === "string";
+  if (type === "number") return typeof value === "number" && Number.isFinite(value);
+  if (type === "integer") return typeof value === "number" && Number.isInteger(value);
+  if (type === "array") return Array.isArray(value);
+  if (type === "object") return isJson(value);
+  return true;
+}
+
+// Recursively validates a value against a cleaned JSON Schema fragment, collecting human-readable errors; in: validateJsonSchema, out: errors array.
+function validateJsonSchemaNode(value: unknown, schema: Json, label: string, errors: string[]): void {
+  if (errors.length >= 20) return;
+  if (Array.isArray(schema["allOf"])) {
+    for (const sub of schema["allOf"]) {
+      if (isJson(sub)) validateJsonSchemaNode(value, sub, label, errors);
+    }
+  }
+  if (Array.isArray(schema["anyOf"]) && schema["anyOf"].length > 0) {
+    const matched = schema["anyOf"].some((sub) => {
+      if (!isJson(sub)) return false;
+      const subErrs: string[] = [];
+      validateJsonSchemaNode(value, sub, label, subErrs);
+      return subErrs.length === 0;
+    });
+    if (!matched) {
+      errors.push(`${label}: did not match any allowed schema in anyOf`);
+      return;
+    }
+  }
+  if (Array.isArray(schema["oneOf"]) && schema["oneOf"].length > 0) {
+    let matches = 0;
+    for (const sub of schema["oneOf"]) {
+      if (!isJson(sub)) continue;
+      const subErrs: string[] = [];
+      validateJsonSchemaNode(value, sub, label, subErrs);
+      if (subErrs.length === 0) matches++;
+    }
+    if (matches !== 1) {
+      errors.push(`${label}: expected exactly one schema in oneOf to match (matched ${matches})`);
+      return;
+    }
+  }
+  if ("const" in schema && JSON.stringify(value) !== JSON.stringify(schema["const"])) {
+    errors.push(`${label}: expected ${JSON.stringify(schema["const"])}`);
+    return;
+  }
+  if (Array.isArray(schema["enum"])) {
+    const encoded = JSON.stringify(value);
+    if (!schema["enum"].some((v) => JSON.stringify(v) === encoded)) {
+      errors.push(`${label}: must be one of ${JSON.stringify(schema["enum"])}`);
+      return;
+    }
+  }
+  const typeSpec = schema["type"];
+  if (typeof typeSpec === "string") {
+    if (!matchesSchemaType(value, typeSpec)) {
+      errors.push(
+        `${label}: expected ${typeSpec}, got ${value === null ? "null" : Array.isArray(value) ? "array" : typeof value}`
+      );
+      return;
+    }
+  } else if (Array.isArray(typeSpec)) {
+    const allowed = typeSpec.filter((t): t is string => typeof t === "string");
+    if (allowed.length > 0 && !allowed.some((t) => matchesSchemaType(value, t))) {
+      errors.push(`${label}: expected ${allowed.join(" | ")}`);
+      return;
+    }
+  }
+  if (typeof value === "string") {
+    if (typeof schema["minLength"] === "number" && value.length < schema["minLength"]) {
+      errors.push(`${label}: length must be >= ${schema["minLength"]}`);
+    }
+    if (typeof schema["maxLength"] === "number" && value.length > schema["maxLength"]) {
+      errors.push(`${label}: length must be <= ${schema["maxLength"]}`);
+    }
+    if (typeof schema["pattern"] === "string") {
+      try {
+        if (!new RegExp(schema["pattern"]).test(value))
+          errors.push(`${label}: does not match pattern ${schema["pattern"]}`);
+      } catch {
+        // why: ignore invalid regex patterns authored in a raw schema
+      }
+    }
+  } else if (typeof value === "number") {
+    if (typeof schema["minimum"] === "number" && value < schema["minimum"]) {
+      errors.push(`${label}: must be >= ${schema["minimum"]}`);
+    }
+    if (typeof schema["maximum"] === "number" && value > schema["maximum"]) {
+      errors.push(`${label}: must be <= ${schema["maximum"]}`);
+    }
+    if (typeof schema["exclusiveMinimum"] === "number" && value <= schema["exclusiveMinimum"]) {
+      errors.push(`${label}: must be > ${schema["exclusiveMinimum"]}`);
+    }
+    if (typeof schema["exclusiveMaximum"] === "number" && value >= schema["exclusiveMaximum"]) {
+      errors.push(`${label}: must be < ${schema["exclusiveMaximum"]}`);
+    }
+  } else if (Array.isArray(value)) {
+    if (typeof schema["minItems"] === "number" && value.length < schema["minItems"]) {
+      errors.push(`${label}: must have at least ${schema["minItems"]} items`);
+    }
+    if (typeof schema["maxItems"] === "number" && value.length > schema["maxItems"]) {
+      errors.push(`${label}: must have at most ${schema["maxItems"]} items`);
+    }
+    if (isJson(schema["items"])) {
+      for (let i = 0; i < value.length; i++) {
+        validateJsonSchemaNode(value[i], schema["items"], `${label}[${i}]`, errors);
+      }
+    }
+  } else if (isJson(value)) {
+    const props = isJson(schema["properties"]) ? schema["properties"] : undefined;
+    if (Array.isArray(schema["required"])) {
+      for (const req of schema["required"]) {
+        if (typeof req === "string" && !(req in value)) {
+          errors.push(`${label === "input" ? req : `${label}.${req}`}: required property is missing`);
+        }
+      }
+    }
+    const extra = schema["additionalProperties"];
+    for (const [k, v] of Object.entries(value)) {
+      const childLabel = label === "input" ? k : `${label}.${k}`;
+      if (props && Object.hasOwn(props, k)) {
+        const propSchema = props[k];
+        if (isJson(propSchema)) validateJsonSchemaNode(v, propSchema, childLabel, errors);
+      } else if (extra === false) {
+        errors.push(`${childLabel}: unexpected property`);
+      } else if (isJson(extra)) {
+        validateJsonSchemaNode(v, extra, childLabel, errors);
+      }
+    }
+  }
+}
+
+/** Validates a value against a plain JSON Schema (after inlining local `$ref` definitions); returns error messages (empty when valid). */
+export function validateJsonSchema(value: unknown, schema: Json): string[] {
+  const errors: string[] = [];
+  validateJsonSchemaNode(value, cleanJsonSchema(schema), "input", errors);
+  return errors;
+}

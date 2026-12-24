@@ -18,7 +18,7 @@ import { telemetryBus } from "../telemetry.ts";
 import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
 import { TOOL_IDENTITY } from "./tool.ts";
-import { zodToJsonSchema } from "./schema.ts";
+import { validateJsonSchema, zodToJsonSchema } from "./schema.ts";
 import { isTimerDelay } from "../utils/timer.ts";
 
 /** A `background: true` call that passed its checks and now runs on its own. */
@@ -874,6 +874,34 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           };
         }
         parsedInput = parseRes.data;
+      } else {
+        const rawSchema =
+          toolDef.parameters && typeof toolDef.parameters === "object"
+            ? (toolDef.parameters as Record<string, unknown>)
+            : toolDef.input && typeof toolDef.input === "object"
+              ? (toolDef.input as unknown as Record<string, unknown>)
+              : undefined;
+        if (rawSchema) {
+          const errors = validateJsonSchema(callArguments, rawSchema);
+          if (errors.length > 0) {
+            const receivedKeys =
+              callArguments && typeof callArguments === "object" && !Array.isArray(callArguments)
+                ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
+                : typeof callArguments;
+            const expectedParams = expectedParameters(toolDef);
+            const detail = truncateResultString(errors.join("; "), Math.min(2000, charLimit));
+            const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
+            trace("call_blocked", "warn", { reason: "schema_validation", detail });
+            return {
+              id: call.id,
+              name: call.name,
+              result: fillPrompt(prompts.toolSchemaError, { tool: call.name, detail, keys: receivedKeys, expected }),
+              isError: true,
+              durationMs: elapsedMs(startTime),
+              timing: buildTiming("blocked"),
+            };
+          }
+        }
       }
 
       // A background call goes on by itself from here: it passed its checks, and it gives up its place in the batch.
