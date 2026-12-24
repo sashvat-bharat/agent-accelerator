@@ -164,6 +164,8 @@ Every option does something. The executor enforces `input` or `parameters` (`par
 
 A result carries `logFile`. Defaults: 1 attempt (3 when `idempotent`), 20,000 result characters, 8 tools at once, and the third identical call in a row is answered with `repeat_blocked`.
 
+`agent.backgroundTools` reaches the `background: true` calls that are running: `list()` returns `BackgroundToolCall` objects (`taskId`, `toolName`, `callId`, `sessionId`, `startedAt`, `arguments`), and `cancel(taskId)` stops one, `false` when it is not running. See [Background tools](guides/tools.md#background-tools).
+
 ## Messages and parts
 
 A `Message` is `{ role, content, name?, thoughtSignature?, providerSteps? }`. `role` is `"system"`, `"user"`, `"assistant"` or `"tool"`. `content` is a string or a list of parts. A `"tool"` message whose content is a string (an imported history) answers the next unanswered call of the tool its `name` gives, in order; with no `name`, it answers the next unanswered call of any tool. Before each request it is turned into a `tool_result` part. `providerSteps` is `{ provider, steps }`: a provider's raw output for one assistant turn, kept so a resent history is identical to what the provider produced (Google's steps, Anthropic's signed thinking blocks). Treat it as opaque.

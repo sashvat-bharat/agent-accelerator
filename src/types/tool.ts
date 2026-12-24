@@ -103,6 +103,18 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
   readonly __brand?: "ToolDefinition";
 }
 
+/** One `background: true` tool call that is running (`agent.backgroundTools.list()`). */
+export interface BackgroundToolCall {
+  taskId: string;
+  toolName: string;
+  /** The model's tool call id. */
+  callId: string;
+  /** The session whose run made the call: its result goes there. */
+  sessionId: string;
+  startedAt: number;
+  arguments: unknown;
+}
+
 export interface StandardToolDeclaration {
   name: string;
   description: string;

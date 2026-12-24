@@ -6,7 +6,7 @@
 
 1.8.0 adds background tools and fixes more bugs. No name is removed or renamed.
 
-- New: `tool({ background: true })`. The call answers "started" at once and the result arrives later, as a sub-agent's does. `onWake`'s `info.kind` gains `"tool"`, and three prompts are added: `backgroundStarted`, `backgroundFinished`, `backgroundFailed`. Saved sessions keep these calls in `background/` as tasks of kind `"tool"`, so they survive a restart. See [Background tools](guides/tools.md#background-tools).
+- New: `tool({ background: true })`. The call answers "started" at once and the result arrives later, as a sub-agent's does. `onWake`'s `info.kind` gains `"tool"`, and three prompts are added: `backgroundStarted`, `backgroundFinished`, `backgroundFailed`. Saved sessions keep these calls in `background/` as tasks of kind `"tool"`, so they survive a restart. `agent.backgroundTools` lists and cancels the running ones (type `BackgroundToolCall`). See [Background tools](guides/tools.md#background-tools).
 - A background task whose record cannot be written (disk full, a damaged or deleted file) still delivers its answer, and reports `session.background_write_failed`. Before, the answer was lost, `wait()` threw and the process could exit on an unhandled rejection.
 - After a crash, a sub-agent's task that had not started now starts afresh. Before, it could be answered with the sub-agent's previous answer. Saved task records gain a `priorRunId` field.
 - With `stateless: true` and sub-agents, the turn that reports an answer now sees the conversation of the run that started the sub-agent. Before, the model got the answer without the question.

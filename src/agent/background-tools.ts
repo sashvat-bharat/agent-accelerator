@@ -6,16 +6,18 @@
 import { fillPrompt, type Prompts } from "../prompts/prompts.ts";
 import { writeTaskRecord, type BackgroundTaskStore } from "../session/background.ts";
 import type { BackgroundToolTask } from "../tools/executor.ts";
-import type { ToolResultRecord } from "../types/tool.ts";
+import type { BackgroundToolCall, ToolResultRecord } from "../types/tool.ts";
+import { noop } from "../utils/noop.ts";
 import { safeStringify } from "../utils/serialization.ts";
 import { createTrackingId } from "../utils/session.ts";
 import type { WakeDeliveryItem } from "./background-wake.ts";
 
 interface RunningTool {
-  sessionId: string;
+  call: BackgroundToolCall;
   cancel: (reason: string) => void;
-  /** Settles when the call has ended and its result was handed on. */
+  /** Settles when the call has ended and its result was handed on, or was cancelled. */
   ended: Promise<void>;
+  release: () => void;
   /** Where its record is, when it has one. Kept here: the Agent may move to another session meanwhile. */
   store?: BackgroundTaskStore;
 }
@@ -55,6 +57,17 @@ export class BackgroundTools {
     return this.running.size > 0;
   }
 
+  /** True while a call of this session is running. */
+  activeFor(sessionId: string): boolean {
+    for (const entry of this.running.values()) if (entry.call.sessionId === sessionId) return true;
+    return false;
+  }
+
+  /** The running calls, oldest first, as copies. */
+  list(): BackgroundToolCall[] {
+    return [...this.running.values()].map((entry) => structuredClone(entry.call));
+  }
+
   /** Takes over one started call: its result is delivered to `sessionId` when it ends, unless it is cancelled first. `recovered` is the task id of a call taken up again after a restart. Returns the task id. */
   start(
     call: { id: string; name: string; arguments?: unknown },
@@ -79,17 +92,23 @@ export class BackgroundTools {
         })
       );
     }
-    const entry: RunningTool = {
+    let release: () => void = noop;
+    const ended = new Promise<void>((resolve) => (release = resolve));
+    const info: BackgroundToolCall = {
+      taskId,
+      toolName: call.name,
+      callId: call.id,
       sessionId,
-      cancel: task.cancel,
-      ended: Promise.resolve(),
-      ...(store ? { store } : {}),
+      startedAt: Date.now(),
+      arguments: call.arguments ?? {},
     };
-    this.running.set(taskId, entry);
-    entry.ended = task.done.then(
-      (result) => this.finish(taskId, call, result),
-      (err) => this.finish(taskId, call, { result: String(err?.message ?? err), isError: true })
-    );
+    this.running.set(taskId, { call: info, cancel: task.cancel, ended, release, ...(store ? { store } : {}) });
+    void task.done
+      .then(
+        (result) => this.finish(taskId, call, result),
+        (err) => this.finish(taskId, call, { result: String(err?.message ?? err), isError: true })
+      )
+      .finally(release);
     return taskId;
   }
 
@@ -104,7 +123,8 @@ export class BackgroundTools {
     this.running.delete(taskId);
     const text = typeof result.result === "string" ? result.result : safeStringify(result.result);
     const failed = result.isError === true;
-    const { store, sessionId } = entry;
+    const { store } = entry;
+    const { sessionId } = entry.call;
     if (store) {
       this.record(taskId, () =>
         failed ? store.markFailed(taskId, text, { result: { text } }) : store.markCompleted(taskId, { text })
@@ -121,12 +141,20 @@ export class BackgroundTools {
   /** Stops the calls of one session (no session: all of them). Their results are never delivered. */
   cancel(reason: string, sessionId?: string): void {
     for (const [taskId, entry] of this.running) {
-      if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
-      this.running.delete(taskId);
-      const { store } = entry;
-      if (store) this.record(taskId, () => store.markCancelled(taskId, { error: reason }));
-      entry.cancel(reason);
+      if (sessionId === undefined || entry.call.sessionId === sessionId) this.stop(taskId, reason);
     }
+  }
+
+  /** Stops one call; false when no call with this task id is running. */
+  stop(taskId: string, reason: string): boolean {
+    const entry = this.running.get(taskId);
+    if (!entry) return false;
+    this.running.delete(taskId);
+    const { store } = entry;
+    if (store) this.record(taskId, () => store.markCancelled(taskId, { error: reason }));
+    entry.cancel(reason);
+    entry.release(); // a tool that ignores its signal must not keep anyone waiting
+    return true;
   }
 
   /** Resolves once no call is running. */

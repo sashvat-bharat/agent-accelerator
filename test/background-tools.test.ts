@@ -161,3 +161,40 @@ describe("a background tool's lifetime", () => {
     expect(said(agent.context.messages)).toContain("RESULT-OF-j11");
   });
 });
+
+describe("listing and cancelling background tool calls", () => {
+  it("lists the running call and cancels it, even when the tool ignores its signal", async () => {
+    const { agent, seen, wakes } = setup(new Promise<void>(() => {}));
+    await agent.run("start alpha");
+    const [running] = agent.backgroundTools.list();
+    expect([running!.toolName, running!.callId, running!.sessionId, running!.arguments]).toEqual([
+      "slow",
+      "c1",
+      agent.sessionId,
+      { job: "alpha" },
+    ]);
+    const waiting = agent.waitForIdle(); // already waiting when the call is cancelled
+    expect(agent.backgroundTools.cancel(running!.taskId)).toBe(true);
+    await waiting;
+    expect(seen.signal!.aborted).toBe(true);
+    expect([agent.backgroundTools.list(), agent.backgroundTools.cancel(running!.taskId), wakes.length]).toEqual([[], false, 0]);
+  });
+
+  it("counts the time of a running call in the 'worked for' figure, and ends it when the call is cancelled", async () => {
+    const held = gate();
+    const { agent } = setup(held.passed);
+    let answered: Promise<number | undefined> | undefined;
+    agent.onWake((stream) => void (answered = stream.result().then((res) => res.timing?.work?.durationMs)));
+    const first = await agent.run("start alpha");
+    expect(first.timing!.work!.endedAt).toBeUndefined(); // still going
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    held.open();
+    await agent.waitForIdle();
+    expect(await answered!).toBeGreaterThanOrEqual(75);
+
+    const stuck = setup(new Promise<void>(() => {}));
+    await stuck.agent.run("start alpha");
+    stuck.agent.backgroundTools.cancel(stuck.agent.backgroundTools.list()[0]!.taskId);
+    expect(stuck.agent.runMarks.at(-1)!.timing!.work!.endedAt).toBeDefined();
+  });
+});

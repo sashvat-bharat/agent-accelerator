@@ -14,7 +14,7 @@ import type {
 } from "../types/agent.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { noop } from "../utils/noop.ts";
-import type { ToolDefinition, ToolExecutionContext, ToolResultRecord } from "../types/tool.ts";
+import type { ToolDefinition, ToolExecutionContext, ToolResultRecord, BackgroundToolCall } from "../types/tool.ts";
 import { isSubagentResult } from "../tools/subagent-result.ts";
 import {
   CACHE_OPTIONS,
@@ -341,7 +341,7 @@ export class Agent {
   /** What the stateless wake turn being started goes on from. */
   private wakeHistory: Message[][] = [];
   /** The `background: true` tool calls still running. */
-  private readonly backgroundTools: BackgroundTools;
+  private readonly toolTasks: BackgroundTools;
   /** A one-shot SDK worker (a scheduled run): nothing can reach it later, so its tools never run in the background. */
   private readonly oneShot: boolean;
   /** What to do with a cut-off run at construction (see `AgentConfig.resume`). */
@@ -561,7 +561,7 @@ export class Agent {
       startWakeTurn: (prompt, metadata, info) => this.startBackgroundWakeTurn(prompt, metadata, info),
     });
     this.oneShot = isWorkerConfig(config) && config.stateless === true;
-    this.backgroundTools = new BackgroundTools(
+    this.toolTasks = new BackgroundTools(
       this.prompts,
       (item) => this.wakeController.deliverItems([item]),
       // A named session lives in memory, so its calls are not saved.
@@ -702,14 +702,12 @@ export class Agent {
 
   /** True while a background sub-agent runs or its answer has not reached the conversation. @internal */
   awaitsSubagents(): boolean {
-    return (
-      (this.workerRegistry?.hasActive() ?? false) || this.backgroundTools.active || this.wakeController.hasPending()
-    );
+    return (this.workerRegistry?.hasActive() ?? false) || this.toolTasks.active || this.wakeController.hasPending();
   }
 
   /** Cancels every background sub-agent and tool this agent has running. @internal */
   cancelSubagents(): void {
-    this.backgroundTools.cancel("Agent run cancelled");
+    this.toolTasks.cancel("Agent run cancelled");
     for (const worker of this.workerRegistry?.list() ?? [])
       if (worker.busy) void this.workerRegistry?.cancel(worker.id).catch(noop);
   }
@@ -718,8 +716,8 @@ export class Agent {
   async waitForSubagents(): Promise<WorkerReply[]> {
     for (;;) {
       const replies = this.workerRegistry ? await this.workerRegistry.waitAll() : [];
-      if (!this.backgroundTools.active) return replies;
-      await this.backgroundTools.wait();
+      if (!this.toolTasks.active) return replies;
+      await this.toolTasks.wait();
     }
   }
 
@@ -745,6 +743,18 @@ export class Agent {
       }
       break;
     }
+  }
+
+  /** The `background: true` tool calls running now: `list()` them, or `cancel(taskId)` one (false when it is not running). A cancelled call delivers nothing. */
+  get backgroundTools(): { list(): BackgroundToolCall[]; cancel(taskId: string): boolean } {
+    return {
+      list: () => this.toolTasks.list(),
+      cancel: (taskId) => {
+        const stopped = this.toolTasks.stop(taskId, "Cancelled");
+        if (stopped) this.settleIdleWork(); // it hands nothing back: the work it held open may be over
+        return stopped;
+      },
+    };
   }
 
   /** The scheduled actions of this agent's home: `create`, `list`, `update`, `run`, `skip`, `delete` (see `ScheduledActions`). */
@@ -786,7 +796,7 @@ export class Agent {
 
   /** Lets go of a session this agent left for another one (`importSession`): the lock of its folder (and a session folder that holds nothing, as a new agent's does), so another process may open it, and its loaded workers, so the new session's own load on next use. @internal */
   leaveSession(sessionId: string): void {
-    this.backgroundTools.cancel("The session was left", sessionId);
+    this.toolTasks.cancel("The session was left", sessionId);
     this.wakeController.cancelPending();
     this.workerRegistry?.closeLive();
     this.workerRegistry = undefined;
@@ -817,7 +827,7 @@ export class Agent {
     this.workerRegistry?.recordBeforeClose(); // while the session can still be saved
     if (this.persistScheduled) this.doPersist(); // a save still waiting for its tick is written now; the rest is on disk
     this.closed = true;
-    this.backgroundTools.cancel("Agent closed");
+    this.toolTasks.cancel("Agent closed");
     this.wakeController.cancelPending();
     this.rc.closeAll(abortError("Agent closed"));
     this.workerRegistry?.closeLive();
@@ -1353,7 +1363,7 @@ export class Agent {
   // Ends what the cleared conversation still had going: its running sub-agents are cancelled and their results, waiting or saved, are dropped; in: reset, out: cancelled tasks and task records.
   private dropBackgroundWork(): void {
     this.workerRegistry?.cancelSession(undefined);
-    this.backgroundTools.cancel("The conversation was reset", this.sessionId);
+    this.toolTasks.cancel("The conversation was reset", this.sessionId);
     this.wakeController.dropSession(this.sessionId);
     const store = this.backgroundTaskStore();
     if (!store) return;
@@ -2099,7 +2109,7 @@ export class Agent {
           }).then(([result]) => result ?? interrupted)
         : Promise.resolve(interrupted);
     const cancel = (reason: string) => controller.abort(new Error(reason));
-    this.backgroundTools.start(call, this.sessionId, { done, cancel }, record.id);
+    this.toolTasks.start(call, this.sessionId, { done, cancel }, record.id);
   }
 
   // Closes the saved tasks a named session started before a restart: that session lived in memory, so their results have nowhere to go; in: the constructor only (nothing runs yet), out: cancelled task records.
@@ -2122,7 +2132,7 @@ export class Agent {
   // The launcher of a run's `background: true` tools, when their result can still reach this Agent later: not a one-shot run, nor a worker whose task is over; in: the loop configs, out: `background` or nothing.
   private backgroundLauncher(sessionId: string): { background?: BackgroundToolLauncher } {
     if (this.oneShot || (this.parentSessionId !== undefined && !this.collectingResults)) return {};
-    return { background: (call, task) => this.backgroundTools.start(call, sessionId, task) };
+    return { background: (call, task) => this.toolTasks.start(call, sessionId, task) };
   }
 
   // Injects settled background worker output into the active steerInbox of its own session without mutating prefix history; in: wakeController, out: boolean.
@@ -2509,9 +2519,13 @@ export class Agent {
     this.persistNow();
   }
 
-  // True while a wake-enabled background sub-agent runs or its result waits to reach this agent; in: joinOpenWork and workFor, out: boolean.
+  // True while a wake-enabled background sub-agent or a background tool of this session runs, or a result waits to reach this agent; in: joinOpenWork and workFor, out: boolean.
   private hasBackgroundWork(): boolean {
-    return (this.workerRegistry?.awaitingWake() ?? 0) > 0 || this.wakeController.hasQueuedDelivery();
+    return (
+      (this.workerRegistry?.awaitingWake() ?? 0) > 0 ||
+      this.toolTasks.activeFor(this.sessionId) ||
+      this.wakeController.hasQueuedDelivery()
+    );
   }
 
   // Works out the `work` a finishing run belongs to: the work it joined plus this run, ended when nothing holds it open (no background sub-agent going, no prompt waiting); pure apart from remembering what held it, so a retried run is worked out again from the same start; in: the loop's `workTiming` hook, out: the run timing's `work`.
