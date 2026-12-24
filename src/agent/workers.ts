@@ -314,6 +314,25 @@ export class WorkerRegistry {
     }
   }
 
+  // Writes a task's record. A write that fails (disk full, a record damaged, deleted or already final) is reported and costs only the record, never the answer; in: the settlement and recovery paths, out: the record, or undefined.
+  private writeRecord(taskId: string, write: () => BackgroundTaskRecord | undefined): BackgroundTaskRecord | undefined {
+    try {
+      return write();
+    } catch (err) {
+      telemetryBus.emitWarning(
+        "session.background_write_failed",
+        `[Agent Accelerator] Could not save the record of background task "${taskId}": ${err instanceof Error ? err.message : String(err)}`,
+        { taskId }
+      );
+      try {
+        this.parent.persistConfig?.onPersistError?.(err);
+      } catch {
+        // why: your `onPersistError` callback must never break the run.
+      }
+      return undefined;
+    }
+  }
+
   // Returns `<session>/background/` store when the parent persists to disk, else undefined; in: background task lifecycle, out: store.
   private backgroundStore(): BackgroundTaskStore | undefined {
     const dir = this.parent.persistConfig?.dir;
@@ -550,7 +569,11 @@ export class WorkerRegistry {
       fixedEntry.agent = undefined;
       fixedEntry.meta.status = "closed";
       fixedEntry.meta.closedAt = Date.now();
-      this.save(fixedEntry);
+      try {
+        this.save(fixedEntry);
+      } catch {
+        // why: the worker's own file is bookkeeping; its answer must still be delivered.
+      }
     };
   }
 
@@ -580,7 +603,7 @@ export class WorkerRegistry {
             const template = this.parent.fixedWorker(record.workerName);
             if (!template) {
               const reason = `Cannot recover fixed sub-agent "${record.workerName}": no matching template on restarted agent.`;
-              this.backgroundStore()?.markFailed(record.id, reason);
+              this.writeRecord(record.id, () => this.backgroundStore()?.markFailed(record.id, reason));
               continue;
             }
             const worker = template.fork(record.workerSessionId, this.parent.sessionId, persist);
@@ -656,7 +679,7 @@ export class WorkerRegistry {
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          this.backgroundStore()?.markFailed(record.id, message);
+          this.writeRecord(record.id, () => this.backgroundStore()?.markFailed(record.id, message));
         }
       }
     })();
@@ -1320,7 +1343,9 @@ export class WorkerRegistry {
           const message = String((abortController.signal.reason as Error | undefined)?.message ?? "Worker cancelled");
           const errorText = `Error in worker ${meta.id}: ${message}`;
           live.fail(message);
-          record = store?.markCancelled(taskId, { error: message, timing: finalResult.timing });
+          record = this.writeRecord(taskId, () =>
+            store?.markCancelled(taskId, { error: message, timing: finalResult.timing })
+          );
           settledReply = {
             id: meta.id,
             taskId,
@@ -1330,7 +1355,9 @@ export class WorkerRegistry {
           };
         } else {
           live.finish(finalResult);
-          record = store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing });
+          record = this.writeRecord(taskId, () =>
+            store?.markCompleted(taskId, { text: reply, metadata }, { timing: finalResult.timing })
+          );
           settledReply = { id: meta.id, taskId, text: reply, metadata };
         }
       } catch (err) {
@@ -1357,12 +1384,14 @@ export class WorkerRegistry {
           ...(partialTiming ? { timing: partialTiming } : {}),
         });
         if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
-        record = cancelled
-          ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })
-          : store?.markFailed(taskId, message, {
-              result: { text: errorText, metadata },
-              ...(partialTiming ? { timing: partialTiming } : {}),
-            });
+        record = this.writeRecord(taskId, () =>
+          cancelled
+            ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })
+            : store?.markFailed(taskId, message, {
+                result: { text: errorText, metadata },
+                ...(partialTiming ? { timing: partialTiming } : {}),
+              })
+        );
         settledReply = { id: meta.id, taskId, text: errorText, error: message, metadata };
       } finally {
         params.signal?.removeEventListener("abort", onExternalAbort);

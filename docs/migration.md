@@ -2,6 +2,12 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.0
+
+1.8.0 adds background tools and fixes more bugs. No name is removed or renamed.
+
+- A background task whose record cannot be written (disk full, a damaged or deleted file) still delivers its answer, and reports `session.background_write_failed`. Before, the answer was lost, `wait()` threw and the process could exit on an unhandled rejection.
+
 ## Upgrading to 1.7.5
 
 1.7.5 fixes more bugs, most of them about wrong or doubled charges, lost history and sessions that share one `Agent`. No public name, option or file format changes.

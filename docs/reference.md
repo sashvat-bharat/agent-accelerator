@@ -245,6 +245,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `session.media_write_failed` | `saveSessionDir` could not write a media file. The media stays inside the session file. |
 | `session.journal_corrupt` | `journal.ndjson` is damaged before its last line. Replay stopped there and kept what came before. |
 | `session.background_corrupt` | A saved `background/<taskId>.json` record is damaged; restored from `.bak` or moved aside as `*.corrupt-<ts>`. |
+| `session.background_write_failed` | A background task's record could not be written (disk full, or the record is damaged or gone). The answer is still delivered; `persist.onPersistError` is called too. |
 
 ### Tools
 
