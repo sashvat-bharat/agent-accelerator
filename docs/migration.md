@@ -8,6 +8,7 @@
 
 - A background task whose record cannot be written (disk full, a damaged or deleted file) still delivers its answer, and reports `session.background_write_failed`. Before, the answer was lost, `wait()` threw and the process could exit on an unhandled rejection.
 - After a crash, a sub-agent's task that had not started now starts afresh. Before, it could be answered with the sub-agent's previous answer. Saved task records gain a `priorRunId` field.
+- With `stateless: true` and sub-agents, the turn that reports an answer now sees the conversation of the run that started the sub-agent. Before, the model got the answer without the question.
 
 ## Upgrading to 1.7.5
 

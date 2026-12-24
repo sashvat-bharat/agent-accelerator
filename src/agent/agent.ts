@@ -328,6 +328,10 @@ export class Agent {
   private readonly workHold = new WeakMap<SessionRunMark, "background" | "queue" | undefined>();
   /** True while a wake turn is being started, so its run joins the open work instead of judging it. */
   private startingWakeRun = false;
+  /** A stateless Agent's run histories that sub-agents have yet to report to, by task id. */
+  private readonly launchHistories = new Map<string, Message[]>();
+  /** What the stateless wake turn being started goes on from. */
+  private wakeHistory: Message[][] = [];
   /** What to do with a cut-off run at construction (see `AgentConfig.resume`). */
   private readonly resumeMode: "automatic" | "explicit";
   /** How often a failed run is tried again (see `AgentConfig.runRetries`). */
@@ -1919,6 +1923,7 @@ export class Agent {
       if (targetContext === this.context) this.mergeSubagentTraces(res.subagents); // the saved traces are the Agent's own
       this.persistNow();
       if (this.stateless && !this.collectingResults) {
+        this.keepForSubagents(res, targetContext.messages, []);
         targetContext.messages = [];
         targetContext.thoughtSignatures = [];
       }
@@ -2049,6 +2054,7 @@ export class Agent {
     info: BackgroundWakeInfo
   ): AssistantMessageEventStream {
     this.startingWakeRun = true;
+    this.wakeHistory = this.takeLaunchHistories(info.taskIds);
     let stream: AssistantMessageEventStream;
     try {
       const options = info.sessionId === this.sessionId ? undefined : { sessionId: info.sessionId };
@@ -2058,6 +2064,7 @@ export class Agent {
       throw err;
     } finally {
       this.startingWakeRun = false;
+      this.wakeHistory = [];
     }
     for (const listener of [...this.wakeListeners]) {
       try {
@@ -2082,6 +2089,7 @@ export class Agent {
     }
     // Named session routing (default: the agent's own session).
     const targetContext = this.getSessionContext(options?.sessionId || this.sessionId);
+    const resumed = this.wakeHistory; // what a stateless wake turn goes on from
     const mark = this.prepareTurn(prompt, options, targetContext);
     this.persistNow();
     // Finished tool calls: the saved list for the Agent's own session, a private one for a named session (as in startNonStreamingRun).
@@ -2154,6 +2162,7 @@ export class Agent {
           // why: cancelling or releasing something that is already closed is harmless.
         }
         if (this.stateless && !this.collectingResults) {
+          this.keepForSubagents(res, targetContext.messages, resumed);
           targetContext.messages = [];
           targetContext.thoughtSignatures = [];
         }
@@ -2275,6 +2284,31 @@ export class Agent {
     importSessionInto(this, data);
   }
 
+  // A stateless run drops its history when it ends, but the sub-agents it started still report to it: keep it for the wake turn of each of their tasks (the newest 64); `resumed` are the histories a wake turn went on from, which its own now replaces; in: a settled stateless run, out: launchHistories.
+  private keepForSubagents(res: AgentResponse, messages: Message[], resumed: Message[][]): void {
+    const history = messages.slice();
+    for (const [taskId, kept] of this.launchHistories)
+      if (resumed.includes(kept)) this.launchHistories.set(taskId, history);
+    for (const turn of res.timing?.turns ?? []) {
+      for (const sub of turn.subagents) if (sub.taskId) this.launchHistories.set(sub.taskId, history);
+    }
+    for (const taskId of this.launchHistories.keys()) {
+      if (this.launchHistories.size <= 64) break;
+      this.launchHistories.delete(taskId);
+    }
+  }
+
+  // The histories the reported tasks were started from, each once, forgotten as they are handed over; in: a wake turn's task ids, out: what it goes on from.
+  private takeLaunchHistories(taskIds: readonly string[]): Message[][] {
+    const found = new Set<Message[]>();
+    for (const taskId of taskIds) {
+      const history = this.launchHistories.get(taskId);
+      if (history) found.add(history);
+      this.launchHistories.delete(taskId);
+    }
+    return [...found];
+  }
+
   // Adds the user prompt to the target context (fresh context when stateless, stable system prompt, additionalContext as a user prefix) and marks the run start for the default session; in: a run start, out: the new SessionRunMark.
   private prepareTurn(
     prompt: string | ContentPart[],
@@ -2290,8 +2324,8 @@ export class Agent {
     }
     const ctx = target ?? this.getSessionContext(options?.sessionId || this.sessionId);
     if (this.stateless && !this.collectingResults) {
-      // Stateless runs use a fresh ephemeral context (never shared).
-      ctx.messages = [];
+      // Stateless runs use a fresh ephemeral context (never shared); a wake turn goes on from the run that started the sub-agents it reports.
+      ctx.messages = this.startingWakeRun ? this.wakeHistory.flat() : [];
       ctx.thoughtSignatures = [];
     }
     const fullInstructions = this.getFullInstructions();
