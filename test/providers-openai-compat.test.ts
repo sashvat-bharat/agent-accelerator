@@ -291,4 +291,103 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
     expect(CustomProvider).toBe(OpenAICompatibleChatProvider);
     expect(ensureCustomProvider("groq")).toBe(getProvider("groq"));
   });
+
+  it("saves reasoning_content as providerSteps and resends it only in the current tool loop for the same provider", async () => {
+    const bodies: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    (globalThis as any).fetch = async (_u: unknown, req: any) => {
+      bodies.push(JSON.parse(req.body));
+      if (bodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "ds-1",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  reasoning_content: "think step",
+                  tool_calls: [{ id: "c1", type: "function", function: { name: "ping", arguments: "{}" } }],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify(TEXT_RESPONSE), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const deepseek = new OpenAICompatibleChatProvider("deepseek", { baseUrl: "https://api.deepseek.test/v1" });
+    const first = await deepseek.generate("deepseek-reasoner", { messages: [{ role: "user", content: "go" }] }, { apiKey: "k" });
+    expect(first.providerSteps).toEqual({ provider: "deepseek", steps: ["think step"] });
+
+    // Same provider, current tool loop -> resends reasoning_content
+    await deepseek.generate(
+      "deepseek-reasoner",
+      {
+        messages: [
+          { role: "user", content: "go" },
+          {
+            role: "assistant",
+            providerSteps: first.providerSteps,
+            content: [{ type: "tool_call", id: "c1", name: "ping", arguments: {} }],
+          },
+          { role: "tool", content: [{ type: "tool_result", id: "c1", name: "ping", result: "pong" }] },
+        ],
+      },
+      { apiKey: "k" }
+    );
+    expect(bodies[1]?.messages.find((m) => m["role"] === "assistant")?.["reasoning_content"]).toBe("think step");
+
+    // Older turn (before a new user message) -> omits reasoning_content
+    await deepseek.generate(
+      "deepseek-reasoner",
+      {
+        messages: [
+          { role: "user", content: "go" },
+          {
+            role: "assistant",
+            providerSteps: first.providerSteps,
+            content: [{ type: "tool_call", id: "c1", name: "ping", arguments: {} }],
+          },
+          { role: "tool", content: [{ type: "tool_result", id: "c1", name: "ping", result: "pong" }] },
+          { role: "assistant", content: "done" },
+          { role: "user", content: "next" },
+        ],
+      },
+      { apiKey: "k" }
+    );
+    expect(bodies[2]?.messages.find((m) => m["role"] === "assistant")?.["reasoning_content"]).toBeUndefined();
+
+    // Different provider -> omits reasoning_content
+    const other = new OpenAICompatibleChatProvider("other", { baseUrl: "https://api.other.test/v1" });
+    await other.generate(
+      "m",
+      {
+        messages: [
+          { role: "user", content: "go" },
+          {
+            role: "assistant",
+            providerSteps: first.providerSteps,
+            content: [{ type: "tool_call", id: "c1", name: "ping", arguments: {} }],
+          },
+          { role: "tool", content: [{ type: "tool_result", id: "c1", name: "ping", result: "pong" }] },
+        ],
+      },
+      { apiKey: "k" }
+    );
+    expect(bodies[3]?.messages.find((m) => m["role"] === "assistant")?.["reasoning_content"]).toBeUndefined();
+
+    // Streamed reasoning_content is also captured into providerSteps
+    const sse =
+      'data: {"id":"ds-2","choices":[{"index":0,"delta":{"reasoning_content":"stream "}}]}\n\n' +
+      'data: {"id":"ds-2","choices":[{"index":0,"delta":{"reasoning_content":"thought","content":"ok"},"finish_reason":"stop"}]}\n\n' +
+      "data: [DONE]\n\n";
+    (globalThis as any).fetch = async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const streamed = await deepseek
+      .stream("deepseek-reasoner", { messages: [{ role: "user", content: "hi" }] }, { apiKey: "k" })
+      .result();
+    expect(streamed.providerSteps).toEqual({ provider: "deepseek", steps: ["stream thought"] });
+  });
 });
