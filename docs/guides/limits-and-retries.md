@@ -141,7 +141,7 @@ There are two layers.
 - Never retried: aborts, HTTP 400, 401, 403 and 404, bad config or input, budgets and limits.
 - It works for `run()` and queued runs, not for `stream()`.
 
-**`onFailure`** says what happens to the conversation when a run fails. `"auto"` rolls it back unless a tool already ran, because side effects stay on record. `"rollback"` always rolls back. `"keep"` never does. An abort never rolls back. With `runRetries`, this applies once, after the last attempt has failed: between attempts the history is kept.
+**`onFailure`** says what happens to the conversation when a run fails. `"auto"` rolls it back unless a tool already ran, because side effects stay on record. `"rollback"` always rolls back. `"keep"` never does. An abort never rolls back. A prompt the SDK itself refuses before any request (a video for a model that cannot read it, an unsupported file or audio type) is taken out of the history too, unless `"keep"`: left there, it would fail every later run. With `runRetries`, this applies once, after the last attempt has failed: between attempts the history is kept.
 
 ## Limit calls that run at once
 

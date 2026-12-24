@@ -20,6 +20,8 @@
 - With Claude, map fields (`z.record`, an object with free keys) in structured output or strict tools are no longer forced empty. The output is asked for in the prompt, or the tool is sent without `strict`, with a `provider_warning`.
 - With Claude and OpenAI, the reasoning of earlier turns is now sent back, and a `steer` or a background wake no longer drops the running tool loop's reasoning. Input token counts are higher than before (mostly cache reads). `providerSteps` in saved history gains a `prefix` field with Claude.
 - OpenAI now gets local files and bytes as `file_data` with a `filename` (`file.pdf` when the part has none), not as a data URL in `file_url`, which has a length limit.
+- A prompt the SDK refuses before any request (a `ValidationError`, for example a video the model cannot read) is no longer left in the history, where it failed every later run. `onFailure: "keep"` leaves it.
+- `stream()` reports a failure after `onFailure` has been applied. Before, you could get the error first, and a run started at once could be undone by the rollback.
 
 ## Upgrading to 1.7.5
 

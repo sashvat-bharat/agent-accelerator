@@ -39,7 +39,7 @@ import {
 import { getModelFromCatalog, ensureModelCatalogFresh, validateModelThinking } from "../models/catalog.ts";
 import { enforceFileAccess } from "../utils/safe-io.ts";
 import { isSubagentResult, normalizeSubagentMetadata, type SubagentBackgroundRef } from "../tools/subagent-result.ts";
-import { BudgetExceededError, TimeoutError, ToolError, abortError } from "../types/errors.ts";
+import { BudgetExceededError, TimeoutError, ToolError, ValidationError, abortError } from "../types/errors.ts";
 import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { previewPrompt } from "../utils/session.ts";
 import { DEFAULT_PROMPTS, fillPrompt, type Prompts } from "../prompts/prompts.ts";
@@ -295,14 +295,23 @@ function settleFailedRun(
     }
     return;
   }
-  if (!shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) return;
-  context.rollback(checkpoint, sessionId);
-  try {
-    config.onRolledBack?.();
-  } catch {
-    // why: restoring the run marks is bookkeeping; the run's own error takes precedence.
+  // A ValidationError before the model answered anything is the SDK refusing the input itself: it was never sent.
+  const refused =
+    error instanceof ValidationError &&
+    !context.messages.slice(checkpoint.messages.length).some((m) => m.role === "assistant");
+  if (shouldRollbackOnFailure(config.onFailure, isAbort, toolsExecuted)) {
+    context.rollback(checkpoint, sessionId);
+    try {
+      config.onRolledBack?.();
+    } catch {
+      // why: restoring the run marks is bookkeeping; the run's own error takes precedence.
+    }
+    for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
   }
-  for (const prompt of config.kept ?? []) context.addUserMessage(prompt);
+  // Left in the history, a refused prompt would fail every later run the same way.
+  if (refused && !isAbort && config.onFailure !== "keep" && context.messages.at(-1)?.role === "user") {
+    context.rollback({ messages: context.messages.slice(0, -1), signatures: context.thoughtSignatures }, sessionId);
+  }
 }
 
 // Calls the persistence checkpoint hook, never throwing, and records its elapsed ms on `turnDraft` when provided; in: both loops after each step, out: Agent.persistNow.
@@ -1848,7 +1857,9 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
                 } else if (event.type === "text_delta" || event.type === "tool_call_complete") {
                   if (firstOutputAt === undefined) firstOutputAt = evNow;
                 }
-                if ((event as StreamEvent)?.type !== "done") {
+                // `error` waits for the catch below: the caller must not hear of the failure before the history is settled.
+                const type = (event as StreamEvent)?.type;
+                if (type !== "done" && type !== "error") {
                   // The provider's `start` event carries the request audit record: apply the capture policy.
                   outerStream.push(
                     event.type === "start" && event.raw
