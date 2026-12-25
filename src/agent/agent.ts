@@ -788,7 +788,9 @@ export class Agent {
   // Takes the one-process lock of the folder this Agent persists to; throws ConfigError when another live process holds it; in: the constructor and importSession (a new session id is a new folder), out: a `.lock` file there.
   lockSessionFolder(): void {
     const dir = this.persistFolderFor(this.sessionId);
-    if (dir) lockFolder(dir);
+    if (!dir) return;
+    const onlyFile = !this.persistConfig?.dir && this.persistConfig?.file ? this.persistConfig.file : undefined;
+    lockFolder(dir, onlyFile ? { sweepFile: onlyFile } : undefined);
   }
 
   /** The lineage the workers this agent starts now get: its run in progress (for a worker, the call it answers) and the run at the top of the tree; empty outside a run. @internal */

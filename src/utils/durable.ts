@@ -248,18 +248,24 @@ function installExitHook(): void {
   });
 }
 
-// Deletes leftover `<file>.tmp-<pid>-<rand>` files of writes that never finished; only safe while holding the folder lock; in: a locked folder, out: nothing.
-function sweepTempFiles(dir: string): void {
+// Deletes leftover `<file>.tmp-<pid>-<rand>` files of writes that never finished; when `onlyFile` is given, sweeps only temp files of that single file in `dir` (no recursion); in: a locked folder, out: nothing.
+function sweepTempFiles(dir: string, onlyFile?: string): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
+  const base = onlyFile ? path.basename(onlyFile) : undefined;
+  const match = (name: string): boolean =>
+    base !== undefined
+      ? name.startsWith(`${base}.tmp-`) && /^\d+-[0-9a-z]+$/.test(name.slice(base.length + 5))
+      : /\.tmp-\d+-[0-9a-z]+$/.test(name);
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) sweepTempFiles(full);
-    else if (/\.tmp-\d+-[0-9a-z]+$/.test(entry.name)) {
+    if (entry.isDirectory()) {
+      if (base === undefined) sweepTempFiles(full);
+    } else if (match(entry.name)) {
       try {
         fs.rmSync(full, { force: true });
       } catch {
@@ -276,7 +282,7 @@ function sweepTempFiles(dir: string): void {
  * heartbeat is over 120 s old (from any machine: a stopped or hung process, a moved folder), one left by a dead process
  * on this machine, and an unreadable one. Local disks only.
  */
-export function lockFolder(folder: string): void {
+export function lockFolder(folder: string, opts?: { sweepFile?: string }): void {
   const dir = path.resolve(folder);
   const existing = heldFolders.get(dir);
   if (existing !== undefined) {
@@ -304,7 +310,7 @@ export function lockFolder(folder: string): void {
       heldFolders.set(dir, { holds: 1, token });
       installExitHook();
       syncHeartbeat();
-      sweepTempFiles(dir);
+      sweepTempFiles(dir, opts?.sweepFile);
       return;
     } catch (err) {
       if ((err as { code?: string }).code !== "EEXIST") throw err;

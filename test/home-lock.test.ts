@@ -131,6 +131,19 @@ describe("lockFolder", () => {
     fs.mkdirSync(path.join(dir, ".lock")); // EISDIR: exists, cannot be read as a file
     expect(() => lockFolder(dir)).toThrow(ConfigError);
   });
+
+  it("with sweepFile, removes only that file's temp leftovers in the top folder and leaves subfolders alone", () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+    const own = path.join(dir, "chat.json.tmp-1234-abcd");
+    const otherTop = path.join(dir, "other.json.tmp-1234-abcd");
+    const nested = path.join(dir, "sub", "chat.json.tmp-1234-abcd");
+    for (const f of [own, otherTop, nested]) fs.writeFileSync(f, "x");
+    lockFolder(dir, { sweepFile: path.join(dir, "chat.json") });
+    expect(fs.existsSync(own)).toBe(false);
+    expect(fs.existsSync(otherTop)).toBe(true);
+    expect(fs.existsSync(nested)).toBe(true);
+  });
 });
 
 describe("what takes the lock", () => {
