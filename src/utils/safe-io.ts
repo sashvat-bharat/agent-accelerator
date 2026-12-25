@@ -98,8 +98,8 @@ export async function enforceFileAccess(messages: Message[], roots: readonly str
 // Remote fetch guard (SSRF + size cap)
 // ---------------------------------------------------------------------------
 
-// True for the private, loopback, link-local and CGNAT IPv4 ranges; in: isPrivateAddress, out: a boolean.
-function ipv4Private(a: number, b: number): boolean {
+// True for private, loopback, link-local, CGNAT, special-use, multicast and reserved IPv4 ranges; in: isPrivateAddress, out: a boolean.
+function ipv4Private(a: number, b: number, c = 0): boolean {
   return (
     a === 0 ||
     a === 10 ||
@@ -107,7 +107,10 @@ function ipv4Private(a: number, b: number): boolean {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
   );
 }
 
@@ -133,17 +136,18 @@ function ipv6Groups(address: string): number[] | undefined {
   return groups.length === 8 && groups.every((g) => !Number.isNaN(g)) ? groups : undefined;
 }
 
-// True when the IPv4 address hidden in the last 32 bits of an IPv6 address is private; in: isPrivateAddress, out: a boolean.
-function embeddedIpv4Private(groups: number[]): boolean {
-  const hi = groups[6] ?? 0;
-  return ipv4Private(hi >> 8, hi & 255);
+// True when the IPv4 address embedded at `offset` (two 16-bit groups) of an IPv6 address is private; in: isPrivateAddress, out: a boolean.
+function embeddedIpv4Private(groups: number[], offset = 6): boolean {
+  const hi = groups[offset] ?? 0;
+  const lo = groups[offset + 1] ?? 0;
+  return ipv4Private(hi >> 8, hi & 255, lo >> 8);
 }
 
-/** True for loopback, link-local, private, CGNAT and unique-local addresses, also an IPv4 hidden in an IPv6 one (mapped, compatible, NAT64, written in any form); an unreadable IPv6 address counts as private. */
+/** True for loopback, link-local, private, CGNAT, multicast, reserved and unique-local addresses, also an IPv4 hidden in an IPv6 one (mapped, compatible, 6to4, NAT64, written in any form); an unreadable IPv6 address counts as private. */
 export function isPrivateAddress(address: string): boolean {
   const host = address.replace(/^\[|\]$/g, "").toLowerCase();
   const v4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (v4) return ipv4Private(Number(v4[1]), Number(v4[2]));
+  if (v4) return ipv4Private(Number(v4[1]), Number(v4[2]), Number(v4[3]));
   if (!host.includes(":")) return false;
   const g = ipv6Groups(host);
   if (!g) return true;
@@ -152,8 +156,15 @@ export function isPrivateAddress(address: string): boolean {
   if (zeroUpTo(6)) return embeddedIpv4Private(g); // "::", "::1" and "::a.b.c.d"
   if (zeroUpTo(5) && g[5] === 0xffff) return embeddedIpv4Private(g); // "::ffff:a.b.c.d"
   if (zeroUpTo(4) && g[4] === 0xffff && g[5] === 0) return embeddedIpv4Private(g); // "::ffff:0:a.b.c.d" (IPv4-translated)
+  if (first === 0x2002) return embeddedIpv4Private(g, 1); // 6to4 holding an IPv4 in groups 1..2
+  if (first === 0x64 && g[1] === 0xff9b && g[2] === 1) return true; // local-use NAT64 (64:ff9b:1::/48)
   if (first === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return embeddedIpv4Private(g); // NAT64
-  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0;
+  return (
+    (first & 0xfe00) === 0xfc00 ||
+    (first & 0xffc0) === 0xfe80 ||
+    (first & 0xffc0) === 0xfec0 ||
+    (first & 0xff00) === 0xff00
+  );
 }
 
 // True for localhost, .local/.internal names and private addresses; in: assertRemoteUrlAllowed, out: a boolean.
