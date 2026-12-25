@@ -2,6 +2,41 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.2
+
+1.8.2 hardens folder locks and mutexes, catalog lookup and refresh safety, private-host and URL secret guards, media generator timeouts/headers/billing/errors, `1.5.0` versioning docs, and agent loop/restart safety. No public name is removed or renamed.
+
+A few changes show in a running program. Check these before you upgrade:
+
+- Folder `.lock` files now carry a unique `token` field; a displaced owner no longer refreshes or removes another owner's lock, and stale-lock takeover is serialized through an exclusive `.takeover` guard in both `lockFolder()` and `withFileMutex()`.
+- Non-`ENOENT` read errors on `.lock` or mutex files now throw `ConfigError` immediately instead of spinning.
+- Catalog downloads missing any supported provider (`google`, `openai`, `anthropic`, `openrouter`) are rejected, and a corrupt listed shard now emits `catalog_shard_corrupt` and marks the catalog expired.
+- `isBrowserRuntime()` returns `false` under Node or Bun even when DOM shims (`window.document`) are present, keeping SSRF protections active on servers.
+- Special IP ranges (`192.0.0.0/24`, `198.18.0.0/15`, multicast, reserved/broadcast, local-use NAT64, and private embedded 6to4) are now blocked by `isPrivateAddress()`.
+- OpenRouter video downloads from origins other than the configured base URL now send only `User-Agent`, and absolute OpenRouter API file links are rewritten through a configured proxy `baseUrl`.
+- Non-wake running background task records are now marked `"failed"` on startup instead of staying `"running"` permanently.
+
+All the changes:
+
+- Tokenized folder locks (`{ holds, token }`) with `ownsFolderLock()` and atomic stale-lock takeover via `.takeover` in `lockFolder()` and `withFileMutex()`.
+- `lockFolder()` and `withFileMutex()` retry only on `ENOENT` and throw `ConfigError` on other read errors.
+- Added `{ sweepFile }` to `lockFolder()`; `persist.file` sweeps only temp leftovers of that file in its own folder.
+- Removed `-zen`/`-go` suffix stripping from catalog provider lookups, restricted fuzzy matches to the requested vendor prefix, and prevented global index fallback from stripping vendor prefixes.
+- Emitted `catalog_refresh_failed` on refresh failure, rejected payloads missing any supported provider, and emitted `catalog_shard_corrupt` (marking the catalog expired) on unreadable shards.
+- Ignored server-side DOM shims in `isBrowserRuntime()` on Node/Bun, and blocked multicast, reserved/broadcast, `192.0.0.0/24`, `198.18.0.0/15`, local NAT64, and private embedded 6to4 addresses in `isPrivateAddress()`.
+- Passed URLs through `redactUrlSecrets()` in media `ValidationError` and `RemoteFetchError`, matched up to the last `@` in URL credentials, and clarified `docs/guides/tools.md` error scrubbing.
+- Kept video HTTP timeouts and abort signals active through body consumption in `openrouter-video.ts` and `google-video.ts`, enforced remaining time of one overall deadline across follow-up requests, removed Google's hidden 600 s file-wait cap when no deadline is set, stopped polling immediately when `sleep()` reaches the deadline, and documented OpenRouter's 24-hour polling cap.
+- `imageTool` now reports `error.partial.usage` when `generateImage()` throws after billing.
+- Priced replies before validation across image, decision, embedding, and video generators so `error.partial.usage` reflects billed calls, kept valid decision answers on partial failure, and attached `jobId`/`responseId` when a finished video reply is empty.
+- Stripped all custom headers except `User-Agent` on cross-origin OpenRouter video downloads, and rewrote absolute OpenRouter API file links through a configured proxy `baseUrl` for both `generateVideo()` and `resumeVideo()`.
+- Passed per-call `baseUrl` to `ensureOpenRouterDecisionModels()` so proxy keys never hit OpenRouter's default host.
+- Documented plainly in `docs/versioning.md` and `docs/migration.md` that `1.5.0` changed `agent.workers.spawn()` / `message()` from `Promise<WorkerReply>` to `Promise<WorkerLaunch>` and made sub-agent tools non-blocking.
+- Recorded sanitized tool results in `allToolResults` and history before enforcing worker budgets in both `runAgentLoop` and `streamAgentLoop`.
+- Enforced `fileAccess.roots` on `history` and `messages` returned by `beforeRequest` before replacing saved history or sending.
+- Aligned outdated comments and architecture notes across `agent/`, `providers/`, `session/`, `scheduler/`, `models/`, `config/`, and `types/`, and updated `lookupCache` notes from LRU to FIFO.
+- Rejected invalid steer entries in `drainSteerInbox()` via `entry.settle.reject` / `entry.stream` error instead of silently resolving them as success.
+- Marked non-wake running background task records as `"failed"` on restart in `dropNamedSessionTasks()`.
+
 ## Upgrading to 1.8.1
 
 1.8.1 adds per-call background choice for tools (`background: "auto"`) and fixes the next batch of issues from the full review across OpenAI-compatible and OpenRouter replies, session persistence, scheduler locking, audio pricing, tool execution, and settings files. No public name is removed or renamed.
