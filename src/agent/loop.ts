@@ -893,7 +893,7 @@ function finishRunTiming(runTiming: RunTimingCollector, config: Pick<AgentLoopCo
   }
 }
 
-// Asks `beforeRequest` what to send this turn. A returned `history` first replaces the saved conversation: its tool calls and results are paired again, the Agent moves its run marks, and it is saved; in: both loops before each model call, out: the system prompt, messages, and optional hook timing.
+// Asks `beforeRequest` what to send this turn, enforcing `fileAccess.roots` on any returned `history` or `messages` before saving or sending; in: both loops before each model call, out: the system prompt, messages, and optional hook timing.
 async function requestWire(
   config: AgentLoopConfig,
   signal: AbortSignal | undefined,
@@ -903,7 +903,11 @@ async function requestWire(
   const hookStartMono = config.hooks?.beforeRequest ? monotonicNowMs() : undefined;
   const decision = await applyBeforeRequest(config.hooks, hookContext(config, signal, turn), context);
   const beforeRequestHookMs = hookStartMono !== undefined ? elapsedSince(hookStartMono) : undefined;
+  const roots = config.fileAccess?.roots;
+  const allowedRoots = roots ? (config.ownMediaDir ? [...roots, config.ownMediaDir] : roots) : undefined;
   if (decision.history) {
+    // Validate the replacement history before mutating context or saving it to disk.
+    if (allowedRoots) await enforceFileAccess(decision.history, allowedRoots);
     const old = context.messages;
     context.messages = [...decision.history];
     ensureToolPairing(context, config.prompts);
@@ -914,9 +918,12 @@ async function requestWire(
     }
     emitProgress(config);
   }
+  const messages = decision.messages ?? context.messages;
+  // Also enforce fileAccess.roots on messages returned only for this request.
+  if (allowedRoots && decision.messages) await enforceFileAccess(decision.messages, allowedRoots);
   return {
     systemPrompt: decision.systemPrompt,
-    messages: decision.messages ?? context.messages,
+    messages,
     ...(beforeRequestHookMs !== undefined ? { beforeRequestHookMs } : {}),
   };
 }

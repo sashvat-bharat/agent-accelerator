@@ -214,4 +214,24 @@ describe("beforeRequest returning { history }", () => {
     open();
     await run;
   });
+
+  it("enforces fileAccess.roots on messages and history returned by beforeRequest", async () => {
+    const { SecurityPolicyError } = await import("../src/types/errors.ts");
+    const bodies: any[] = [];
+    const badMsg: Message = { role: "user", content: [{ type: "image", image: "/etc/hostname" }] };
+    const a1 = chatAgent(bodies, {
+      fileAccess: { roots: [] },
+      hooks: { beforeRequest: () => ({ messages: [badMsg] }) },
+    });
+    await expect(a1.run("hi")).rejects.toBeInstanceOf(SecurityPolicyError);
+    expect(bodies).toHaveLength(0);
+
+    const a2 = chatAgent(bodies, {
+      fileAccess: { roots: [] },
+      hooks: { beforeRequest: () => ({ history: [badMsg] }) },
+    });
+    await expect(a2.run("hi")).rejects.toBeInstanceOf(SecurityPolicyError);
+    expect(bodies).toHaveLength(0);
+    expect(a2.context.messages.every((m) => typeof m.content === "string")).toBe(true);
+  });
 });
