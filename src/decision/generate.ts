@@ -122,6 +122,7 @@ export async function generateDecision(opts: DecisionOptions): Promise<DecisionR
     await ensureOpenRouterDecisionModels({
       ...(opts.fetch ? { fetch: opts.fetch } : {}),
       ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
+      ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
       ...(opts.env ? { env: opts.env } : {}),
     });
   const def = getDecisionModel(modelText);
