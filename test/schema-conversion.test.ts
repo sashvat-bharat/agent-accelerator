@@ -131,4 +131,66 @@ describe("schemas that are not Zod 4", () => {
       /of tool "t"/
     );
   });
+
+  test("inlines $ref against $defs for plain JSON Schemas before stripping for Google", async () => {
+    const { stripSchemaForGoogle, zodToJsonSchema } = await import("../src/tools/schema.ts");
+    const raw = {
+      type: "object",
+      $defs: { Point: { type: "object", properties: { x: { type: "number" } }, required: ["x"] } },
+      properties: { start: { $ref: "#/$defs/Point" } },
+      required: ["start"],
+    };
+    const converted = zodToJsonSchema(raw);
+    expect(converted["$defs"]).toBeUndefined();
+    expect(converted["properties"]).toEqual({
+      start: { type: "object", properties: { x: { type: "number" } }, required: ["x"] },
+    });
+    const stripped = stripSchemaForGoogle(raw);
+    expect(stripped["$defs"]).toBeUndefined();
+    expect(JSON.stringify(stripped)).not.toContain("$ref");
+    expect(stripped["properties"]).toEqual({
+      start: { type: "object", properties: { x: { type: "number" } }, required: ["x"] },
+    });
+  });
+
+  test("validates plain JSON Schema tool inputs including hook-rewritten arguments", async () => {
+    const { executeToolCalls } = await import("../src/tools/executor.ts");
+    let ran = 0;
+    const rawTool = {
+      name: "calc",
+      description: "adds numbers",
+      parameters: {
+        type: "object",
+        properties: { n: { type: "integer", minimum: 1 }, mode: { enum: ["a", "b"] } },
+        required: ["n"],
+        additionalProperties: false,
+      },
+      execute: async () => {
+        ran++;
+        return "ok";
+      },
+    };
+    const [badExtra] = await executeToolCalls({
+      toolCalls: [{ id: "c1", name: "calc", arguments: { n: 2, junk: "x" } }],
+      tools: { calc: rawTool as never },
+    });
+    expect(badExtra?.isError).toBe(true);
+    expect(String(badExtra?.result)).toContain("unexpected property");
+
+    const [badHook] = await executeToolCalls({
+      toolCalls: [{ id: "c2", name: "calc", arguments: { n: 2 } }],
+      tools: { calc: rawTool as never },
+      hooks: { beforeTool: () => ({ arguments: { n: "DROP" } }) },
+    });
+    expect(badHook?.isError).toBe(true);
+    expect(String(badHook?.result)).toContain("expected integer");
+    expect(ran).toBe(0);
+
+    const [good] = await executeToolCalls({
+      toolCalls: [{ id: "c3", name: "calc", arguments: { n: 5, mode: "a" } }],
+      tools: { calc: rawTool as never },
+    });
+    expect(good?.isError).toBe(false);
+    expect(ran).toBe(1);
+  });
 });

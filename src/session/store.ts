@@ -302,7 +302,7 @@ export class SessionTelemetry {
     const totCWLabel = totCW > 0 ? ` CW${formatSessionTokens(totCW)}` : "";
     const modelStr = opts?.model ?? `${res.provider}/${res.model}`;
     const window = getSessionContextWindow(modelStr);
-    const usedTokens = this.totals.input + this.totals.output + this.totals.cacheRead;
+    const usedTokens = inTok + outTok;
     // An unknown model's window is not guessed: the share of it is shown as unknown.
     const context =
       window !== undefined && window > 0
@@ -622,14 +622,32 @@ function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSessio
     ...(typeof obj.epoch === "string" ? { epoch: obj.epoch } : {}),
     ...(Array.isArray(obj.runs)
       ? {
-          runs: (obj.runs as SessionRunMark[]).map((r) => {
-            const timing = r?.timing !== undefined ? readRunTiming(r.timing) : undefined;
-            return timing ? { ...r, timing } : { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}) };
-          }),
+          runs: obj.runs
+            .filter(
+              (r): r is SessionRunMark =>
+                isRecord(r) && typeof r.id === "string" && typeof r.i === "number" && typeof r.at === "number"
+            )
+            .map((r) => {
+              const timing = r.timing !== undefined ? readRunTiming(r.timing) : undefined;
+              return timing ? { ...r, timing } : { id: r.id, i: r.i, at: r.at, ...(r.end ? { end: r.end } : {}) };
+            }),
         }
       : {}),
     ...(isRecord(obj.usage) ? { usage: obj.usage as unknown as UsageTotals } : {}),
     ...(Array.isArray(obj.fixedUsage) ? { fixedUsage: readFixedUsage(obj.fixedUsage) } : {}),
+    ...(isRecord(obj.pending) &&
+    Array.isArray(obj.pending.steer) &&
+    Array.isArray(obj.pending.queue) &&
+    obj.pending.steer.length + obj.pending.queue.length > 0
+      ? { pending: obj.pending as unknown as SessionPending }
+      : {}),
+    ...(Array.isArray(obj.tools)
+      ? {
+          tools: obj.tools.filter(
+            (t): t is SessionToolRecord => isRecord(t) && typeof t.id === "string" && typeof t.name === "string"
+          ),
+        }
+      : {}),
   };
 }
 
@@ -710,6 +728,30 @@ export function quarantineIfCorrupt(file: string): void {
       fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
   } catch {
     // why: no file yet, or it cannot be read: nothing to quarantine.
+  }
+}
+
+/** Renames a journal whose non-final lines contain invalid JSON or non-object records to `*.corrupt-<ts>` before a snapshot overwrites it. */
+export function quarantineJournalIfCorrupt(file: string): void {
+  try {
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    for (let k = 0; k < lines.length; k++) {
+      const line = lines[k]?.trim() ?? "";
+      if (!line) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        if (lines.slice(k + 1).some((l) => l.trim())) fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+        return;
+      }
+      if (!isRecord(parsed)) {
+        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+        return;
+      }
+    }
+  } catch {
+    // why: no journal yet or already unreadable.
   }
 }
 
@@ -1045,7 +1087,12 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
       parts?: unknown;
     };
     try {
-      rec = JSON.parse(line);
+      const parsed: unknown = JSON.parse(line);
+      if (!isRecord(parsed)) {
+        stop("not a JSON object", k);
+        break;
+      }
+      rec = parsed;
     } catch {
       if (lines.slice(k + 1).some((l) => l.trim())) stop("not valid JSON", k); // a torn LAST line is just a cut-off write
       break;
@@ -1175,18 +1222,20 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
         }
         return { session: single, dir };
       }
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
       // path does not exist yet — fall through to session.json lookup
     }
     const file = path.join(dir, "session.json");
-    const read = readWithBackup(file, isLoadableSession);
+    const read = readWithBackup(file, isLoadableSession, { throwOnReadError: true });
     if (!read) return null;
     const snapshot = sessionFromPayload(read.text, file, limits);
     if (!snapshot) return null;
     let journal: string | undefined;
     try {
       journal = fs.readFileSync(path.join(dir, JOURNAL_FILE), "utf8");
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
       journal = undefined; // no journal: the snapshot is the whole session
     }
     const data = journal ? replayJournal(snapshot, journal, path.join(dir, JOURNAL_FILE)) : snapshot;
@@ -1196,7 +1245,10 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
     return { session: data, dir };
   } catch (err) {
     if (err instanceof SessionLoadError) throw err;
-    return null;
+    throw new SessionLoadError(
+      `[Agent Accelerator] Could not read session "${sessionPath}": ${err instanceof Error ? err.message : String(err)}`,
+      { file: sessionPath }
+    );
   }
 }
 
@@ -1469,9 +1521,11 @@ function resolveEffectivePricing(
  * - Else catalog pricing via `resolveEffectivePricing` (source `catalog`).
  * - Else returns `undefined` (source `unknown` is implicit) — unknown stays
  *   unknown, never a fabricated 0 object.
- * - Audio tokens (`usage.audioTokens` / `usage.inputAudioTokens` when present)
- *   price at `pricing.inputAudioPerMillion` / `cost.input_audio` and fold into
- *   the total (separately itemized in `breakdown.audioMicroUSD`).
+ * - Audio input tokens (`usage.inputDetails?.audioTokens`, or legacy
+ *   `usage.inputAudioTokens` / `usage.audioTokens`) are treated as a subset of
+ *   fresh input and billed at `pricing.inputAudioPerMillion` /
+ *   `cost.input_audio` when the model has an audio price (separately itemized
+ *   in `breakdown.audioMicroUSD`, included in `inputCost`).
  * - `opts.serviceTier` (`flex` 0.5x, `priority` 2x, estimates) scales the
  *   catalog total; provider-reported costs are never rescaled.
  * - Cache reads and writes are subsets of the input tokens; a missing cache price bills at the input rate.
@@ -1514,7 +1568,10 @@ export function priceUsage(
   const cachedTokens = usage.cachedTokens ?? usage.cacheReadTokens ?? 0;
   const cacheWriteTokens = usage.cacheWriteTokens ?? 0;
   const audioTokens =
-    (usage as { audioTokens?: unknown }).audioTokens ?? (usage as { inputAudioTokens?: unknown }).inputAudioTokens ?? 0;
+    usage.inputDetails?.audioTokens ??
+    (usage as { inputAudioTokens?: unknown }).inputAudioTokens ??
+    (usage as { audioTokens?: unknown }).audioTokens ??
+    0;
   const audioCount =
     typeof audioTokens === "number" && Number.isFinite(audioTokens) && audioTokens > 0 ? Math.round(audioTokens) : 0;
   const pricing = resolveEffectivePricing(spec, inputTokens);
@@ -1525,18 +1582,20 @@ export function priceUsage(
   // Cache reads and writes are both a SUBSET of the input tokens (OpenRouter `prompt_tokens` includes them), so the
   // plain input rate applies only to what is neither read from nor written to the cache.
   const freshInput = Math.max(0, inputTokens - cachedTokens - cacheWriteTokens);
+  const billedAudio = pricing.audio > 0 ? Math.min(audioCount, freshInput) : 0;
+  const freshTextInput = freshInput - billedAudio;
   // Integer micro-USD accumulation: microUSD = tokens * pricePerMillion
   // ($P per 1M tokens == $P/1e6 per token == P micro-USD per token).
   // A catalog entry without a cache price bills those tokens at the input rate: cache reads/writes are never free.
-  const inputMicroUSD = Math.round(freshInput * pricing.input * multiplier);
+  const inputMicroUSD = Math.round(freshTextInput * pricing.input * multiplier);
   const cacheReadMicroUSD = Math.round(cachedTokens * (pricing.cacheRead ?? pricing.input) * multiplier);
   const cacheWriteMicroUSD = Math.round(cacheWriteTokens * (pricing.cacheWrite ?? pricing.input) * multiplier);
   const outputMicroUSD = Math.round(outputTokens * pricing.output * multiplier);
-  const audioMicroUSD = Math.round(audioCount * pricing.audio * multiplier);
+  const audioMicroUSD = Math.round(billedAudio * pricing.audio * multiplier);
   const totalMicroUSD = inputMicroUSD + cacheReadMicroUSD + cacheWriteMicroUSD + outputMicroUSD + audioMicroUSD;
   return {
-    inputCost: toDollars(inputMicroUSD),
-    outputCost: toDollars(outputMicroUSD + audioMicroUSD),
+    inputCost: toDollars(inputMicroUSD + audioMicroUSD),
+    outputCost: toDollars(outputMicroUSD),
     cacheReadCost: toDollars(cacheReadMicroUSD),
     cacheWriteCost: toDollars(cacheWriteMicroUSD),
     totalCost: toDollars(totalMicroUSD),

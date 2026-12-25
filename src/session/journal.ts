@@ -17,6 +17,7 @@ import {
   mediaFileName,
   ownMediaRef,
   quarantineIfCorrupt,
+  quarantineJournalIfCorrupt,
   serializeSession,
   stripRedundantRawArguments,
   type SessionAgentLike,
@@ -176,26 +177,30 @@ export class SessionJournal {
     if (this.lines >= MAX_JOURNAL_LINES || this.bytes >= MAX_JOURNAL_BYTES) this.snapshot(agent);
   }
 
-  // Writes `session.json` (new epoch) and then restarts the journal under that epoch; a crash in between leaves a journal with the old epoch, which load ignores; in: sync, out: both files.
+  // Writes `session.json` (new epoch, carrying waiting prompts and finished tool results so a crash before the journal is replaced never drops them) and then restarts the journal under that epoch; in: sync, out: both files.
   private snapshot(agent: SessionAgentLike): void {
     const messages = agent.context.messages;
     const epoch = randomUUID();
     const target = path.join(this.dir, "session.json");
-    if (this.epoch === undefined) quarantineIfCorrupt(target);
+    if (this.epoch === undefined) {
+      quarantineIfCorrupt(target);
+      quarantineJournalIfCorrupt(path.join(this.dir, JOURNAL_FILE));
+    }
+    const pending = this.pendingOf(agent);
+    const tools = agent.toolRecords ?? [];
     const data = buildSessionData(
       { ...agent, context: { ...agent.context, messages: messages.map((m) => this.toDisk(m)) } },
       null
     );
-    const text = serializeSession({ ...data, epoch }) + "\n";
+    const text =
+      serializeSession({
+        ...data,
+        epoch,
+        ...(pending === EMPTY_PENDING ? {} : { pending: JSON.parse(pending) as SessionPending }),
+        ...(tools.length > 0 ? { tools: tools.map((t) => ({ ...t })) } : {}),
+      }) + "\n";
     writeFileDurable(target, text);
-    const pending = this.pendingOf(agent);
-    const tools = agent.toolRecords ?? [];
-    // Waiting prompts and the current run's finished tool results live only in the journal, so a new journal starts with them.
-    const header =
-      JSON.stringify({ t: "base", e: epoch }) +
-      "\n" +
-      (pending === EMPTY_PENDING ? "" : `{"t":"pending","p":${pending}}\n`) +
-      tools.map((t) => toolLine(t) + "\n").join("");
+    const header = JSON.stringify({ t: "base", e: epoch }) + "\n";
     writeFileDurable(path.join(this.dir, JOURNAL_FILE), header, { backup: false });
     this.removeUnusedMedia(text + header); // never before session.json is replaced: a crash then loads the old one, which may name them
     this.epoch = epoch;
@@ -204,7 +209,7 @@ export class SessionJournal {
     this.fixed = this.fixedOf(agent); // and this
     this.runs(agent);
     this.synced = messages.slice();
-    this.lines = (pending === EMPTY_PENDING ? 0 : 1) + tools.length;
+    this.lines = 0;
     this.toolCount = tools.length;
     this.lastTool = tools[tools.length - 1];
     this.endsOnDisk.clear();

@@ -21,7 +21,8 @@
  *   parts fail fast with a one-line error naming the remedy, instead of a
  *   confusing provider 400.
  * - Prior-turn reasoning is NOT resent (chat history is messages + tool calls
- *   only), except echoed Gemini thought signatures (see below).
+ *   only), except `reasoning_content` for the current tool loop when the same
+ *   provider sent it (DeepSeek thinking mode) and echoed Gemini thought signatures.
  * - Gemini models served through OpenAI-compatible endpoints keep working:
  *   `extra_content.google.thought_signature` on tool calls is captured into
  *   the canonical `thoughtSignature` and echoed back verbatim on the next
@@ -130,6 +131,7 @@ type ChatMessage =
   | {
       role: "assistant";
       content: string | null;
+      reasoning_content?: string;
       tool_calls?: Array<{
         id: string;
         type: "function";
@@ -160,7 +162,7 @@ interface ChatChoice {
   index?: number;
   message?: {
     role?: string;
-    content?: string | null;
+    content?: string | Array<Record<string, unknown>> | null;
     tool_calls?: Array<{
       id?: string;
       type?: string;
@@ -169,12 +171,13 @@ interface ChatChoice {
       extra_content?: { google?: { thought_signature?: string } };
     }>;
     reasoning?: string | null;
+    reasoning_content?: string | null;
     reasoning_details?: Array<{ type?: string; text?: string }>;
     refusal?: string | null;
   };
   delta?: {
     role?: string;
-    content?: string | null;
+    content?: string | Array<Record<string, unknown>> | null;
     tool_calls?: Array<{
       index?: number;
       id?: string;
@@ -456,13 +459,15 @@ async function fullHistoryMessages(
   }
 
   const idsByName = callIdsByName(context.messages); // a plain-string tool message takes the next id of its tool
+  const lastUserIndex = context.messages.reduce((last, msg, idx) => (msg.role === "user" ? idx : last), -1);
   const messages: ChatMessage[] = [];
   if (context.systemPrompt) {
     messages.push({ role: "system", content: context.systemPrompt });
   }
   let lastRole: string | null = "system";
-  for (const m of context.messages) {
-    if (m.role === "system") continue;
+  for (let mi = 0; mi < context.messages.length; mi++) {
+    const m = context.messages[mi];
+    if (!m || m.role === "system") continue;
     if (m.role === "user") {
       if (lastRole === "tool") {
         messages.push({ role: "assistant", content: bridge });
@@ -522,9 +527,18 @@ async function fullHistoryMessages(
       // Skip empty assistant turns (no text + no tool calls): strict
       // routes reject them, and they carry no signal (pi drop rule).
       if (texts.length === 0 && calls.length === 0) continue;
+      const rcStep =
+        mi > lastUserIndex &&
+        calls.length > 0 &&
+        m.providerSteps?.provider === model.provider &&
+        typeof m.providerSteps.steps[0] === "string" &&
+        m.providerSteps.steps[0]
+          ? m.providerSteps.steps[0]
+          : undefined;
       messages.push({
         role: "assistant",
         content: texts.length > 0 ? texts.join("\n") : null,
+        ...(rcStep !== undefined ? { reasoning_content: rcStep } : {}),
         ...(calls.length > 0 ? { tool_calls: calls } : {}),
       });
       lastRole = "assistant";
@@ -650,6 +664,36 @@ function readWholeReply(
   });
 }
 
+// Reads text and thinking from Chat Completions `content`, whether plain text or a list of parts (as Mistral reasoning models send); in: parseResponse and streamInto, out: { text, thinking }.
+function readContentParts(content: unknown): { text: string; thinking: string[] } {
+  if (typeof content === "string") return { text: content, thinking: [] };
+  if (!Array.isArray(content)) return { text: "", thinking: [] };
+  let text = "";
+  const thinking: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const part = item as Record<string, unknown>;
+    if (part["type"] === "text" && typeof part["text"] === "string" && part["text"]) {
+      text += part["text"];
+    } else if (part["type"] === "thinking") {
+      const inner = part["thinking"];
+      if (typeof part["text"] === "string" && part["text"]) {
+        thinking.push(part["text"]);
+      } else if (typeof inner === "string" && inner) {
+        thinking.push(inner);
+      } else if (Array.isArray(inner)) {
+        for (const sub of inner) {
+          if (sub && typeof sub === "object" && typeof (sub as Record<string, unknown>)["text"] === "string") {
+            const subText = (sub as Record<string, unknown>)["text"] as string;
+            if (subText) thinking.push(subText);
+          }
+        }
+      }
+    }
+  }
+  return { text, thinking };
+}
+
 // Turns a Chat Completions JSON reply into text, thinking, tool calls and usage; in: generate, out: ProviderGenerateResult.
 function parseResponse(
   response: ChatResponse,
@@ -666,9 +710,11 @@ function parseResponse(
   const message = choice?.message;
   // Refusal content surfaces as text with a `refusal` finish reason.
   const refusal = typeof message?.refusal === "string" && message.refusal ? message.refusal : "";
-  const text = typeof message?.content === "string" && message.content ? message.content : refusal;
-  // Thinking, display-only here (never resent): `reasoning_details` blocks, else `reasoning_content`, else `reasoning`, as the stream reads it.
-  const thinkingParts = reasoningParts(message);
+  const parts = readContentParts(message?.content);
+  const text = parts.text || refusal;
+  // Thinking, display-only here (never resent): `reasoning_details` blocks, else `reasoning_content`, else `reasoning`, else thinking chunks in `content`.
+  const fieldThinking = reasoningParts(message);
+  const thinkingParts = fieldThinking.length > 0 ? fieldThinking : parts.thinking;
   const toolCalls: ToolCallRecord[] = [];
   const wireReason = choice?.finish_reason ?? undefined;
   for (const tc of message?.tool_calls ?? []) {
@@ -687,11 +733,14 @@ function parseResponse(
     } as ToolCallRecord);
   }
 
+  const rawRc =
+    typeof message?.reasoning_content === "string" && message.reasoning_content ? message.reasoning_content : undefined;
   if (wireReason === "error") throw finishReasonError(prefix, modelId, raw.request.url, "The reply");
   const finishReason = toolCalls.length > 0 ? "tool_calls" : refusal ? "refusal" : wireReason || "stop";
   return {
     text,
     thinking: normalizeThinkingParts(thinkingParts),
+    ...(rawRc ? { providerSteps: { provider: prefix, steps: [rawRc] } } : {}),
     thoughtSignature: toolCalls.map((c) => c.thoughtSignature).find(Boolean),
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     usage: mapUsage(response.usage),
@@ -1109,6 +1158,7 @@ export class OpenAICompatibleChatProvider implements Provider {
 
         let text = "";
         let thinking = "";
+        let reasoningContent = "";
         // Tool calls keyed by choice index: { id, name, startArgs, deltaArgs }.
         const calls = new Map<number, { id: string; name: string; startArgs: string; deltaArgs: string }>();
         let lastToolIndex = 0;
@@ -1170,12 +1220,16 @@ export class OpenAICompatibleChatProvider implements Provider {
             refusalSeen = true;
             eventStream.push({ type: "text_delta", delta: deltaRefusal, partialText: text });
           }
-          if (typeof delta["content"] === "string" && delta["content"]) {
-            text += delta["content"] as string;
-            eventStream.push({ type: "text_delta", delta: delta["content"] as string, partialText: text });
+          const deltaParts = readContentParts(delta["content"]);
+          if (deltaParts.text) {
+            text += deltaParts.text;
+            eventStream.push({ type: "text_delta", delta: deltaParts.text, partialText: text });
           }
-          // Tolerated reasoning deltas (deepseek-style): display-only, never resent.
-          const thought = reasoningParts(delta).join("");
+          // Tolerated reasoning deltas (deepseek-style, or Mistral `thinking` content parts): display-only, except `reasoning_content` kept for tool-loop replay.
+          if (typeof delta["reasoning_content"] === "string" && delta["reasoning_content"]) {
+            reasoningContent += delta["reasoning_content"];
+          }
+          const thought = reasoningParts(delta).join("") || deltaParts.thinking.join("");
           if (thought) {
             thinking += thought;
             eventStream.push({ type: "thinking_delta", thinkingDelta: thought, partialThinking: thinking });
@@ -1275,6 +1329,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         const finalResponse = new AgentResponse({
           text,
           thinking: cleanThinking || undefined,
+          ...(reasoningContent ? { providerSteps: { provider: prefix, steps: [reasoningContent] } } : {}),
           thoughtSignature: finalThoughtSignature,
           toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
           usage,

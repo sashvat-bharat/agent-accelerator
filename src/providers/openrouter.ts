@@ -417,22 +417,25 @@ async function contentPartsToBlocks(parts: ContentPart[], download?: MediaDownlo
   return blocks;
 }
 
-// Folds one streamed `reasoning_details` chunk into the turn's blocks: chunks with the same index (else id) are one block whose text, summary, data and signature are concatenated or filled in, in order; in: the stream handler, out: the blocks replayed on the next request.
+// Folds one streamed `reasoning_details` chunk into the turn's blocks: only consecutive chunks with the same index (else id) and same type merge, and encrypted blocks with different ids never merge; in: the stream handler, out: the blocks replayed on the next request.
 function mergeReasoningDetails(blocks: Array<Record<string, unknown>>, chunk: unknown): void {
   if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) return;
   const c = chunk as Record<string, unknown>;
-  const same = blocks.find((b) =>
-    typeof c["index"] === "number" ? b["index"] === c["index"] : c["id"] != null && b["id"] === c["id"]
-  );
-  if (!same) {
+  const last = blocks[blocks.length - 1];
+  const sameSlot =
+    last !== undefined &&
+    (typeof c["index"] === "number" ? last["index"] === c["index"] : c["id"] != null && last["id"] === c["id"]);
+  const differentEncryptedId =
+    c["type"] === "reasoning.encrypted" && c["id"] != null && last?.["id"] != null && c["id"] !== last["id"];
+  if (!last || !sameSlot || last["type"] !== c["type"] || differentEncryptedId) {
     blocks.push({ ...c });
     return;
   }
   for (const [k, v] of Object.entries(c)) {
     if (v === null || v === undefined) continue;
-    if ((k === "text" || k === "summary" || k === "data") && typeof v === "string" && typeof same[k] === "string")
-      same[k] = (same[k] as string) + v;
-    else same[k] = v;
+    if ((k === "text" || k === "summary" || k === "data") && typeof v === "string" && typeof last[k] === "string")
+      last[k] = (last[k] as string) + v;
+    else last[k] = v;
   }
 }
 

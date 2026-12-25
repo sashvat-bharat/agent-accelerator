@@ -48,7 +48,7 @@ Tool names match `^[a-zA-Z0-9_-]{1,64}$`, and `__proto__` is not allowed. A key 
 | `maxConcurrency` | How many calls of this tool run at once in the whole process: across runs, sessions, agents and worker copies that share the tool. |
 | `repeatable` | Allow the same call several times in a row. |
 | `replay` | `"safe"` means it may run again after a crash. |
-| `background` | `true` runs the call in the [background](#background-tools): the model goes on, and the result arrives later. |
+| `background` | `true` always runs the call in the [background](#background-tools); `"auto"` adds an optional `run_in_background` boolean so the model chooses per call. |
 | `maxResultChars` | Longest string result kept for the model. Default 20,000. `Infinity` keeps the whole result. |
 | `redactError` | Rewrites an error message before the model sees it. |
 | `strict` | Passed on to providers that support strict schemas. |
@@ -226,7 +226,7 @@ const agent = new Agent({
 
 ## Background tools
 
-A slow tool (a long report, a render, a slow API) does not have to hold the conversation. With `background: true` the call answers "started" at once, the model replies to the user, and the result arrives later, the way a [sub-agent's answer](workers.md) does.
+A slow tool (a long report, a render, a slow API) does not have to hold the conversation. With `background: true` the call answers "started" at once, the model replies to the user, and the result arrives later, the way a [sub-agent's answer](workers.md) does. With `background: "auto"`, the SDK adds an optional boolean `run_in_background` parameter so the model chooses per call (omitted or `false` runs normally); the field is stripped before argument checks, `beforeTool` and `execute`. A tool with `background: "auto"` cannot define its own `run_in_background` parameter, and runs that cannot deliver later (such as scheduled runs) do not offer the field.
 
 ```ts
 import { Agent, tool } from "agent-accelerator";

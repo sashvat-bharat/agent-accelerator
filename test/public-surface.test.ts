@@ -2,6 +2,7 @@
 // call, configure or type a documented API. Names that were made internal must not come back, and the number of names
 // can only go up on purpose (raise MAX_NAMES with a reason in the commit), never by accident.
 import { describe, it, expect } from "bun:test";
+import type { AgentRunLimits } from "../src/index.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -184,5 +185,10 @@ describe("the public surface", () => {
 
   it(`stays within ${MAX_NAMES} names`, () => {
     expect(names.length).toBeLessThanOrEqual(MAX_NAMES);
+  });
+
+  it("exports the all-optional AgentRunLimits type", () => {
+    const partial: AgentRunLimits = { maxTurns: 5 };
+    expect(partial.maxTurns).toBe(5);
   });
 });

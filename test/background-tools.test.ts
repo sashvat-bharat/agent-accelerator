@@ -198,3 +198,99 @@ describe("listing and cancelling background tool calls", () => {
     expect(stuck.agent.runMarks.at(-1)!.timing!.work!.endedAt).toBeDefined();
   });
 });
+
+describe('background: "auto" (per-call choice)', () => {
+  it("exposes run_in_background in the schema, strips it before validation/hooks/execute, and lets the model choose per call", async () => {
+    for (const mode of ["run", "stream"] as const) {
+      const seenArgs: Array<Record<string, unknown>> = [];
+      const hookArgs: Array<Record<string, unknown>> = [];
+      const held = gate();
+      const autoTool = tool({
+        name: "report",
+        description: "Builds a report.",
+        background: "auto",
+        strict: true,
+        input: z.object({ year: z.number() }).strict(),
+        execute: async (args) => {
+          seenArgs.push(args as unknown as Record<string, unknown>);
+          if (args.year === 2025) await held.passed;
+          return `REPORT-${args.year}`;
+        },
+      });
+      const faux = fauxProvider(
+        [
+          { toolCalls: [{ id: "c1", name: "report", arguments: { year: 2024 } }] },
+          "sync done",
+          { toolCalls: [{ id: "c2", name: "report", arguments: { year: 2024, run_in_background: false } }] },
+          "false done",
+          { toolCalls: [{ id: "c3", name: "report", arguments: { year: 2025, run_in_background: true } }] },
+          "bg started",
+        ],
+        { repeatLast: true }
+      );
+      const agent = new Agent({
+        ...faux.config,
+        tools: { report: autoTool },
+        hooks: {
+          beforeTool: (call) => {
+            hookArgs.push(call.arguments);
+            return undefined;
+          },
+        },
+      });
+      const wakes: BackgroundWakeInfo[] = [];
+      agent.onWake((_s, info) => void wakes.push(info));
+      const send = (p: string) => (mode === "run" ? agent.run(p) : agent.stream(p).result());
+
+      const r1 = await send("sync");
+      expect(r1.toolResults[0]?.result).toBe("REPORT-2024");
+      const r2 = await send("explicit false");
+      expect(r2.toolResults[0]?.result).toBe("REPORT-2024");
+      const r3 = await send("bg");
+      expect(String(r3.toolResults[0]?.result)).toContain("report is running in the background as task report-");
+      expect(wakes).toHaveLength(0);
+
+      // Schema exposes optional run_in_background and omits strict so strict providers accept it.
+      const sentTool = (faux.calls[0]?.body as { tools?: Array<{ function?: { name: string; parameters?: { properties?: Record<string, unknown>; required?: string[] }; strict?: boolean } }> }).tools?.find(
+        (t) => t.function?.name === "report"
+      );
+      expect(sentTool?.function?.parameters?.properties?.["run_in_background"]).toEqual(
+        expect.objectContaining({ type: "boolean" })
+      );
+      expect(sentTool?.function?.parameters?.required ?? []).not.toContain("run_in_background");
+      expect(sentTool?.function?.strict).toBeUndefined();
+
+      held.open();
+      await agent.waitForIdle();
+      expect(wakes.map((w) => w.status)).toEqual(["completed"]);
+      // Stripped everywhere (strict Zod object passed cleanly, beforeTool and execute never saw run_in_background).
+      expect(hookArgs).toEqual([{ year: 2024 }, { year: 2024 }, { year: 2025 }]);
+      expect(seenArgs).toEqual([{ year: 2024 }, { year: 2024 }, { year: 2025 }]);
+    }
+  });
+
+  it("refuses a tool with background: 'auto' that already defines run_in_background", () => {
+    expect(() =>
+      tool({
+        name: "clash",
+        description: "Conflicts with reserved arg.",
+        background: "auto",
+        input: z.object({ run_in_background: z.boolean() }),
+        execute: async () => "no",
+      })
+    ).toThrow(/run_in_background/);
+  });
+
+  it("omits run_in_background when the run cannot deliver later", async () => {
+    const { toStandardToolDeclarations } = await import("../src/tools/tool.ts");
+    const autoTool = tool({
+      name: "report",
+      description: "Builds a report.",
+      background: "auto",
+      input: z.object({ year: z.number() }),
+      execute: async () => "ok",
+    });
+    const decl = toStandardToolDeclarations({ report: autoTool }, { offerAutoBackground: false })[0];
+    expect((decl?.parameters?.properties as Record<string, unknown>)?.["run_in_background"]).toBeUndefined();
+  });
+});

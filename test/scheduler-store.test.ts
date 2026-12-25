@@ -71,6 +71,13 @@ describe("sharded scheduler store", () => {
     expect(readTasks(h).map((t) => t.id)).toEqual(["b-bbbbbb", "a-aaaaaa"]);
   });
 
+  it("sorts records without throwing when createdAt is hand-edited to a number", () => {
+    const h = home();
+    createTask(h, () => "num-aaaaaa", (id) => rec(id, { createdAt: 12345 }));
+    createTask(h, () => "str-bbbbbb", (id) => rec(id, { createdAt: "2026-10-26T10:00:00" }));
+    expect(readTasks(h).map((t) => t.id)).toEqual(["num-aaaaaa", "str-bbbbbb"]);
+  });
+
   it("skips (and warns once) a record whose id is not its folder's name", () => {
     const h = home();
     const codes: string[] = [];

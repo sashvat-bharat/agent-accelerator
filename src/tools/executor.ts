@@ -17,8 +17,8 @@ import { isTruncatedArguments } from "../types/tool.ts";
 import { telemetryBus } from "../telemetry.ts";
 import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
-import { TOOL_IDENTITY } from "./tool.ts";
-import { zodToJsonSchema } from "./schema.ts";
+import { BACKGROUND_ARG, TOOL_IDENTITY } from "./tool.ts";
+import { validateJsonSchema, zodToJsonSchema } from "./schema.ts";
 import { isTimerDelay } from "../utils/timer.ts";
 
 /** A `background: true` call that passed its checks and now runs on its own. */
@@ -228,22 +228,21 @@ function truncateResultString(value: string, limit: number): string {
 /**
  * Scrubs Error-shaped values ANYWHERE in a JSON-safe tool result before it
  * reaches model context: `stack` is dropped (stack frames carry absolute
- * server paths) and `message` is passed through {@link sanitizeErrorMessage}
+ * server paths) and every string inside an error object (including nested
+ * `path`, `url`, `cause`, ...) is passed through {@link sanitizeErrorMessage}
  * (credentials in URLs, absolute paths). Non-error data is untouched.
  */
-function scrubErrors(value: unknown, depth = 0): unknown {
+function scrubErrors(value: unknown, depth = 0, inError = false): unknown {
+  if (typeof value === "string") return inError ? sanitizeErrorMessage(value) : value;
   if (!value || typeof value !== "object" || depth > 32) return value;
-  if (Array.isArray(value)) return value.map((v) => scrubErrors(v, depth + 1));
+  if (Array.isArray(value)) return value.map((v) => scrubErrors(v, depth + 1, inError));
   const record = value as Record<string, unknown>;
   const errorShaped = typeof record.name === "string" && typeof record.message === "string" && "stack" in record;
+  const scrubStrings = inError || errorShaped;
   const out: Record<string, unknown> = {};
   for (const [key, v] of Object.entries(record)) {
     if (errorShaped && key === "stack") continue;
-    if (errorShaped && key === "message" && typeof v === "string") {
-      out[key] = sanitizeErrorMessage(v);
-      continue;
-    }
-    setOwn(out, key, scrubErrors(v, depth + 1));
+    setOwn(out, key, scrubErrors(v, depth + 1, scrubStrings));
   }
   return out;
 }
@@ -492,18 +491,53 @@ class Semaphore {
   }
 }
 
-/** The slots of each tool that sets `maxConcurrency`, for the whole process: every copy of one `tool()` definition shares them (a plain tool object, its `execute` function). */
-const toolSlots = new WeakMap<object, Semaphore>();
+/** The slots of each tool that sets `maxConcurrency`, for the whole process, keyed by tool identity and limit so copies with different limits do not override each other. */
+const toolSlots = new WeakMap<object, Map<number, Semaphore>>();
 
-// The slots a tool's calls share, created on first use; undefined for a tool without `maxConcurrency`; in: runSingle, out: the semaphore.
+// The slots a tool's calls share for its `maxConcurrency`, created on first use; undefined for a tool without `maxConcurrency`; in: runSingle, out: the semaphore.
 function toolSlotsOf(def: ToolDefinition): Semaphore | undefined {
   const limit = integerOption(def.maxConcurrency);
   if (!limit || limit <= 0) return undefined;
   const key: unknown = Reflect.get(def, TOOL_IDENTITY) ?? def.execute;
   if (!key || (typeof key !== "object" && typeof key !== "function")) return undefined;
-  let slots = toolSlots.get(key);
-  if (!slots) toolSlots.set(key, (slots = new Semaphore(limit)));
+  let byLimit = toolSlots.get(key);
+  if (!byLimit) toolSlots.set(key, (byLimit = new Map<number, Semaphore>()));
+  let slots = byLimit.get(limit);
+  if (!slots) byLimit.set(limit, (slots = new Semaphore(limit)));
   return slots;
+}
+
+// Acquires a per-tool concurrency slot, bounding the wait by `timeoutMs` when set so one stuck call cannot freeze every later call forever; in: runSingle, out: the release function.
+async function acquireToolSlot(
+  slots: Semaphore,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined
+): Promise<() => void> {
+  if (!isTimerDelay(timeoutMs)) return slots.acquire(signal);
+  const controller = new AbortController();
+  const forward = () => controller.abort(signal?.reason);
+  if (signal?.aborted) forward();
+  else signal?.addEventListener("abort", forward, { once: true });
+  let timedOutWait = false;
+  const timer = setTimeout(() => {
+    timedOutWait = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await slots.acquire(controller.signal);
+  } catch (err) {
+    if (timedOutWait && !signal?.aborted) {
+      throw Object.assign(new Error(`Timed out waiting for a free tool slot after ${timeoutMs}ms`), {
+        code: "ETIMEDOUT",
+        transient: true,
+        toolTimeout: true,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forward);
+  }
 }
 
 // Waits the retry backoff, rejecting `Tool execution aborted` as soon as the run aborts; in: runSingle's retry loop, out: nothing.
@@ -527,18 +561,25 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
 // What an abandoned tool wait fails with.
 const stopped = (): Error => new Error("Tool execution aborted");
 
-// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), and calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends; in: runSingle, out: the tool's result or a thrown timeout/abort.
+// One attempt of a tool: runs it, raced against the run's abort and the per-attempt timeout (which also aborts the tool's signal), calls `onSettled` (the release of its `maxConcurrency` slot) only when the tool's own work ends, and reports whether it settled via `onStarted`; in: runSingle, out: the tool's result or a thrown timeout/abort.
 async function executeAttempt(
   toolDef: ToolDefinition,
   parsedInput: unknown,
   context: ToolExecutionContext,
   timeoutMs: number | undefined,
-  onSettled?: () => void
+  onSettled?: () => void,
+  onStarted?: (state: { settled: boolean }) => void
 ): Promise<unknown> {
   // Starts the tool's own work; `onSettled` runs when that work really ends, also after a timeout or an abort stopped waiting for it.
   const start = (ctx: ToolExecutionContext): Promise<unknown> => {
+    const state = { settled: false };
+    onStarted?.(state);
     const running = (async () => toolDef.execute(parsedInput as never, ctx))();
-    if (onSettled) running.then(onSettled, onSettled);
+    const finish = (): void => {
+      state.settled = true;
+      onSettled?.();
+    };
+    running.then(finish, finish);
     return running;
   };
   if (!isTimerDelay(timeoutMs)) return raceAbort(start(context), context.signal, stopped); // off: unset, 0, Infinity, or longer than a timer can wait
@@ -755,12 +796,13 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
     let executionStartTime = startTime;
     // Set by `ctx.stop(reason)`: the call's result becomes the reason and the run ends after this batch.
     let stopReason: string | undefined;
+    const charLimit = resultCharLimit(toolDef);
     const stoppedResult = (): ToolResultRecord => {
       trace("call_stopped", "warn", { reason: stopReason, attempts, durationMs: elapsedMs(executionStartTime) });
       return {
         id: call.id,
         name: resolved.name,
-        result: stopReason,
+        result: truncateResultString(stopReason ?? "", charLimit),
         isError: false,
         stopped: true,
         durationMs: elapsedMs(executionStartTime),
@@ -799,7 +841,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           return {
             id: call.id,
             name: resolved.name,
-            result: `Blocked: ${reason}`,
+            result: truncateResultString(`Blocked: ${reason}`, charLimit),
             isError: true,
             durationMs: elapsedMs(startTime),
             timing: buildTiming("blocked"),
@@ -822,10 +864,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         }
       }
 
-      const globalWaitStart = monotonicNowMs();
-      releaseGlobal = await globalSemaphore.acquire(signal);
-      concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - globalWaitStart);
-
       const context: ToolExecutionContext = {
         toolCallId: call.id,
         agentName,
@@ -844,19 +882,34 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         },
       };
 
-      // Validate input if Zod schema is provided
-      let parsedInput = callArguments;
-      if (toolDef.input && typeof toolDef.input.safeParse === "function") {
-        const parseRes = toolDef.input.safeParse(callArguments);
+      // Validate input if Zod schema is provided (supports async refine/transform via safeParseAsync)
+      let parsedInput: unknown = callArguments;
+      const inputSchema = toolDef.input as
+        | {
+            safeParse?: (v: unknown) => { success: boolean; data?: unknown; error?: { message: string } };
+            safeParseAsync?: (v: unknown) => Promise<{ success: boolean; data?: unknown; error?: { message: string } }>;
+          }
+        | undefined;
+      if (
+        inputSchema &&
+        (typeof inputSchema.safeParseAsync === "function" || typeof inputSchema.safeParse === "function")
+      ) {
+        const parseRes =
+          typeof inputSchema.safeParseAsync === "function"
+            ? await inputSchema.safeParseAsync(callArguments)
+            : typeof inputSchema.safeParse === "function"
+              ? inputSchema.safeParse(callArguments)
+              : { success: true, data: callArguments };
         if (!parseRes.success) {
           const receivedKeys =
             callArguments && typeof callArguments === "object" && !Array.isArray(callArguments)
               ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
               : typeof callArguments;
           const expectedParams = expectedParameters(toolDef);
-          const detail = parseRes.error.message;
+          const errorMsg = parseRes.error?.message ?? "Invalid tool input";
+          const detail = truncateResultString(errorMsg, Math.min(2000, charLimit));
           const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
-          trace("call_blocked", "warn", { reason: "schema_validation", detail: parseRes.error.message });
+          trace("call_blocked", "warn", { reason: "schema_validation", detail: detail });
           return {
             id: call.id,
             name: call.name,
@@ -867,33 +920,60 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           };
         }
         parsedInput = parseRes.data;
-      }
-
-      // A background call goes on by itself from here: it passed its checks, and it gives up its place in the batch.
-      if (onItsOwn) {
-        onItsOwn();
-        releaseGlobal?.();
-        releaseGlobal = undefined;
+      } else {
+        const rawSchema =
+          toolDef.parameters && typeof toolDef.parameters === "object"
+            ? (toolDef.parameters as Record<string, unknown>)
+            : toolDef.input && typeof toolDef.input === "object"
+              ? (toolDef.input as unknown as Record<string, unknown>)
+              : undefined;
+        if (rawSchema) {
+          const errors = validateJsonSchema(callArguments, rawSchema);
+          if (errors.length > 0) {
+            const receivedKeys =
+              callArguments && typeof callArguments === "object" && !Array.isArray(callArguments)
+                ? Object.keys(callArguments as Record<string, unknown>).join(", ") || "(none)"
+                : typeof callArguments;
+            const expectedParams = expectedParameters(toolDef);
+            const detail = truncateResultString(errors.join("; "), Math.min(2000, charLimit));
+            const expected = expectedParams ? ` Expected parameters: ${expectedParams}.` : "";
+            trace("call_blocked", "warn", { reason: "schema_validation", detail });
+            return {
+              id: call.id,
+              name: call.name,
+              result: fillPrompt(prompts.toolSchemaError, { tool: call.name, detail, keys: receivedKeys, expected }),
+              isError: true,
+              durationMs: elapsedMs(startTime),
+              timing: buildTiming("blocked"),
+            };
+          }
+        }
       }
 
       const configuredTries = integerOption(toolDef.maxAttempts);
-      // Total attempt count. Default is a single attempt: only tools marked
-      // idempotent opt into a bounded retry default (3 attempts). An explicit
-      // maxAttempts overrides both defaults. An unbounded retry loop on a
-      // persistently failing dependency (e.g. steady 503/429) would hang the
-      // agent loop forever, so retries are always bounded.
-      // Attempts run serially in the while loop below — never concurrently —
-      // so a non-idempotent tool cannot execute twice at the same time.
       const isIdempotent = toolDef.idempotent === true;
       const maxAttempts = configuredTries && configuredTries > 0 ? configuredTries : isIdempotent ? 3 : 1;
       const timeoutMs = numericOption(toolDef.timeoutMs);
-      // `maxConcurrency`: a slot shared by every agent of the process, taken only by a call that will run (a schema
-      // error never waits for one) and held until the tool's own work ends.
+      // `maxConcurrency`: acquire the per-tool slot BEFORE the global batch slot so a waiting serial tool never blocks unrelated tools.
       const slots = toolSlotsOf(toolDef);
-      if (slots) {
+      if (slots && !onItsOwn) {
         const slotWaitStart = monotonicNowMs();
-        releaseSlot = await slots.acquire(signal);
+        releaseSlot = await acquireToolSlot(slots, signal, timeoutMs);
         concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - slotWaitStart);
+      }
+      if (!onItsOwn) {
+        const globalWaitStart = monotonicNowMs();
+        releaseGlobal = await globalSemaphore.acquire(signal);
+        concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - globalWaitStart);
+      }
+      // A background call goes on by itself from here: it passed its checks, and it takes no batch slot.
+      if (onItsOwn) {
+        onItsOwn();
+        if (slots) {
+          const slotWaitStart = monotonicNowMs();
+          releaseSlot = await acquireToolSlot(slots, signal, timeoutMs);
+          concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - slotWaitStart);
+        }
       }
       // Telemetry starts when the tool body is about to run, excluding queue
       // wait and schema validation. Retries/backoff remain part of this call.
@@ -907,15 +987,18 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         trace("attempt_started", "info", { attempt, maxAttempts });
         if (!releaseSlot && slots) {
           const retrySlotStart = monotonicNowMs();
-          releaseSlot = await slots.acquire(signal); // a retry waits for a free slot again
+          releaseSlot = await acquireToolSlot(slots, signal, timeoutMs); // a retry waits for a free slot again
           concurrencyWaitMs = (concurrencyWaitMs ?? 0) + (monotonicNowMs() - retrySlotStart);
         }
         const attemptStartWall = nowMs();
         const attemptStartMono = monotonicNowMs();
+        let attemptState = { settled: true };
         try {
           const settled = releaseSlot;
           releaseSlot = undefined; // from here the attempt frees it when the tool's own work ends
-          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled);
+          rawResult = await executeAttempt(toolDef, parsedInput, context, timeoutMs, settled, (s) => {
+            attemptState = s;
+          });
           attemptTimings.push({
             attempt,
             startedAt: attemptStartWall,
@@ -942,10 +1025,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           if (attemptAborted) throw new Error("Tool execution aborted");
           if (stopReason !== undefined) throw err; // ctx.stop: not a failure, never retried
           timedOut = err?.toolTimeout === true;
-          const willRetry =
-            isTransientError(err) &&
-            attempt < maxAttempts &&
-            !(err?.code === "ETIMEDOUT" && (!configuredTries || configuredTries <= 0));
+          const blockedByLiveAttempt = timedOut && !attemptState.settled;
+          const noTimeoutRetry = timedOut && (!configuredTries || configuredTries <= 0);
+          const willRetry = isTransientError(err) && attempt < maxAttempts && !noTimeoutRetry && !blockedByLiveAttempt;
           trace("attempt_failed", "warn", {
             attempt,
             maxAttempts,
@@ -954,13 +1036,9 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             progress: capJson(progress),
           });
           if (!isTransientError(err) || attempt >= maxAttempts) throw err;
-          // A timeout is a deliberate per-attempt deadline, not a parent
-          // cancellation (which rejects via the abort signal instead and is
-          // never retried). Retrying timeouts by default would make timeoutMs
-          // ineffective; callers opt into timeout retries with explicit
-          // maxAttempts. Note ctx.signal is cooperative: the timeout races the
-          // tool body, but a tool that ignores the signal still resolves.
-          if (err?.code === "ETIMEDOUT" && (!configuredTries || configuredTries <= 0)) throw err;
+          // The executor's own per-attempt deadline (`err.toolTimeout`) is not retried by default (a network ETIMEDOUT still is).
+          // Callers opt in with explicit `maxAttempts`, and we never start a second attempt while the previous one is still running.
+          if (noTimeoutRetry || blockedByLiveAttempt) throw err;
           const delayMs = Math.min(30_000, 250 * 2 ** Math.min(attempt - 1, 7));
           trace("retry_scheduled", "info", { attempt, nextAttempt: attempt + 1, delayMs });
           await waitForRetry(delayMs, signal);
@@ -1018,7 +1096,6 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       }
       // Nested error stacks / absolute paths never reach model context.
       let safeResult = scrubErrors(toJsonSafe(rawResult));
-      const charLimit = resultCharLimit(toolDef);
       if (typeof safeResult === "string") {
         safeResult = truncateResultString(safeResult, charLimit);
       } else {
@@ -1062,6 +1139,7 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       } else {
         message = sanitizeErrorMessage(err?.message || String(err));
       }
+      message = truncateResultString(message, charLimit);
       const details = {
         ...(typeof redactError === "function"
           ? {}
@@ -1121,6 +1199,16 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       const afterStartMono = monotonicNowMs();
       result = await applyAfterTool(hooks.afterTool, call, result, hookCtx);
       const afterToolHookMs = elapsedSince(afterStartMono);
+      const resolvedDef = resolveTool(tools, call.name).definition;
+      const limit = resolvedDef ? resultCharLimit(resolvedDef) : DEFAULT_MAX_RESULT_CHARS;
+      if (!isSubagentResult(result.result)) {
+        if (typeof result.result === "string") {
+          result.result = truncateResultString(result.result, limit);
+        } else {
+          const json = JSON.stringify(result.result);
+          if (typeof json === "string" && json.length > limit) result.result = truncateResultString(json, limit);
+        }
+      }
       if (result.timing) {
         result.timing = {
           ...result.timing,
@@ -1173,11 +1261,24 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
 
   // Runs one call and reports its result at once; a throwing observer must not fail the run.
   const runAndReport = async (call: ToolCallRecord): Promise<ToolResultRecord> => {
-    const resolved = background ? resolveTool(tools, call.name) : undefined;
-    const result =
-      background && resolved?.definition?.background === true
-        ? await startInBackground(call, background, resolved.name)
-        : await finishCall(call, signal);
+    const resolved = resolveTool(tools, call.name);
+    let activeCall = call;
+    let autoBackground = false;
+    if (resolved?.definition?.background === "auto") {
+      const args = call.arguments;
+      if (args && typeof args === "object" && !Array.isArray(args) && Object.hasOwn(args, BACKGROUND_ARG)) {
+        const record = args as Record<string, unknown>;
+        autoBackground = record[BACKGROUND_ARG] === true;
+        const { [BACKGROUND_ARG]: _ignored, ...rest } = record;
+        activeCall = { ...call, arguments: rest };
+      }
+    }
+    const useBackground =
+      background &&
+      (resolved?.definition?.background === true || (resolved?.definition?.background === "auto" && autoBackground));
+    const result = useBackground
+      ? await startInBackground(activeCall, background, resolved.name)
+      : await finishCall(activeCall, signal);
     try {
       onResult?.(result);
     } catch {

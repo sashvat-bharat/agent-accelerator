@@ -142,8 +142,9 @@ const BACKGROUND_REFRESH_TIMEOUT_MS = 8_000;
 
 let inFlightRefresh: Promise<CatalogStatus> | null = null;
 
-// In-memory state: only the tiny meta file is read at import; a provider's models are read from its shard on first use.
+// In-memory state: loaded lazily on first use (never on import, so setHome and telemetry listeners run first).
 let activeMeta: CatalogMeta | undefined;
+let metaLoaded = false;
 /** Shards read so far (`null` = looked for and not usable, so a missing file is not re-read on every lookup). */
 const shardCache = new Map<CatalogProvider, Record<string, SlimModel> | null>();
 let activeFromCache = false;
@@ -156,22 +157,33 @@ function readMeta(): CatalogMeta | undefined {
   return raw as CatalogMeta;
 }
 
-// Adopts the meta on disk (or none) and forgets the shards read so far; in: import, home change, refresh, out: activeMeta.
+// Adopts the meta on disk (or none) and forgets the shards read so far; in: lazy loader, home change, refresh, out: activeMeta.
 function loadMeta(fromCache: boolean): void {
   activeMeta = readMeta();
   activeFromCache = fromCache && activeMeta !== undefined;
+  metaLoaded = true;
+  loadedDir = getCacheDir();
   shardCache.clear();
 }
 
-loadMeta(true);
-// `setHome()` moves the cache folder: reload from the new place.
+// Ensures meta.json for the current cache folder is loaded on first use; in: shard/status/expiry reads, out: nothing.
+function ensureMetaLoaded(): void {
+  if (!metaLoaded) loadMeta(true);
+}
+
+// `setHome()` moves the cache folder: defer reload until next use.
 onHomeChange(() => {
-  loadMeta(true);
+  metaLoaded = false;
+  loadedDir = undefined;
+  activeMeta = undefined;
+  activeFromCache = false;
+  shardCache.clear();
   notifyUpdateListeners();
 });
 // A new `catalog_cache_dir` setting moves the cache folder too.
-let loadedDir = getCacheDir();
+let loadedDir: string | undefined;
 onSettingsChange(() => {
+  if (!metaLoaded) return;
   const dir = getCacheDir();
   if (dir === loadedDir) return;
   loadedDir = dir;
@@ -184,6 +196,7 @@ onSettingsChange(() => {
  * provider is not kept (custom prefixes) or has no usable shard. Shared with the catalog: read it, never change it.
  */
 export function getShardModels(provider: string): Record<string, SlimModel> | undefined {
+  ensureMetaLoaded();
   if (!(CATALOG_PROVIDERS as readonly string[]).includes(provider)) return undefined;
   const key = provider as CatalogProvider;
   if (!shardCache.has(key)) {
@@ -195,6 +208,7 @@ export function getShardModels(provider: string): Record<string, SlimModel> | un
 
 /** Checks whether the active model catalog has expired based on its TTL. */
 function isCatalogExpired(): boolean {
+  ensureMetaLoaded();
   if (!activeMeta) return true;
   const age = Date.now() - activeMeta.fetchedAt;
   return age < 0 || age >= activeMeta.ttlMs;
@@ -202,6 +216,7 @@ function isCatalogExpired(): boolean {
 
 /** Returns diagnostic metadata about the current model catalog status (counts come from the meta file: no shard is read). */
 export function getCatalogStatus(): CatalogStatus {
+  ensureMetaLoaded();
   const counts = activeMeta ? Object.values(activeMeta.counts).filter((n) => n > 0) : [];
   const ttlMs = activeMeta?.ttlMs ?? globalCatalogTtlMs;
   return {
@@ -359,6 +374,8 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
   // Adopt the fresh data. When the disk could not take it, this process keeps the shards in memory instead.
   activeMeta = meta;
   activeFromCache = false;
+  metaLoaded = true;
+  loadedDir = getCacheDir();
   shardCache.clear();
   if (!written) for (const p of CATALOG_PROVIDERS) shardCache.set(p, shards[p].models);
 

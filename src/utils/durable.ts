@@ -79,12 +79,14 @@ export function writeFileDurable(
  */
 export function readWithBackup(
   file: string,
-  isValid: (text: string) => boolean
+  isValid: (text: string) => boolean,
+  opts?: { throwOnReadError?: boolean }
 ): { text: string; fromBackup: boolean } | undefined {
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
-  } catch {
+  } catch (err) {
+    if (opts?.throwOnReadError && (err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
     return undefined;
   }
   if (isValid(text)) return { text, fromBackup: false };

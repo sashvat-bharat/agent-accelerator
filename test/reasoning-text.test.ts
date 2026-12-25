@@ -73,6 +73,22 @@ describe("thinking text that used to be dropped", () => {
     expect(steps?.steps).toEqual([{ type: "reasoning.summary", summary: "Plan more", index: 0 }]);
   });
 
+  it("openrouter: keeps different types and encrypted ids sharing index 0 separate", async () => {
+    const { steps } = await streamThinking(ADAPTERS[0]![1], [
+      { reasoning_details: [{ type: "reasoning.summary", summary: "Plan", index: 0 }] },
+      { reasoning_details: [{ type: "reasoning.encrypted", id: "e1", data: "aaa", index: 0 }] },
+      { reasoning_details: [{ type: "reasoning.encrypted", id: "e1", data: "bbb", index: 0 }] },
+      { reasoning_details: [{ type: "reasoning.encrypted", id: "e2", data: "ccc", index: 0 }] },
+      { reasoning_details: [{ type: "reasoning.summary", summary: "After", index: 0 }] },
+    ]);
+    expect(steps?.steps).toEqual([
+      { type: "reasoning.summary", summary: "Plan", index: 0 },
+      { type: "reasoning.encrypted", id: "e1", data: "aaabbb", index: 0 },
+      { type: "reasoning.encrypted", id: "e2", data: "ccc", index: 0 },
+      { type: "reasoning.summary", summary: "After", index: 0 },
+    ]);
+  });
+
   it("openai-compat run(): reads reasoning_content, as its stream does, and blocks still win", async () => {
     const reply = (message: Record<string, unknown>) => () =>
       new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "hi", ...message }, finish_reason: "stop" }] }), {

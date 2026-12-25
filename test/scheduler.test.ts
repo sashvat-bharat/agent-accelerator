@@ -576,7 +576,7 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
     g.release();
     await h.settle();
     expect(readTasks(h.home)[0]).toMatchObject({ state: "cooking", current: { cookStartedAt: iso(18, 52) } });
-    expect(readDeliveries(h.home)).toHaveLength(1); // this run's own result is still saved
+    expect(readDeliveries(h.home)).toHaveLength(0); // the stalled run is dropped, never delivered beside the new run
   });
 
   it("retries a run that failed for a transient reason, after a growing wait, while there is still time before delivery", async () => {
@@ -1940,9 +1940,9 @@ describe("several processes on one home", () => {
     return b;
   }
   // Writes the heartbeat a live OTHER process (our parent's pid) would keep; in: a test, out: the .heartbeat file.
-  function fakeOwner(h: Harness, id: string, pid = process.ppid): string {
+  function fakeOwner(h: Harness, id: string, pid = process.ppid, host = os.hostname()): string {
     const file = path.join(h.home, "scheduled", id, ".heartbeat");
-    fs.writeFileSync(file, JSON.stringify({ pid, host: os.hostname(), token: "other" }));
+    fs.writeFileSync(file, JSON.stringify({ pid, host, token: "other" }));
     return file;
   }
 
@@ -2089,6 +2089,23 @@ describe("several processes on one home", () => {
     expect(of("scheduled_action.missed")).toHaveLength(0);
   });
 
+  it("treats a matching pid on a different host as another live container", () => {
+    const h = harness();
+    const { of } = capture();
+    const agent = h.agent(mockFetch(() => chatReply()).fn);
+    const rec = createScheduledAction(agent, input());
+    editTask(h.home, (t) => {
+      t.state = "cooking";
+      t.current = { cookStartedAt: iso(18, 50), deliverAt: iso(19, 0) };
+    });
+    fakeOwner(h, rec.id, process.pid, "other-container");
+    const b = other(h, agent);
+    h.set(18, 55);
+    b.tick();
+    expect(readTasks(h.home)[0]!.state).toBe("cooking");
+    expect(of("scheduled_action.missed")).toHaveLength(0);
+  });
+
   it("recovers a cooking run whose owner is dead, or whose heartbeat went stale, or that never had one", () => {
     for (const how of ["dead pid", "stale", "none", "own pid, not running it"] as const) {
       const h = harness();
@@ -2101,7 +2118,8 @@ describe("several processes on one home", () => {
       if (how === "dead pid") fakeOwner(h, rec.id, 2 ** 22 + 4242);
       if (how === "own pid, not running it") fakeOwner(h, rec.id, process.pid); // an earlier scheduler of this very process
       if (how === "stale") {
-        const file = fakeOwner(h, rec.id);
+        // Stale heartbeat from another host (where pid liveness cannot be checked).
+        const file = fakeOwner(h, rec.id, 1, "other-host");
         const old = new Date(Date.now() - 120_000);
         fs.utimesSync(file, old, old);
       }
@@ -2110,6 +2128,42 @@ describe("several processes on one home", () => {
       b.tick();
       expect(readTasks(h.home)[0]!.state, how).toBe("missed");
     }
+  });
+
+  it("keeps a live same-host owner alive even when its heartbeat is stale (e.g. after sleep)", () => {
+    const h = harness();
+    const agent = h.agent(mockFetch(() => chatReply()).fn);
+    const rec = createScheduledAction(agent, input());
+    editTask(h.home, (t) => {
+      t.state = "cooking";
+      t.current = { cookStartedAt: iso(18, 50), deliverAt: iso(19, 0) };
+    });
+    const file = fakeOwner(h, rec.id, process.ppid);
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(file, old, old);
+    const b = other(h, agent);
+    h.set(18, 55);
+    b.tick();
+    expect(readTasks(h.home)[0]!.state).toBe("cooking");
+  });
+
+  it("recoverCooking skips a run that already finished with the same run file or started a newer run", () => {
+    const h = harness();
+    const agent = h.agent(mockFetch(() => chatReply()).fn);
+    const rec = createScheduledAction(agent, input());
+    const staleSnap = {
+      ...readTasks(h.home)[0]!,
+      state: "cooking" as const,
+      current: { cookStartedAt: iso(18, 50), deliverAt: iso(19, 0) },
+    };
+    editTask(h.home, (t) => {
+      t.state = "cooking";
+      t.current = { cookStartedAt: iso(18, 55), deliverAt: iso(19, 5) };
+    });
+    (h.s as unknown as { recoverCooking: (t: typeof staleSnap) => void }).recoverCooking(staleSnap);
+    expect(readTasks(h.home)[0]!.current?.cookStartedAt).toBe(iso(18, 55));
+    expect(readDeliveries(h.home)).toHaveLength(0);
+    expect(rec.id).toBeTruthy();
   });
 
   it("a live process notices a dead owner without restarting (every 15 s)", () => {

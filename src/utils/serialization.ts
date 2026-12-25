@@ -33,7 +33,11 @@ export function toJsonSafe(value: unknown, seen: WeakSet<object> = new WeakSet<o
       return error;
     }
 
-    if (value instanceof Date) return value.toISOString();
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+
+    if (value instanceof URL) return value.href;
+
+    if (value instanceof RegExp) return value.toString();
 
     if (value instanceof Uint8Array) {
       return {
@@ -62,6 +66,12 @@ export function toJsonSafe(value: unknown, seen: WeakSet<object> = new WeakSet<o
 
     if (Array.isArray(value)) {
       return value.map((entry) => toJsonSafe(entry, seen));
+    }
+
+    const toJSON = (value as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === "function") {
+      const jsonVal: unknown = toJSON.call(value);
+      if (jsonVal !== value) return toJsonSafe(jsonVal, seen);
     }
 
     const output: Record<string, unknown> = {};

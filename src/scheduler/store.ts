@@ -254,9 +254,12 @@ function inOwnFolder(file: string, folder: string, id: unknown): boolean {
   return false;
 }
 
-// Orders records by creation time, then id, so listings are stable; in: readTasks, out: a comparison number.
+// Orders records by creation time, then id, so listings are stable even if createdAt was hand-edited to a non-string; in: readTasks, out: a comparison number.
 function byCreation(a: ScheduledActionRecord, b: ScheduledActionRecord): number {
-  return (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id);
+  return (
+    String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) ||
+    String(a.id ?? "").localeCompare(String(b.id ?? ""))
+  );
 }
 
 /** One action as stored (`task.json`), or undefined when it does not exist or `id` is not an action id. May be invalid: check with {@link validateRecord}. */

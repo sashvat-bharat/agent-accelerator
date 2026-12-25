@@ -609,3 +609,57 @@ describe("priceUsage: a provider-reported cost of exactly 0", () => {
     expect(priceUsage({ inputTokens: 10_000, outputTokens: 1_000, totalTokens: 11_000 }, spec)!.source).toBe("catalog");
   });
 });
+
+describe("priceUsage: audio input tokens", () => {
+  it("bills inputDetails.audioTokens as a subset of fresh input at the audio rate inside inputCost", () => {
+    const spec = {
+      id: "gemini-audio",
+      provider: "google",
+      name: "g",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 8_192,
+      capabilities: {},
+      pricing: { inputPerMillion: 1, outputPerMillion: 2, inputAudioPerMillion: 3 },
+    } as any;
+    const priced = priceUsage(
+      { inputTokens: 100_000, outputTokens: 10_000, totalTokens: 110_000, inputDetails: { audioTokens: 40_000 } },
+      spec
+    )!;
+    // 60k text @ $1/M = 60_000 microUSD, 40k audio @ $3/M = 120_000 microUSD, 10k out @ $2/M = 20_000 microUSD.
+    expect(priced.breakdown.inputMicroUSD).toBe(60_000);
+    expect(priced.breakdown.audioMicroUSD).toBe(120_000);
+    expect(priced.breakdown.outputMicroUSD).toBe(20_000);
+    expect(priced.breakdown.totalMicroUSD).toBe(200_000);
+    expect(priced.inputCost).toBeCloseTo(0.18, 9);
+    expect(priced.outputCost).toBeCloseTo(0.02, 9);
+  });
+
+  it("reads Google input_tokens_by_modality into usage.inputDetails", async () => {
+    const { GoogleInteractionsProvider } = await import("../src/providers/google.ts");
+    const fetchFn = (async () =>
+      new Response(
+        JSON.stringify({
+          id: "i1",
+          status: "completed",
+          steps: [{ role: "model", content: [{ type: "text", text: "heard" }] }],
+          usage: {
+            total_input_tokens: 100,
+            total_output_tokens: 10,
+            total_tokens: 110,
+            input_tokens_by_modality: [
+              { modality: "AUDIO", tokens: 60 },
+              { modality: "TEXT", tokens: 40 },
+              { modality: "IMAGE", tokens: 5 },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as unknown as typeof fetch;
+    const res = await new GoogleInteractionsProvider().generate(
+      "gemini-3.5-flash",
+      { messages: [{ role: "user", content: "listen" }] },
+      { apiKey: "k", fetch: fetchFn, maxRetries: 0 }
+    );
+    expect(res.usage.inputDetails).toEqual({ audioTokens: 60, imageTokens: 5 });
+  });
+});
