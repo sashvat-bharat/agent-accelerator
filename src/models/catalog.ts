@@ -273,19 +273,16 @@ export function getModelFromCatalog(providerInput: string, modelIdInput: string)
   }
 
   const aliasProviders = PROVIDER_ALIASES[provider] || [provider];
-  const tryProviders = [
-    ...new Set([...aliasProviders, provider, provider.replace("-zen", ""), provider.replace("-go", "")]),
-  ];
+  const tryProviders = [...new Set([...aliasProviders, provider])];
 
   for (const p of tryProviders) {
     const models = getShardModels(p);
     if (!models) continue;
-    const candidates = [
-      modelId,
-      normalizeModelIdForLookup(modelId),
-      `${p}/${normalizeModelIdForLookup(modelId)}`,
-      `${p}/${modelId}`,
-    ];
+    const hasVendor = modelId.includes("/");
+    const matchesProvider = !hasVendor || modelId.toLowerCase().startsWith(`${p}/`);
+    const candidates = matchesProvider
+      ? [modelId, normalizeModelIdForLookup(modelId), `${p}/${normalizeModelIdForLookup(modelId)}`, `${p}/${modelId}`]
+      : [modelId, `${p}/${modelId}`];
     for (const cand of candidates) {
       const raw = models[cand];
       if (raw) {
@@ -294,14 +291,12 @@ export function getModelFromCatalog(providerInput: string, modelIdInput: string)
         return result;
       }
     }
-    // Tightened fuzzy match — exact, `endsWith("/"+modelId)` boundary,
-    // or normalized equality. The old loose `modelId.endsWith(key)` is removed
-    // (e.g. "gpt-4o-mini-extra" must not match "mini").
+    // Tightened fuzzy match: when the requested id carries another vendor segment (`a/x`), never strip it and borrow `b/x`.
     for (const [key, raw] of Object.entries(models)) {
       if (
         key === modelId ||
-        key.endsWith(`/${modelId}`) ||
-        normalizeModelIdForLookup(key) === normalizeModelIdForLookup(modelId)
+        (matchesProvider &&
+          (key.endsWith(`/${modelId}`) || normalizeModelIdForLookup(key) === normalizeModelIdForLookup(modelId)))
       ) {
         result = mapModelSpec(p as ProviderId, key, raw);
         setLookupCache(cacheKey, result);
@@ -317,8 +312,9 @@ export function getModelFromCatalog(providerInput: string, modelIdInput: string)
   }
   const index = getGlobalIndex();
   const lowerModelId = modelId.toLowerCase();
-  const strippedLower = normalizeModelIdForLookup(modelId).toLowerCase();
-  const hit = index.get(lowerModelId) || index.get(strippedLower);
+  const hit =
+    index.get(lowerModelId) ||
+    (!modelId.includes("/") ? index.get(normalizeModelIdForLookup(modelId).toLowerCase()) : undefined);
   if (hit) {
     result = mapModelSpec(hit.provider, hit.key, hit.raw);
     setLookupCache(cacheKey, result);
