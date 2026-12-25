@@ -172,7 +172,8 @@ export interface AgentLoopConfig {
  * Drains pending steer entries into the conversation as new user messages,
  * telling each entry it joined (`onInjected`, so a streamed steer starts
  * streaming the run). Returns display previews for events/telemetry. Never throws: invalid
- * entries are skipped so one bad steer cannot fail the active turn.
+ * entries are rejected through their own promise/stream so one bad steer
+ * neither fails the active turn nor reports success.
  */
 function drainSteerInbox(config: AgentLoopConfig): string[] {
   const { context, steerInbox: inbox, prompts = DEFAULT_PROMPTS } = config;
@@ -192,7 +193,15 @@ function drainSteerInbox(config: AgentLoopConfig): string[] {
       if (entry.result) config.kept?.push(prompt);
       injected.push(previewPrompt(entry.prompt));
       entry.onInjected?.();
-    } catch {
+    } catch (err) {
+      // Reject the steer caller instead of silently dropping it and resolving with the active run's reply.
+      if (entry.settle) {
+        entry.settle.deferredToQueue = true;
+        entry.settle.reject(err);
+      }
+      if (entry.stream) {
+        entry.stream.push({ type: "error", error: err instanceof Error ? err : new Error(String(err)) });
+      }
       continue;
     }
   }

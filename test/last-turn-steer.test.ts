@@ -116,6 +116,16 @@ for (const mode of ["run", "stream"] as const) {
       await reading;
       expect([(await steer.result()).text, text(events)]).toEqual(["answer to steer", "answer to steer"]);
     });
+
+    it("rejects an invalid steer prompt instead of silently dropping it as success", async () => {
+      const { agent, open, busy } = setup({ maxTurns: 3 });
+      const first = start(agent, "tools");
+      await busy;
+      const steered = agent.steer([{ type: "bogus" } as never]);
+      open();
+      await first;
+      await expect(steered).rejects.toThrow();
+    });
   });
 }
 
