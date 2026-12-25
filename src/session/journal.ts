@@ -311,7 +311,7 @@ export class SessionJournal {
     return JSON.stringify(rest);
   }
 
-  // The form of a message that goes to disk: embedded media written once as `media/<kind>-h<hash>.<ext>` (content-addressed, never deleted or renumbered), redundant raw arguments dropped; in: a live message, out: journal lines and snapshots.
+  // The form of a message that goes to disk: embedded media written once as `media/<kind>-h<hash>.<ext>` (content-addressed, never renumbered; unreferenced files are removed by snapshot cleanup), redundant raw arguments dropped; in: a live message, out: journal lines and snapshots.
   private toDisk(message: Message): Message {
     const known = this.onDisk.get(message);
     if (known) return known;

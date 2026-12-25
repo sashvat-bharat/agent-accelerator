@@ -139,9 +139,9 @@ import { ConfigError, ValidationError, isAbortError, abortError } from "../types
  */
 const mergeDisposers = new WeakMap<AbortController, () => void>();
 
-/** Waits before run retry 1, 2, 3 ... (the last one repeats). Module-level so tests can shrink it; not public API. */
 // How many workers started by the copies of one fixed worker are listed one by one in `usageReport()`; the oldest past this fold into one line (totals stay exact).
 const MAX_COPIED_WORKER_NODES = 1000;
+/** Waits before run retry 1, 2, 3 ... (the last one repeats). Module-level so tests can shrink it; not public API. */
 export const RUN_RETRY_DELAYS_MS: number[] = [5_000, 15_000, 45_000, 60_000];
 
 /** Thrown when dynamic sub-agent spawning is enabled without an explicit model. */

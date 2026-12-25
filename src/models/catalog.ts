@@ -34,9 +34,9 @@ const PROVIDER_ALIASES: Record<string, string[]> = {
   anthropic: ["anthropic"],
 };
 
-// Verified modality corrections — models.dev lags on some inputs (e.g. gpt-4o
-// accepts audio). Keyed `provider/model`, merged over upstream data so
-// `npm run update-models` never wipes them. Add entries here, not in the JSON.
+// Verified modality corrections — models.dev lags on some inputs. Keyed
+// `provider/model`, merged over upstream data so `bun run update-models` never
+// wipes them. Add entries here, not in the JSON.
 const MODALITY_OVERRIDES: Record<string, { input?: string[]; output?: string[] }> = {
   // Empty for now: the catalog only keeps the newest series (gemini-3+, gpt-5+, claude-5+), which models.dev lists correctly.
 };
@@ -77,7 +77,7 @@ function normalizeModelIdForLookup(modelId: string): string {
 
 // ---------------------------------------------------------------------------
 // Internal cache: avoids repeated global scans of the catalog
-// Bound lookupCache to 1000 entries LRU: evict oldest on overflow.
+// Bound lookupCache to 1000 entries FIFO: evict oldest inserted on overflow.
 // ---------------------------------------------------------------------------
 const lookupCache = new Map<string, ModelSpec | undefined>();
 const filteredShards = new Map<string, Record<string, RawEntry> | undefined>();
@@ -97,7 +97,7 @@ function getShardModels(provider: string): Record<string, RawEntry> | undefined 
 }
 const providerModelsCache = new Map<string, ModelSpec[]>();
 
-/** Bounded LRU set for lookupCache: keeps at most 1000 entries. */
+/** Bounded FIFO cache for lookupCache: keeps at most 1000 entries (evicts oldest inserted). */
 function setLookupCache(key: string, value: ModelSpec | undefined): void {
   if (lookupCache.has(key)) lookupCache.delete(key);
   else if (lookupCache.size >= 1000) {
