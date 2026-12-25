@@ -260,4 +260,60 @@ describe("OpenRouter video: the request that starts a job", () => {
       expect([posts(m), r.jobId]).toEqual([2, JOB]);
     }
   });
+
+  it("keeps the timeout active while reading a stalled download body and enforces one overall deadline", async () => {
+    let downloadAborted = false;
+    const stallBody = (init: RequestInit) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener(
+              "abort",
+              () => {
+                downloadAborted = true;
+                controller.error(init.signal?.reason);
+              },
+              { once: true }
+            );
+          },
+        }),
+        { status: 200, headers: { "content-type": "video/mp4" } }
+      );
+    let step = 0;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      step++;
+      if (step === 1) return accepted();
+      if (step === 2) return done()();
+      return stallBody(init);
+    }) as unknown as typeof globalThis.fetch;
+    const started = Date.now();
+    const err = await generateVideo({ ...base, prompt: "x", fetch, retry: { maxRetries: 0 }, timeoutMs: 80 }).catch(
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(err.jobId).toBe(JOB);
+    expect(downloadAborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it("uses only the remaining time of the overall deadline on later requests", async () => {
+    let step = 0;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      step++;
+      if (step === 1) {
+        await new Promise((r) => setTimeout(r, 70));
+        return accepted();
+      }
+      if (step === 2) return done()();
+      return await new Promise<Response>((_, reject) =>
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+      );
+    }) as unknown as typeof globalThis.fetch;
+    const started = Date.now();
+    const err = await generateVideo({ ...base, prompt: "x", fetch, retry: { maxRetries: 0 }, timeoutMs: 120 }).catch(
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(Date.now() - started).toBeLessThan(200);
+  });
 });

@@ -65,7 +65,7 @@ Only `model` is required, and `prompt` unless you give a `firstFrame`.
 | `audio` | `false` asks for a silent clip where the model has a switch. Google Omni always writes audio, so `false` is dropped with a warning (like `seed` or `size` on a model without them). |
 | `seed` | For repeatable results, on models that take one. |
 | `onProgress` | Called with `{ status, progress?, jobId? }` each time a polled job reports in. |
-| `signal`, `timeoutMs`, `pollIntervalMs`, `retry` | Abort; the whole call including polling (default 600 000 ms, `0` or `Infinity` turns it off); how often a job is polled (default 10 000 ms); retries of transient failures. The request that starts a video is sent again only when nothing can have started (a 429, or a connection that was never made), so a timeout or a server error never bills two videos. |
+| `signal`, `timeoutMs`, `pollIntervalMs`, `retry` | Abort; the whole call including polling and body download (default 600 000 ms, `0` or `Infinity` turns it off; OpenRouter job polling still stops after 24 hours); how often a job is polled (default 10 000 ms); retries of transient failures. The request that starts a video is sent again only when nothing can have started (a 429, or a connection that was never made), so a timeout or a server error never bills two videos. |
 | `budget` | `{ maxCostUsd }`: Google is estimated from the table before anything is sent; any call is checked again against the reported cost. An unknown price counts as 0, never a guess. |
 | `fileAccess` | `{ roots }`: local pictures and clips must be inside these folders. |
 | `continueFrom` | A clip an earlier call made, to change it (see [Editing a clip](#editing-a-clip)). `video.edit(prompt)` sets it for you. |

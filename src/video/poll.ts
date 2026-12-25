@@ -75,18 +75,21 @@ export async function pollJob<T>(args: {
     } catch {
       // why: a progress listener must never stop a paid job
     }
-    const left = deadlineMs - (Date.now() - started);
-    if (left <= 0)
+    const throwExpired = (): never => {
       throw withJobId(
         new TimeoutError(
           `[Agent Accelerator] ${what} ${jobId} was still ${answer.status} after ${deadlineMs} ms; it was left running at the provider (job id ${jobId}).`
         ),
         jobId
       );
+    };
+    const left = deadlineMs - (Date.now() - started);
+    if (left <= 0) throwExpired();
     try {
       await sleep(Math.min(intervalMs, left), signal);
     } catch (err) {
       throw withJobId(err, jobId);
     }
+    if (deadlineMs - (Date.now() - started) <= 0) throwExpired();
   }
 }
