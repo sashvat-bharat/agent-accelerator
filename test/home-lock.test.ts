@@ -125,6 +125,12 @@ describe("lockFolder", () => {
     expect(fs.existsSync(lockFile)).toBe(true);
     expect(fs.readFileSync(lockFile, "utf8")).toBe(displaced);
   });
+
+  it("throws ConfigError instead of spinning when the lock path exists as an unreadable directory", () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, ".lock")); // EISDIR: exists, cannot be read as a file
+    expect(() => lockFolder(dir)).toThrow(ConfigError);
+  });
 });
 
 describe("what takes the lock", () => {

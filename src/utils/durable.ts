@@ -312,8 +312,11 @@ export function lockFolder(folder: string): void {
     let text = "";
     try {
       text = fs.readFileSync(lockFile, "utf8");
-    } catch {
-      continue; // released between the open and the read: try again
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue; // released between the open and the read: try again
+      throw new ConfigError(
+        `[Agent Accelerator] Cannot read lock file "${lockFile}": ${err instanceof Error ? err.message : String(err)}`
+      );
     }
     let owner: { pid?: unknown; host?: unknown; startedAt?: unknown } | undefined;
     try {
@@ -420,8 +423,11 @@ export function withFileMutex<T>(lockFile: string, fn: () => T): T {
     try {
       text = fs.readFileSync(file, "utf8");
       mtime = fs.statSync(file).mtimeMs;
-    } catch {
-      continue; // released between the open and the read: try again
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue; // released between the open and the read: try again
+      throw new ConfigError(
+        `[Agent Accelerator] Cannot read lock file "${file}": ${err instanceof Error ? err.message : String(err)}`
+      );
     }
     let owner: { pid?: unknown; host?: unknown } | undefined;
     try {
