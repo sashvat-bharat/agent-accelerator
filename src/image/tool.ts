@@ -15,6 +15,8 @@ import { toolContent } from "../tools/tool-content.ts";
 import { tool } from "../tools/tool.ts";
 import type { ToolDefinition } from "../types/tool.ts";
 import type { ImageOptions } from "../types/image.ts";
+import type { TokenUsage } from "../types/core.ts";
+import type { ImageResult } from "./result.ts";
 import { generateImage, imagePriceSource } from "./generate.ts";
 import { reportImageCall } from "./spend.ts";
 import { resolveImageRequest } from "./request.ts";
@@ -130,13 +132,24 @@ export function imageTool(options: ImageToolOptions): ToolDefinition {
         throw new ValidationError(`The picture limit of this tool (${max}) is used up; do not call it again.`);
       made += 1; // counted before the request: a failing call may still have been charged
       const { prompt, ...asked } = input as { prompt: string } & Partial<Record<ImageToolOption, string>>;
-      const result = await generateImage({
-        ...options.defaults,
-        ...Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)),
-        model: def.model,
-        prompt,
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
+      let result: ImageResult;
+      try {
+        result = await generateImage({
+          ...options.defaults,
+          ...Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)),
+          model: def.model,
+          prompt,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        });
+      } catch (err) {
+        // A paid call that threw (for example over defaults.budget) still carries partial.usage.
+        const partial = (err as { partial?: { usage?: TokenUsage } } | undefined)?.partial;
+        const u = partial?.usage;
+        if (u && (u.totalTokens > 0 || u.inputTokens > 0 || u.outputTokens > 0 || u.cost?.totalCost !== undefined)) {
+          reportImageCall(ctx, u, undefined);
+        }
+        throw err;
+      }
       reportImageCall(ctx, result.usage, imagePriceSource(result)); // to the Agent running this call, if any
       const dir = path.resolve(options.dir ?? path.join(resolveHome(), "images"));
       const stem = slug(prompt);
