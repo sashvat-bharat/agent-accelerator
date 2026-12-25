@@ -21,6 +21,7 @@ import type {
   ProviderEmbeddingRequest,
   ProviderEmbeddingResult,
 } from "../types/embedding.ts";
+import type { TokenUsage } from "../types/core.ts";
 import { priceEmbeddingUsage } from "./pricing.ts";
 import { sumUsage } from "../image/pricing.ts";
 import { resolveEmbeddingRequest } from "./request.ts";
@@ -120,8 +121,9 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
 
   const started = Date.now();
   const spent = { usd: 0 };
-  // By request: each one that returned was paid for, also the one that crossed the budget.
+  // By request: each validated reply keeps its vectors; `paid` keeps usage even when checkVectors rejects a paid reply.
   const done: Array<ProviderEmbeddingResult | undefined> = new Array(chunks.length).fill(undefined);
+  const paid: Array<{ usage: TokenUsage } | undefined> = new Array(chunks.length).fill(undefined);
   const call = async (i: number): Promise<void> => {
     const chunk = chunks[i] ?? [];
     const body: ProviderEmbeddingRequest = {
@@ -141,12 +143,13 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
         }
       )
     );
-    checkVectors(res, chunk.length, def.model, def.provider);
     // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).
     if (res.usage.cost?.totalCost === undefined) {
       const cost = priceEmbeddingUsage(def, res.usage, { kinds: request.kinds });
       if (cost) res.usage = { ...res.usage, cost };
     }
+    paid[i] = { usage: res.usage };
+    checkVectors(res, chunk.length, def.model, def.provider);
     done[i] = res;
     spent.usd += res.usage.cost?.totalCost ?? 0;
     if (maxCost !== undefined && spent.usd > maxCost)
@@ -191,7 +194,7 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
             return v && finish(v);
           })
         ),
-        usage: sumUsage(results),
+        usage: sumUsage(paid.filter((u) => u !== undefined)),
       };
     } catch {
       // why: attaching the paid vectors is a courtesy and must never hide the real error

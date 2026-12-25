@@ -192,11 +192,15 @@ describe("generateDecision", () => {
     ];
     for (const [why, answers] of wrong) {
       fake("google", async () => reply({}, answers));
-      const err = (await generateDecision(base).catch((e) => e)) as ProviderError;
+      const err = (await generateDecision(base).catch((e) => e)) as ProviderError & {
+        partial: { answers: Record<string, unknown>; usage: { inputTokens: number } };
+      };
       expect(err).toBeInstanceOf(ProviderError);
       expect(err.retryable).toBe(false);
       expect(err.message).toContain(why);
       expect(err.message).toContain("returned an unusable decision reply");
+      expect(err.partial.usage.inputTokens).toBeGreaterThan(0);
+      expect(Object.keys(err.partial.answers).length).toBeGreaterThanOrEqual(2);
       patched.pop()!();
     }
   });

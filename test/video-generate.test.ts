@@ -170,12 +170,36 @@ describe("generateVideo: the result", () => {
 });
 
 describe("generateVideo: a video really came back", () => {
-  it("no bytes is a ProviderError that carries the model's words (a refusal), never a result", async () => {
-    install("google", () => result({ video: { bytes: new Uint8Array(0), mimeType: "video/mp4" }, text: "I cannot make that video." }));
+  it("no bytes is a ProviderError that carries the model's words, job/response id and priced usage", async () => {
+    install("google", () =>
+      result({
+        video: { bytes: new Uint8Array(0), mimeType: "video/mp4" },
+        text: "I cannot make that video.",
+        responseId: "v1_empty",
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, cost: { totalCost: 0.42 } },
+      })
+    );
     const err = await generateVideo({ model: OMNI, prompt: "x" }).catch((e) => e);
     expect(err).toBeInstanceOf(ProviderError);
     expect(err.message).toBe("[google/gemini-omni-1.2-flash] returned no video: I cannot make that video.");
     expect(err.retryable).toBe(false);
+    expect(err.jobId).toBe("v1_empty");
+    expect(err.partial.usage.cost).toEqual({ totalCost: 0.42 });
+
+    refreshOn();
+    await refreshOpenRouterVideoModels({ fetch: listFetch() });
+    install("openrouter", () =>
+      result({
+        provider: "openrouter",
+        jobId: "gen-vid-empty-1",
+        video: { bytes: new Uint8Array(0), mimeType: "video/mp4" },
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, cost: { totalCost: 1.5 } },
+      })
+    );
+    const orErr = await generateVideo({ model: "openrouter/google/veo-3.1", prompt: "x", duration: 4 }).catch((e) => e);
+    expect(orErr).toBeInstanceOf(ProviderError);
+    expect(orErr.jobId).toBe("gen-vid-empty-1");
+    expect(orErr.partial.usage.cost).toEqual({ totalCost: 1.5 });
   });
 });
 

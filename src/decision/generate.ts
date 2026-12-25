@@ -73,24 +73,33 @@ function completeAnswer(q: ResolvedDecisionQuestion, a: ProviderDecisionAnswer |
   return { type: "score", score: a.score, probabilities: probs, legend, confidence };
 }
 
-// Checks every answer of a reply (one per question, right type, usable numbers); an unusable reply is a non-retryable ProviderError that names the question; in: generateDecision, out: the completed answers by question name.
+// Checks every answer of a reply (one per question, right type, usable numbers); an unusable reply is a non-retryable ProviderError carrying every valid answer and the priced usage; in: generateDecision, out: the completed answers by question name.
 function checkAnswers(
   questions: Record<string, ResolvedDecisionQuestion>,
   res: ProviderDecisionResult,
   model: string,
-  provider: string
+  provider: string,
+  usage: DecisionResult["usage"]
 ): Record<string, DecisionAnswer> {
   const out: Record<string, DecisionAnswer> = {};
+  let firstError: string | undefined;
   for (const [name, q] of Object.entries(questions)) {
     const done = completeAnswer(q, res.answers?.[name]);
-    if (typeof done === "string")
-      throw new ProviderError(`[${model}] returned an unusable decision reply for "${name}": ${done}.`, {
+    if (typeof done === "string") {
+      firstError ??= `[${model}] returned an unusable decision reply for "${name}": ${done}.`;
+    } else {
+      out[name] = done;
+    }
+  }
+  if (firstError)
+    throw Object.assign(
+      new ProviderError(firstError, {
         provider,
         model,
         retryable: false,
-      });
-    out[name] = done;
-  }
+      }),
+      { partial: { answers: out, usage } }
+    );
   return out;
 }
 
@@ -154,13 +163,13 @@ export async function generateDecision(opts: DecisionOptions): Promise<DecisionR
     stop.abort();
     throw err;
   });
-  const answers = checkAnswers(request.questions, res, def.model, def.provider);
   // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).
   let usage = res.usage;
   if (usage.cost?.totalCost === undefined) {
     const cost = priceDecisionUsage(def, usage);
     if (cost) usage = { ...usage, cost };
   }
+  const answers = checkAnswers(request.questions, res, def.model, def.provider, usage);
   const spent = usage.cost?.totalCost ?? 0;
   if (maxCost !== undefined && spent > maxCost)
     throw Object.assign(

@@ -173,12 +173,22 @@ describe("generateImage: it fails clearly before anything is billed", () => {
 });
 
 describe("generateImage: limits, budget, abort", () => {
-  it("a call that yields no picture throws a ProviderError with the provider's reason", async () => {
-    fake("google", async () => reply(0, { text: "blocked by safety", finishReason: "content_filter" }));
+  it("a call that yields no picture throws a ProviderError with the provider's reason and paid usage", async () => {
+    fake("google", async () =>
+      reply(0, {
+        text: "blocked by safety",
+        finishReason: "content_filter",
+        usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30, cost: { totalCost: 0.05 } },
+      })
+    );
     const err = await generateImage({ model: NB, prompt: "x" }).catch((e) => e);
     expect(err).toBeInstanceOf(ProviderError);
     expect(err.message).toMatch(/returned no image: blocked by safety/);
     expect(err.retryable).toBe(false);
+    expect(err.partial).toEqual({
+      images: [],
+      usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30, cost: { totalCost: 0.05 } },
+    });
   });
 
   it("stops before sending when the estimate is over budget.maxCostUsd, and after when the reported cost is", async () => {
