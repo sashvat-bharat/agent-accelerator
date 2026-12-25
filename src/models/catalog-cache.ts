@@ -148,6 +148,7 @@ let metaLoaded = false;
 /** Shards read so far (`null` = looked for and not usable, so a missing file is not re-read on every lookup). */
 const shardCache = new Map<CatalogProvider, Record<string, SlimModel> | null>();
 let activeFromCache = false;
+let corruptShard = false;
 
 // A parsed meta.json that has the expected shape, else undefined; in: the loaders, out: CatalogMeta.
 function readMeta(): CatalogMeta | undefined {
@@ -163,6 +164,7 @@ function loadMeta(fromCache: boolean): void {
   activeFromCache = fromCache && activeMeta !== undefined;
   metaLoaded = true;
   loadedDir = getCacheDir();
+  corruptShard = false;
   shardCache.clear();
 }
 
@@ -177,6 +179,7 @@ onHomeChange(() => {
   loadedDir = undefined;
   activeMeta = undefined;
   activeFromCache = false;
+  corruptShard = false;
   shardCache.clear();
   notifyUpdateListeners();
 });
@@ -201,15 +204,27 @@ export function getShardModels(provider: string): Record<string, SlimModel> | un
   const key = provider as CatalogProvider;
   if (!shardCache.has(key)) {
     const raw = activeMeta ? readJsonFileSync(getCacheFilePath(key)) : null;
-    shardCache.set(key, isShard(raw, key) ? raw.models : null);
+    if (isShard(raw, key)) {
+      shardCache.set(key, raw.models);
+    } else {
+      shardCache.set(key, null);
+      if (activeMeta && (activeMeta.counts[key] ?? 0) > 0) {
+        corruptShard = true;
+        telemetryBus.emitWarning(
+          "catalog_shard_corrupt",
+          `[Agent Accelerator] Catalog shard for "${key}" is missing or damaged; marking catalog expired for refresh.`,
+          { provider: key, file: getCacheFilePath(key) }
+        );
+      }
+    }
   }
   return shardCache.get(key) ?? undefined;
 }
 
-/** Checks whether the active model catalog has expired based on its TTL. */
+/** Checks whether the active model catalog has expired based on its TTL or a damaged shard. */
 function isCatalogExpired(): boolean {
   ensureMetaLoaded();
-  if (!activeMeta) return true;
+  if (!activeMeta || corruptShard) return true;
   const age = Date.now() - activeMeta.fetchedAt;
   return age < 0 || age >= activeMeta.ttlMs;
 }
@@ -286,14 +301,23 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let freshData: Record<string, unknown>;
 
-  // A failed refresh keeps whatever is on disk (it may be newer than memory when another process refreshed) and says why in the status; in: every failure below, out: the status the call returns.
+  // A failed refresh keeps whatever is on disk (it may be newer than memory when another process refreshed), warns on the bus, and says why in the status; in: every failure below, out: the status the call returns.
   const fallbackToDiskCache = (why: string): CatalogStatus => {
     lastRefreshFailureAt = Date.now();
-    if (readMeta()) {
+    const hasDisk = readMeta() !== undefined;
+    if (hasDisk) {
       loadMeta(true);
       notifyUpdateListeners();
     }
-    return { ...getCatalogStatus(), error: why };
+    const status = getCatalogStatus();
+    telemetryBus.emitWarning(
+      "catalog_refresh_failed",
+      hasDisk || status.loaded
+        ? `[Agent Accelerator] Could not refresh the model catalog (${why}); keeping the cached copy.`
+        : `[Agent Accelerator] Could not refresh the model catalog (${why}), and no catalog is loaded; unknown model prices count as $0 toward maxCostUsd.`,
+      { error: why, loaded: status.loaded }
+    );
+    return { ...status, error: why };
   };
 
   try {
@@ -343,9 +367,14 @@ export async function refreshModelCatalog(options: RefreshCatalogOptions = {}): 
     clearTimeout(timer);
   }
 
-  lastRefreshFailureAt = 0;
   const shards = buildShards(freshData);
   freshData = undefined as never; // the 6 MB payload is not needed any more
+  const emptyProviders = CATALOG_PROVIDERS.filter((p) => Object.keys(shards[p].models).length === 0);
+  if (emptyProviders.length > 0) {
+    return fallbackToDiskCache(`the reply had no supported models for ${emptyProviders.join(", ")}`);
+  }
+  corruptShard = false;
+  lastRefreshFailureAt = 0;
   const meta: CatalogMeta = {
     version: 2,
     fetchedAt: Date.now(),
