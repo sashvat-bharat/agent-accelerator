@@ -948,7 +948,7 @@ function emitThinkingTrace(
   }
 }
 
-// Turns executed tool results into what goes into history: unwraps delegation envelopes, rolls each worker's usage into the run's total and budget (calling `onWorker` for each), and returns the sanitized results; in: both loops after a tool batch, out: the results for the context and `allSubagents`.
+// Turns executed tool results into what goes into history: unwraps delegation envelopes, rolls each worker's usage into the run's total (calling `onWorker` for each), and returns the sanitized results plus worker usages for post-append budget checks; in: both loops after a tool batch, out: the results for the context, `allSubagents`, and usages to check after recording tool results.
 function rollUpToolResults(
   results: ToolResultRecord[],
   config: AgentLoopConfig,
@@ -956,8 +956,9 @@ function rollUpToolResults(
   allSubagents: SubAgentExecutionMetadata[],
   onWorker?: (worker: SubAgentExecutionMetadata, toolCallId: string) => void,
   subagentTimings?: SubagentTimingRef[]
-): ToolResultRecord[] {
+): { sanitizedResults: ToolResultRecord[]; workerUsages: TokenUsage[] } {
   const sanitizedResults: ToolResultRecord[] = [];
+  const workerUsages: TokenUsage[] = [];
   for (const r of results) {
     const { sanitized, metas, background } = sanitizeToolResult(r);
     if (background?.status === "running") {
@@ -979,7 +980,7 @@ function rollUpToolResults(
           s.usage.cost = computeCostFromPricing(s.usage, subagentSpec);
         }
         accumulateUsage(accumulated, s.usage, subagentSpec);
-        config.enforceBudget?.(s.usage);
+        workerUsages.push(s.usage);
         onWorker?.(s, r.id);
         if (background?.status !== "running") {
           const endedAt = Date.now();
@@ -1005,7 +1006,7 @@ function rollUpToolResults(
     }
     sanitizedResults.push(sanitized);
   }
-  return sanitizedResults;
+  return { sanitizedResults, workerUsages };
 }
 
 /**
@@ -1492,7 +1493,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
       previousToolCallFingerprints = guarded.fingerprints;
 
       // Process results and extract any sub-agent execution metadata
-      const sanitizedResults = rollUpToolResults(
+      const { sanitizedResults, workerUsages } = rollUpToolResults(
         results,
         config,
         accumulatedUsage,
@@ -1504,8 +1505,10 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
         if (r.timing) turnDraft.tools.push(r.timing);
       }
 
+      // Record tool results in history and partial state BEFORE enforcing worker budgets.
       allToolResults.push(...sanitizedResults);
       context.addToolResults(sanitizedResults);
+      for (const u of workerUsages) config.enforceBudget?.(u);
       checkTokenLimit(accumulatedUsage, limits.maxTotalTokens, used?.totalTokens);
       // Results are stored BEFORE the cancellation check so an abort
       // never drops executed tool work from history.
@@ -2027,7 +2030,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         const results = guarded.results;
         previousToolCallFingerprints = guarded.fingerprints;
 
-        const sanitizedResults = rollUpToolResults(
+        const { sanitizedResults, workerUsages } = rollUpToolResults(
           results,
           config,
           accumulatedUsage,
@@ -2052,9 +2055,10 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
           // why: stream push never throws, but guard anyway to protect the loop.
         }
 
-        // Store tool results BEFORE the cancellation check.
+        // Store tool results BEFORE enforcing worker budgets or cancellation.
         allToolResults.push(...sanitizedResults);
         context.addToolResults(sanitizedResults);
+        for (const u of workerUsages) config.enforceBudget?.(u);
         checkTokenLimit(accumulatedUsage, streamLimits.maxTotalTokens); // workers' tokens count too, before another paid turn
         throwIfCancelled({ usage: accumulatedUsage, turns, text: turnResponse.text });
         emitTurn(runOptions, {
