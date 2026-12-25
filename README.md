@@ -25,7 +25,7 @@ console.log(res.usage); // tokens and cost
 ## What you get
 
 - **One interface for every provider.** Write the model as `provider/model`. Provider differences stay inside the SDK.
-- **Tools** that the model can call, with checked arguments, retries, approval and hooks. A slow one can run in the background (`background: true`) while the conversation goes on.
+- **Tools** that the model can call, with checked arguments, retries, approval and hooks. A slow one can run in the background (`background: true`), or let the model choose per call (`background: "auto"`), while the conversation goes on.
 - **Streaming and steering**, so you can change what a busy agent is doing.
 - **Helper agents in the background**, fixed or dynamic, that stay responsive to mid-run `steer` redirects, keep prompt-cache prefixes intact, auto-wake the parent (`onWake`) when settled, and survive crashes, plus **scheduled actions** that run later.
 - **Saved sessions & full timing traces** (`<session>/background/` + `agent.timings()`) tracking setup, hooks, waits, thinking, output, tool attempts, and sub-agents across restarts, plus `res.timing.work`, the whole time of a task ("worked for 10 min 40 s") even when background sub-agents did most of it.

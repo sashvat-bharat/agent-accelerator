@@ -1311,7 +1311,7 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
     : userSignal;
 
   try {
-    const standardTools = toStandardToolDeclarations(tools);
+    const standardTools = toStandardToolDeclarations(tools, { offerAutoBackground: Boolean(config.background) });
 
     if (config.resume) {
       const finished = await finishInterruptedTools(config);
@@ -1735,7 +1735,7 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
       const wireModel = adapterModelId(provider.id, modelId);
       const maxTurns = streamLimits.maxTurns;
 
-      const standardTools = toStandardToolDeclarations(tools);
+      const standardTools = toStandardToolDeclarations(tools, { offerAutoBackground: Boolean(config.background) });
       // Structured outputs: normalize once for the whole stream run.
       let streamOutputRaw: unknown;
       let streamOutputSpec: import("../types/model.ts").StructuredOutputSpec | undefined;

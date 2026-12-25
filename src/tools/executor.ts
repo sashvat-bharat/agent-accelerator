@@ -17,7 +17,7 @@ import { isTruncatedArguments } from "../types/tool.ts";
 import { telemetryBus } from "../telemetry.ts";
 import type { ToolLogWriter } from "../session/tool-log.ts";
 import type { AgentHooks } from "../types/agent.ts";
-import { TOOL_IDENTITY } from "./tool.ts";
+import { BACKGROUND_ARG, TOOL_IDENTITY } from "./tool.ts";
 import { validateJsonSchema, zodToJsonSchema } from "./schema.ts";
 import { isTimerDelay } from "../utils/timer.ts";
 
@@ -1261,11 +1261,24 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
 
   // Runs one call and reports its result at once; a throwing observer must not fail the run.
   const runAndReport = async (call: ToolCallRecord): Promise<ToolResultRecord> => {
-    const resolved = background ? resolveTool(tools, call.name) : undefined;
-    const result =
-      background && resolved?.definition?.background === true
-        ? await startInBackground(call, background, resolved.name)
-        : await finishCall(call, signal);
+    const resolved = resolveTool(tools, call.name);
+    let activeCall = call;
+    let autoBackground = false;
+    if (resolved?.definition?.background === "auto") {
+      const args = call.arguments;
+      if (args && typeof args === "object" && !Array.isArray(args) && Object.hasOwn(args, BACKGROUND_ARG)) {
+        const record = args as Record<string, unknown>;
+        autoBackground = record[BACKGROUND_ARG] === true;
+        const { [BACKGROUND_ARG]: _ignored, ...rest } = record;
+        activeCall = { ...call, arguments: rest };
+      }
+    }
+    const useBackground =
+      background &&
+      (resolved?.definition?.background === true || (resolved?.definition?.background === "auto" && autoBackground));
+    const result = useBackground
+      ? await startInBackground(activeCall, background, resolved.name)
+      : await finishCall(activeCall, signal);
     try {
       onResult?.(result);
     } catch {

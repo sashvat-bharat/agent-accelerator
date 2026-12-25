@@ -86,11 +86,13 @@ export interface ToolDefinition<TInput = any, TOutput = any> {
    */
   replay?: "safe";
   /**
-   * Run the call in the background: once its arguments and `beforeTool` pass, the model is told it started and the
-   * run goes on; the result arrives later, the way a sub-agent's answer does (`onWake`). Its `ctx.signal` belongs to
-   * the call, not the run. An Agent that cannot receive it later (a scheduled run) runs the tool as usual.
+   * Run the call in the background: `true` always detaches (once arguments and `beforeTool` pass, the model is told it
+   * started and the run goes on; the result arrives later via `onWake`). `"auto"` adds an optional boolean
+   * `run_in_background` field to the schema so the model chooses per call (omitted or `false` runs normally); the field
+   * is removed before validation, `beforeTool` and `execute`. Its `ctx.signal` belongs to the call, not the run. An
+   * Agent that cannot receive results later (a scheduled run) does not offer the field and runs the tool as usual.
    */
-  background?: boolean;
+  background?: boolean | "auto";
   /**
    * Maximum characters of a string tool result kept for model context.
    * Longer strings are truncated with a `[Truncated: ...]` marker.

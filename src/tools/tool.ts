@@ -14,6 +14,25 @@ export const TOOL_NAME_PATTERN: RegExp = /^[a-zA-Z0-9_-]{1,64}$/;
 /** Marks every copy of one `tool()` definition as the same tool (object spreads keep it), so its `maxConcurrency` holds across agents and worker copies. @internal */
 export const TOOL_IDENTITY: unique symbol = Symbol("agent-accelerator.tool");
 
+/** Parameter name injected on `background: "auto"` tools so the model can opt into background execution per call. @internal */
+export const BACKGROUND_ARG = "run_in_background";
+
+const BACKGROUND_ARG_SCHEMA = {
+  type: "boolean",
+  description:
+    "Set to true to run this tool in the background and receive its result when ready; omit or set to false to wait for the result now.",
+};
+
+// Ensures a `background: "auto"` tool does not already define `run_in_background` in its own schema; in: tool() and toStandardToolDeclarations, out: throws ConfigError on conflict.
+function assertNoBackgroundArgCollision(name: string, schema: Record<string, unknown>): void {
+  const props = schema["properties"];
+  if (props && typeof props === "object" && !Array.isArray(props) && Object.hasOwn(props, BACKGROUND_ARG)) {
+    throw new ConfigError(
+      `[Agent Accelerator] Tool "${name}" sets background: "auto", which reserves the parameter "${BACKGROUND_ARG}". Rename that parameter or use background: true instead.`
+    );
+  }
+}
+
 /**
  * Throws `ConfigError` when `name` is not a valid tool name.
  *
@@ -58,8 +77,8 @@ export interface CreateToolOptions<TInput = any, TOutput = any> {
    * `true` for idempotent tools, `false` otherwise. Honored by repeat guards.
    */
   repeatable?: boolean;
-  /** Run the call in the background and deliver its result later (see `ToolDefinition.background`). */
-  background?: boolean;
+  /** Run the call in the background (`true` = always, `"auto"` = model chooses per call via `run_in_background`). */
+  background?: boolean | "auto";
   /**
    * After a crash, `"safe"` lets a call that was cut off before its result was saved be run again on resume. Without it
    * (and without `idempotent: true`) the call is not run again: the model gets an "interrupted" result instead.
@@ -109,6 +128,14 @@ export function tool<TInput = any, TOutput = any>(
 ): ToolDefinition<TInput, TOutput> {
   // A record key used as the name is checked when the Agent is created (normalizeToolMap).
   if (options.name !== undefined) assertValidToolName(options.name);
+  if (options.background === "auto") {
+    const label = options.name ?? "unnamed_tool";
+    const schema =
+      options.parameters ?? (options.input ? zodToJsonSchema(options.input, `tool "${label}"`) : undefined);
+    if (schema && typeof schema === "object" && !Array.isArray(schema)) {
+      assertNoBackgroundArgCollision(label, schema as Record<string, unknown>);
+    }
+  }
   // ToolDefinition (src/types/tool.ts) carries the policies as typed optionals; the executor enforces them.
   return {
     name: options.name,
@@ -136,7 +163,8 @@ export function tool<TInput = any, TOutput = any>(
  * @example `const declarations = toStandardToolDeclarations({ getStatus });`
  */
 export function toStandardToolDeclarations(
-  tools: Record<string, ToolDefinition> | ToolDefinition[] | undefined
+  tools: Record<string, ToolDefinition> | ToolDefinition[] | undefined,
+  opts?: { offerAutoBackground?: boolean }
 ): StandardToolDeclaration[] {
   if (!tools) return [];
 
@@ -149,14 +177,34 @@ export function toStandardToolDeclarations(
 
   return list.map((t) => {
     const name = t.name ?? "unnamed_tool";
-    const schema =
+    let schema =
       t.parameters ?? (t.input ? zodToJsonSchema(t.input, `tool "${name}"`) : { type: "object", properties: {} });
+    let strict = t.strict;
+
+    if (t.background === "auto") {
+      assertNoBackgroundArgCollision(name, schema);
+      if (opts?.offerAutoBackground !== false) {
+        const existingProps =
+          schema["properties"] && typeof schema["properties"] === "object" && !Array.isArray(schema["properties"])
+            ? (schema["properties"] as Record<string, unknown>)
+            : {};
+        schema = {
+          ...schema,
+          properties: {
+            ...existingProps,
+            [BACKGROUND_ARG]: BACKGROUND_ARG_SCHEMA,
+          },
+        };
+        // Optional injected field is incompatible with strict-mode schemas that require every property in `required`.
+        if (strict === true) strict = undefined;
+      }
+    }
 
     return {
       name,
       description: t.description,
       parameters: schema,
-      ...(t.strict !== undefined ? { strict: t.strict } : {}),
+      ...(strict !== undefined ? { strict } : {}),
     };
   });
 }
