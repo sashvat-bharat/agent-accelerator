@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { lockFolder, writeFileDurable } from "../src/utils/durable.ts";
+import { beatHeldLocks, lockFolder, ownsFolderLock, unlockFolder, writeFileDurable } from "../src/utils/durable.ts";
 import { Agent } from "../src/agent/agent.ts";
 import { ConfigError } from "../src/types/errors.ts";
 import { listScheduledActions, resetSchedulers } from "../src/scheduler/scheduler.ts";
@@ -110,6 +110,20 @@ describe("lockFolder", () => {
     fs.writeFileSync(path.join(dir, `a.json.tmp-${process.pid}-0badc0de`), "half");
     lockFolder(dir);
     expect(fs.readdirSync(dir).sort()).toEqual([".lock", "a.json"]);
+  });
+
+  it("checks lock ownership token in heartbeat, ownsFolderLock and unlockFolder so a displaced owner never deletes the new lock", () => {
+    const dir = tmp();
+    const lockFile = path.join(dir, ".lock");
+    lockFolder(dir);
+    expect(ownsFolderLock(dir)).toBe(true);
+    const displaced = JSON.stringify({ pid: process.pid, host: os.hostname(), token: "new-owner-token", startedAt: "now" });
+    fs.writeFileSync(lockFile, displaced);
+    expect(ownsFolderLock(dir)).toBe(false);
+    beatHeldLocks(); // drops the lost lock instead of touching the new owner's file
+    unlockFolder(dir);
+    expect(fs.existsSync(lockFile)).toBe(true);
+    expect(fs.readFileSync(lockFile, "utf8")).toBe(displaced);
   });
 });
 
