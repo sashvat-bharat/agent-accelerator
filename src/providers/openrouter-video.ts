@@ -40,6 +40,7 @@ import {
 } from "./shared.ts";
 import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenRouterHttpError } from "./openrouter-image.ts";
+import { DEFAULT_BASE_URLS } from "./base-urls.ts";
 
 /** The wait for a job when the call sets no deadline. */
 const NO_DEADLINE_MS = 24 * 60 * 60 * 1000;
@@ -234,10 +235,10 @@ async function finishJob(
     },
   });
 
-  // The file: the key-protected link (the key goes only to OpenRouter's own host), else the signed link, which needs no key.
+  // The file: the key-protected link (rewritten to a configured proxy base URL; the key goes only to that origin), else the signed link, which needs no key.
   const origin = new URL(c.baseUrl).origin;
   const fileTarget = done.unsigned_urls?.[0]
-    ? { url: new URL(done.unsigned_urls[0], origin).toString(), signed: false }
+    ? { url: resolveUnsignedFileUrl(done.unsigned_urls[0], c.baseUrl), signed: false }
     : done.urls?.[0]
       ? { url: done.urls[0], signed: true }
       : undefined;
@@ -350,6 +351,19 @@ export async function openrouterResumeVideo(
     body: null,
   };
   return finishJob(c, modelId, request.jobId, request, started, rawRequest);
+}
+
+// Resolves an OpenRouter `unsigned_urls` link against `baseUrl`, rewriting OpenRouter API file links to the configured proxy base URL; in: finishJob, out: the download URL.
+function resolveUnsignedFileUrl(raw: string, baseUrl: string): string {
+  const base = new URL(baseUrl);
+  const def = new URL(DEFAULT_BASE_URLS.openrouter);
+  const defaultPath = def.pathname.replace(/\/+$/, "");
+  const resolved = new URL(raw, base.origin);
+  if (resolved.origin === def.origin && resolved.pathname.startsWith(`${defaultPath}/`)) {
+    const suffix = resolved.pathname.slice(defaultPath.length);
+    return `${base.origin}${base.pathname.replace(/\/+$/, "")}${suffix}${resolved.search}${resolved.hash}`;
+  }
+  return resolved.toString();
 }
 
 // Keeps only `User-Agent` when downloading a video file from a host other than the configured base URL's origin; in: finishJob, out: minimal headers.

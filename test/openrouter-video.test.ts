@@ -103,6 +103,26 @@ describe("OpenRouter video: submit, poll, download", () => {
     expect(m.calls[2]!.headers).toEqual({ "user-agent": "Custom/1.0" });
   });
 
+  it("rewrites absolute OpenRouter API file links through a configured proxy baseUrl and sends the key", async () => {
+    const proxyBase = "https://proxy.test/or/v1";
+    const absoluteFile = `https://openrouter.ai/api/v1/videos/${JOB}/content?index=0`;
+    const m = recordingFetch(
+      jsonAnswer({ id: JOB, status: "pending" }, 202),
+      job("completed", { unsigned_urls: [absoluteFile], usage: { cost: 1.2 } }),
+      file
+    );
+    const r = await generateVideo({ ...base, baseUrl: proxyBase, prompt: "p", duration: 4, fetch: m.fn });
+    expect(m.calls[2]!.url).toBe(`${proxyBase}/videos/${JOB}/content?index=0`);
+    expect(m.calls[2]!.headers["authorization"]).toBe("Bearer KEY");
+    expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+
+    const { resumeVideo } = await import("../src/video/resume.ts");
+    const m2 = recordingFetch(job("completed", { unsigned_urls: [absoluteFile], usage: { cost: 1.2 } }), file);
+    await resumeVideo({ model: VEO, jobId: JOB, apiKey: "KEY", baseUrl: proxyBase, fetch: m2.fn, pollIntervalMs: 1 });
+    expect(m2.calls[1]!.url).toBe(`${proxyBase}/videos/${JOB}/content?index=0`);
+    expect(m2.calls[1]!.headers["authorization"]).toBe("Bearer KEY");
+  });
+
   it("duration 'auto' is sent as -1 on a model that can choose", async () => {
     const auto = real.data.find((x: any) => x.supported_durations?.includes(-1));
     if (!auto) return;
