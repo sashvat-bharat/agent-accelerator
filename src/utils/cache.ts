@@ -74,7 +74,8 @@ function decodeQueryPart(part: string): string {
  * a key. Everything else is kept as written.
  */
 export function redactUrlSecrets(url: string): string {
-  const out = url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#@\s]+@/, "$1[REDACTED]@");
+  // Match greedily up to the last `@` before `/`, `?`, `#` or whitespace so passwords containing `@` are fully hidden.
+  const out = url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#\s]+@/, "$1[REDACTED]@");
   const q = out.indexOf("?");
   if (q < 0) return out;
   const hash = out.indexOf("#", q);

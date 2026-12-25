@@ -6,6 +6,7 @@ import { isBrowserRuntime } from "./headers.ts";
 import { SecurityPolicyError } from "../types/errors.ts";
 import { looksLikeBase64 } from "./base64.ts";
 import { MEDIA_INPUT_LIMIT } from "./body.ts";
+import { redactUrlSecrets } from "./cache.ts";
 
 /**
  * True when a media string would be read from the local filesystem
@@ -25,7 +26,7 @@ const MAX_REDIRECTS = 5;
 export class RemoteFetchError extends SecurityPolicyError {
   readonly reason: "blocked" | "too_large";
   constructor(reason: "blocked" | "too_large", message: string, url?: string) {
-    super(message, url ? { url } : undefined);
+    super(message, url ? { url: redactUrlSecrets(url) } : undefined);
     this.name = "RemoteFetchError";
     this.reason = reason;
   }
