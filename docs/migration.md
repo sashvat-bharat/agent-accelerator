@@ -2,6 +2,44 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.1
+
+1.8.1 adds per-call background choice for tools (`background: "auto"`) and fixes the next batch of issues from the full review across OpenAI-compatible and OpenRouter replies, session persistence, scheduler locking, audio pricing, tool execution, and settings files. No public name is removed or renamed.
+
+A few changes show in a running program. Check these before you upgrade:
+
+- **New option:** `tool({ background: "auto" })` adds an optional boolean `run_in_background` parameter to the tool schema (omitted on runs that cannot deliver later) and strips it before validation, `beforeTool`, and `execute`. Omitting it or passing `false` runs normally; passing `true` runs in the background. A tool with `background: "auto"` cannot define its own `run_in_background` parameter.
+- A timed-out tool whose previous attempt is still running is no longer retried while that attempt is live, and a waiter for a `maxConcurrency` slot times out after `timeoutMs`.
+- An idempotent tool now retries its own network `ETIMEDOUT` errors (`toolTimeout` controls the default no-retry rule for `timeoutMs`).
+- `maxResultChars` now caps thrown/redacted error messages, `ctx.stop()` reasons, `beforeTool` block reasons, and `afterTool` replacements, and schema error details cap at 2,000 characters.
+- Plain JSON Schema tool inputs are now validated before `execute()`.
+- Stalled scheduled runs whose `cookStartedAt` was replaced by another run are dropped instead of delivered alongside the new run, and live same-host scheduler owners are no longer recovered merely because their heartbeat paused past 60 s.
+- `loadSessionDir()` now throws `SessionLoadError` for non-`ENOENT` read errors instead of returning `null`.
+- Saving `configs.json` with an unsupported format `version` throws a `ConfigError` instead of overwriting it.
+
+All the changes:
+
+- OpenAI-compatible Chat Completions whole and streamed replies now read `text` and `thinking` parts from array `content` (as Mistral reasoning models send), without duplicating `reasoning_details` or `reasoning_content`.
+- OpenRouter streamed `reasoning_details` chunks now merge only when consecutive with matching slot and type, and encrypted blocks with different `id`s never merge.
+- OpenAI-compatible adapters now save `reasoning_content` as `providerSteps` and resend it on tool-call turns after the last user message for the same provider (DeepSeek thinking mode).
+- `SessionJournal.snapshot()` now writes non-empty `pending` and `tools` directly into `session.json` so a crash before rewriting `journal.ndjson` never drops them.
+- `SessionTelemetry.formatBar()` now computes context share from the current turn's `inputTokens + outputTokens` instead of summing all turns and cache reads.
+- Scheduler `liveOwner()` now compares hostname alongside `pid` (preventing containers running as pid 1 from recovering each other's live runs).
+- Scheduler `liveOwner()` keeps live same-host owners alive past 60 s of heartbeat pause, `finish()` drops stalled results overtaken by a new run, `recoverCooking()` re-checks `cookStartedAt` and `lastRun.file` under the mutex, and `markMissed()` guards `cookStartedAt`.
+- Scheduler `byCreation()` coerces `createdAt` and `id` with `String(... ?? "")` so one hand-edited numeric `createdAt` cannot stop all actions.
+- Session loading skips non-object `runs` and stops cleanly on non-object journal lines, throws `SessionLoadError` on non-`ENOENT` read errors, and quarantines damaged journals to `*.corrupt-<ts>` before overwriting.
+- Google `mapUsage()` reads `input_tokens_by_modality` into `usage.inputDetails`, and `priceUsage()` bills `inputDetails.audioTokens` as a subset of fresh input at the audio input rate inside `inputCost`.
+- `src/index.ts` now exports the public all-optional `AgentRunLimits` interface from `src/types/agent.ts`.
+- Tool retries never overlap a still-running timed-out attempt, and `err.toolTimeout` replaces `err.code === "ETIMEDOUT"` for the default no-retry-on-timeout rule.
+- `maxResultChars` applies across thrown/redacted errors, `ctx.stop()`, `beforeTool` blocks, and `afterTool` replacements; schema validation details cap at 2,000 chars.
+- `scrubErrors()` sanitizes every string inside error-shaped values (not only `message`); `toJsonSafe()` honors `toJSON()`, formats `URL` and `RegExp`, and converts invalid `Date` to `null`.
+- `zodToJsonSchema()` and `stripSchemaForGoogle()` resolve local `$ref` definitions on plain JSON Schemas before `$defs`/`definitions` are stripped.
+- `validateJsonSchema()` validates plain JSON Schema tool inputs (including hook-rewritten arguments) before `execute()`.
+- `maxConcurrency` semaphores are keyed by `(identity, limit)`, acquired before the global batch slot, and bounded by `timeoutMs`.
+- Zod tool input validation now uses `await safeParseAsync()` when available, supporting async `refine()` and `transform()`.
+- Unsupported-version `configs.json` files are left untouched and never overwritten; `configs.json.bak` refreshes on save so corrupt hand edits restore the latest saved version; catalog `meta.json` loads lazily on first use instead of at module import.
+- New: `tool({ background: "auto" })` lets the model choose per call via an optional boolean `run_in_background` parameter.
+
 ## Upgrading to 1.8.0
 
 1.8.0 adds background tools and fixes more bugs, most of them about what reaches the model: server-side chains, reasoning, inputs a model cannot read and half answers. No name is removed or renamed.
