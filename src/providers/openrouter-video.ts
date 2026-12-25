@@ -247,7 +247,7 @@ async function finishJob(
       jobId
     );
   const sendKey = !fileTarget.signed && new URL(fileTarget.url).origin === origin;
-  const fileHeaders = sendKey ? c.getHeaders : redactedNone(c.getHeaders);
+  const fileHeaders = sendKey ? c.getHeaders : foreignFileHeaders(c.getHeaders);
   const file = await c
     .attempt(() =>
       c.call(fileTarget.url, { method: "GET", headers: fileHeaders }, "The OpenRouter video download", async (res) => {
@@ -352,9 +352,11 @@ export async function openrouterResumeVideo(
   return finishJob(c, modelId, request.jobId, request, started, rawRequest);
 }
 
-// The headers without any credential, for a download from a host that is not OpenRouter's; in: the file step, out: a copy.
-function redactedNone(h: Record<string, string>): Record<string, string> {
-  const out = { ...h };
-  for (const k of Object.keys(out)) if (k.toLowerCase() === "authorization") delete out[k];
+// Keeps only `User-Agent` when downloading a video file from a host other than the configured base URL's origin; in: finishJob, out: minimal headers.
+function foreignFileHeaders(h: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) {
+    if (k.toLowerCase() === "user-agent") out[k] = v;
+  }
   return out;
 }

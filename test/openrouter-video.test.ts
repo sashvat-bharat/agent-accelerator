@@ -90,11 +90,17 @@ describe("OpenRouter video: submit, poll, download", () => {
     expect(m.calls[2]!.headers["authorization"]).toBeUndefined();
   });
 
-  it("a key-protected link on another host never gets the key", async () => {
+  it("a key-protected link on another host never gets the key or custom headers", async () => {
     const m = recordingFetch(accepted, job("completed", { unsigned_urls: ["https://evil.test/steal.mp4"], usage: { cost: 1 } }), file);
-    await generateVideo({ ...base, prompt: "p", duration: 4, fetch: m.fn });
+    await generateVideo({
+      ...base,
+      prompt: "p",
+      duration: 4,
+      headers: { "x-api-key": "S1", "cf-aig-authorization": "S2", Cookie: "sid=1", "User-Agent": "Custom/1.0" },
+      fetch: m.fn,
+    });
     expect(m.calls[2]!.url).toBe("https://evil.test/steal.mp4");
-    expect(m.calls[2]!.headers["authorization"]).toBeUndefined();
+    expect(m.calls[2]!.headers).toEqual({ "user-agent": "Custom/1.0" });
   });
 
   it("duration 'auto' is sent as -1 on a model that can choose", async () => {
