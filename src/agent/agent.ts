@@ -2118,7 +2118,7 @@ export class Agent {
     this.toolTasks.start(call, this.sessionId, { done, cancel }, record.id);
   }
 
-  // Closes the saved tasks a named session started before a restart: that session lived in memory, so their results have nowhere to go; in: the constructor only (nothing runs yet), out: cancelled task records.
+  // Closes saved tasks that cannot resume after a restart: named-session tasks are cancelled, and non-wake running tasks are marked failed; in: the constructor only (nothing runs yet), out: updated task records.
   private dropNamedSessionTasks(): void {
     if (this.parentSessionId !== undefined) return;
     const store = this.backgroundTaskStore();
@@ -2126,6 +2126,12 @@ export class Agent {
     for (const record of [...store.listUndelivered(), ...store.listActive()]) {
       if (!this.isOwnTask(record)) {
         store.markCancelled(record.id, { error: "its named session was gone after a restart" });
+      } else if (record.status === "running" && record.wake !== true) {
+        try {
+          store.markFailed(record.id, "Interrupted by restart (wake was not enabled).");
+        } catch {
+          // why: a concurrently updated or unreadable record must not block startup.
+        }
       }
     }
   }
