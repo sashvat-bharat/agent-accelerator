@@ -12,6 +12,8 @@ From 1.0.0 the SDK follows [semantic versioning](https://semver.org): `MAJOR.MIN
 
 Nothing is ever marked deprecated: a name is either supported, or it is removed in a major release.
 
+> **Known exception (`1.5.0`):** `1.5.0` changed `agent.workers.spawn()` and `agent.workers.message()` from returning `Promise<WorkerReply>` to returning `Promise<WorkerLaunch>`, and sub-agent tools stopped blocking until completion. See [Upgrading to 1.5.0](migration.md#upgrading-to-150).
+
 ## What the promise covers
 
 - **Every name you import from `"agent-accelerator"`**, with its type, its options and the behaviour these docs describe. The package entry is the whole public API.

@@ -148,7 +148,7 @@ A few fixes change what a program sees. Check these before you upgrade:
 
 ## Upgrading to 1.5.0
 
-1.5.0 is an additive feature release under `1.x` semantic versioning ([Versioning](versioning.md)). No options or public names were removed, while sub-agent orchestration and session diagnostics gained two major capabilities:
+1.5.0 introduced a **breaking behavior change** in sub-agent orchestration (it was not purely additive): `agent.workers.spawn()` and `agent.workers.message()` changed from returning `Promise<WorkerReply>` to returning `Promise<WorkerLaunch>`, and sub-agent tools stopped waiting for completion. Code written for `1.0.0`–`1.4.x` that awaits a reply directly from `spawn()`, `message()`, or a sub-agent tool must be updated. No options or public names were removed:
 
 - **Non-blocking background sub-agents with mid-run steering and automatic idle wake-up.**
   - Both fixed (`subagents: [...]`) and dynamic (`subagents` tool / `agent.workers`) sub-agents now launch asynchronously in the background by default and return a launch confirmation (`[worker <id>] started in background (task <taskId>).`) so user conversation with the main agent never blocks.
