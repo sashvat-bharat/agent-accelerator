@@ -26,6 +26,8 @@ interface UserFile {
   sub_agent_model?: string;
   /** Raw setting values by key; unknown keys are kept here so the file is rewritten without losing them. */
   settings: Record<string, unknown>;
+  /** True when the file on disk uses a different format version (must not be replaced or overwritten). */
+  unsupportedVersion?: boolean;
 }
 
 /** Path of the file in a home folder. */
@@ -63,9 +65,22 @@ function parse(text: string): UserFile | "invalid" | "version" {
   return file;
 }
 
-// Reads the file of one home; a damaged file is renamed `*.corrupt-<ts>` and its `.bak` (the last good version) used when valid; never throws; in: currentUserFile and saveUserFile, out: the parsed file (empty when there is none).
+// Reads the file of one home; a newer/unsupported version is left untouched (no backup restore); a damaged file is renamed `*.corrupt-<ts>` and its `.bak` (the last good version) used when valid; never throws; in: currentUserFile and saveUserFile, out: the parsed file (empty when there is none).
 function readUserFile(home: string): UserFile {
   const file = configsPath(home);
+  try {
+    const primary = fs.readFileSync(file, "utf8");
+    if (parse(primary) === "version") {
+      warnOnce(
+        "config.file_invalid",
+        `${file} has an unsupported version and is ignored (this release reads version ${CONFIGS_VERSION}).`,
+        { file, reason: "version" }
+      );
+      return { settings: {}, unsupportedVersion: true };
+    }
+  } catch {
+    // why: missing or unreadable primary file falls through to readWithBackup below.
+  }
   const read = readWithBackup(file, (t) => typeof parse(t) === "object");
   if (!read) return { settings: {} };
   const parsed = parse(read.text);
@@ -92,18 +107,18 @@ function readUserFile(home: string): UserFile {
       `${file} has an unsupported version and is ignored (this release reads version ${CONFIGS_VERSION}).`,
       { file, reason: "version" }
     );
-  } else {
-    try {
-      fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-    } catch {
-      // why: the file is ignored either way.
-    }
-    warnOnce(
-      "config.file_invalid",
-      `${file} is not valid JSON and is ignored (kept as ${path.basename(file)}.corrupt-<time>).`,
-      { file, reason: "invalid" }
-    );
+    return { settings: {}, unsupportedVersion: true };
   }
+  try {
+    fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+  } catch {
+    // why: the file is ignored either way.
+  }
+  warnOnce(
+    "config.file_invalid",
+    `${file} is not valid JSON and is ignored (kept as ${path.basename(file)}.corrupt-<time>).`,
+    { file, reason: "invalid" }
+  );
   return { settings: {} };
 }
 
@@ -140,13 +155,21 @@ export function saveUserFile(change: (file: UserFile) => void, home?: string): U
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const next = withFileMutex(path.join(dir, ".configs.mutex"), () => {
       const fresh = readUserFile(dir);
+      if (fresh.unsupportedVersion) {
+        throw new ConfigError(
+          `[Agent Accelerator] Cannot overwrite ${target}: it uses an unsupported format version (this release reads version ${CONFIGS_VERSION}).`
+        );
+      }
       const copy: UserFile = { ...fresh, settings: { ...fresh.settings } };
       change(copy);
       const body: Record<string, unknown> = { version: CONFIGS_VERSION };
       if (copy.model) body["model"] = copy.model;
       if (copy.sub_agent_model) body["sub_agent_model"] = copy.sub_agent_model;
       Object.assign(body, copy.settings);
-      writeFileDurable(target, JSON.stringify(body, null, 2) + "\n");
+      const text = JSON.stringify(body, null, 2) + "\n";
+      writeFileDurable(target, text);
+      // Keep `.bak` equal to the latest saved version so a later corrupt hand edit restores it instead of an older save.
+      writeFileDurable(`${target}.bak`, text, { backup: false });
       return copy;
     });
     return remember(dir, next);

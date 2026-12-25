@@ -130,23 +130,27 @@ describe("configs.json", () => {
     expect(written().concurrency).toEqual({ max_requests: 2 });
   });
 
-  test("a damaged file is restored from its backup", () => {
+  test("a damaged file is restored from its backup (the latest saved version)", () => {
     setConfig("concurrency", { max_requests: 2 });
-    setConfig("catalog_refresh", "on"); // the previous version is now configs.json.bak
+    setConfig("catalog_refresh", "on"); // both settings are now in configs.json.bak too
     fs.writeFileSync(file(), "garbage");
     restart();
     expect(getSetting("concurrency")).toEqual({ max_requests: 2 });
+    expect(getSetting("catalog_refresh")).toBe("on");
     expect(codes()).toContain("config.file_restored");
     expect(written().version).toBe(1); // the good text is back in place
   });
 
-  test("a file of another version is ignored", () => {
-    fs.mkdirSync(home, { recursive: true });
-    fs.writeFileSync(file(), JSON.stringify({ version: 2, concurrency: { max_requests: 9 } }));
+  test("a file of another version is ignored, not replaced by its backup, and never overwritten", () => {
+    setConfig("concurrency", { max_requests: 2 }); // creates configs.json.bak
+    const future = JSON.stringify({ version: 2, concurrency: { max_requests: 9 } });
+    fs.writeFileSync(file(), future);
     restart(); // a restart: the file is read again
     expect(getSetting("concurrency")).toBeUndefined();
     expect(events.find((e) => e.code === "config.file_invalid")?.data.reason).toBe("version");
-    expect(fs.existsSync(file())).toBe(true); // not renamed: it is a newer format, not damage
+    expect(fs.readFileSync(file(), "utf8")).toBe(future); // not renamed and not replaced by .bak
+    expect(() => setConfig("concurrency", { max_requests: 5 })).toThrow(/unsupported format version/);
+    expect(fs.readFileSync(file(), "utf8")).toBe(future);
   });
 
   test("a failed write reports a ConfigError and changes nothing", () => {
