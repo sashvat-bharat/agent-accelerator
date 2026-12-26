@@ -773,9 +773,18 @@ export function agentToTool(
       } catch (err) {
         const msg = (err as { message?: string } | undefined)?.message || String(err);
         live.fail(msg);
-        return makeSubagentResult(`Error in ${name}: ${msg}`, [
-          workerMetadata({ ...lineage, durationMs: Math.max(0, nowMs() - startTime), error: msg, steps: live.steps() }),
-        ]);
+        return makeSubagentResult(
+          `Error in ${name}: ${msg}`,
+          [
+            workerMetadata({
+              ...lineage,
+              durationMs: Math.max(0, nowMs() - startTime),
+              error: msg,
+              steps: live.steps(),
+            }),
+          ],
+          true
+        );
       }
     },
   });
