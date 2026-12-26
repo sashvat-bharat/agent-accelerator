@@ -119,4 +119,27 @@ describe("fauxProvider", () => {
     expect(fauxProvider([], { prefix: "mock" }).config.model).toBe("mock/faux-model");
     expect(() => fauxProvider([], { prefix: "a/b" })).toThrow(ConfigError);
   });
+
+  it("honours an explicit finishReason even when the reply also calls tools", async () => {
+    const faux = fauxProvider([
+      { toolCalls: [{ name: "lookup", arguments: { q: "x" } }], finishReason: "length" },
+      { toolCalls: [{ name: "lookup", arguments: { q: "x" } }], finishReason: "length" },
+    ]);
+    const fetch = faux.config.fetch!;
+    const jsonRes = await (
+      await fetch("https://faux.test/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: faux.config.model, messages: [{ role: "user", content: "go" }], stream: false }),
+      })
+    ).json() as { choices: Array<{ finish_reason: string }> };
+    expect(jsonRes.choices[0]?.finish_reason).toBe("length");
+
+    const sseText = await (
+      await fetch("https://faux.test/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: faux.config.model, messages: [{ role: "user", content: "go" }], stream: true }),
+      })
+    ).text();
+    expect(sseText).toContain('"finish_reason":"length"');
+  });
 });

@@ -156,7 +156,7 @@ function jsonResponse(reply: FauxReply, request: FauxRequest): Response {
             ...(reply.thinking ? { reasoning: reply.thinking } : {}),
             ...(calls.length > 0 ? { tool_calls: calls } : {}),
           },
-          finish_reason: calls.length > 0 ? "tool_calls" : (reply.finishReason ?? "stop"),
+          finish_reason: reply.finishReason ?? (calls.length > 0 ? "tool_calls" : "stop"),
         },
       ],
       usage: usageOf(reply, request),
@@ -191,7 +191,7 @@ function sseResponse(reply: FauxReply, request: FauxRequest): Response {
     });
     body += chunk({ tool_calls: [{ index, function: { arguments: c.function.arguments } }] });
   });
-  body += chunk({}, calls.length > 0 ? "tool_calls" : (reply.finishReason ?? "stop"), usageOf(reply, request));
+  body += chunk({}, reply.finishReason ?? (calls.length > 0 ? "tool_calls" : "stop"), usageOf(reply, request));
   body += "data: [DONE]\n\n";
   return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
