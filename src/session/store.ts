@@ -1529,6 +1529,30 @@ function resolveEffectivePricing(
   };
 }
 
+// True when `spec` declares at least one finite price field (including explicit 0 for free/local models); in: priceUsage, out: boolean.
+function hasCatalogPrice(spec: ModelSpec, inputTokens: number): boolean {
+  const isNum = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
+  const p = spec.pricing;
+  const c = spec.cost;
+  const long = longContextPrice(spec, inputTokens)?.prices;
+  return (
+    isNum(p?.inputPerMillion) ||
+    isNum(p?.outputPerMillion) ||
+    isNum(p?.cacheReadPerMillion) ||
+    isNum(p?.cacheWritePerMillion) ||
+    isNum(p?.inputAudioPerMillion) ||
+    isNum(c?.input) ||
+    isNum(c?.output) ||
+    isNum(c?.cache_read) ||
+    isNum(c?.cache_write) ||
+    isNum((c as { input_audio?: unknown } | undefined)?.input_audio) ||
+    isNum(long?.input) ||
+    isNum(long?.output) ||
+    isNum(long?.cache_read) ||
+    isNum(long?.cache_write)
+  );
+}
+
 /**
  * Prices one usage snapshot with integer micro-USD accumulation.
  *
@@ -1589,10 +1613,8 @@ export function priceUsage(
     0;
   const audioCount =
     typeof audioTokens === "number" && Number.isFinite(audioTokens) && audioTokens > 0 ? Math.round(audioTokens) : 0;
+  if (!hasCatalogPrice(spec, inputTokens)) return undefined;
   const pricing = resolveEffectivePricing(spec, inputTokens);
-  if (!pricing.input && !pricing.output && !pricing.cacheRead && !pricing.cacheWrite && !pricing.audio) {
-    return undefined;
-  }
   const { multiplier, tier: serviceTier } = serviceTierMultiplier(opts?.serviceTier, opts?.modelId ?? spec?.id);
   // Cache reads and writes are both a SUBSET of the input tokens (OpenRouter `prompt_tokens` includes them), so the
   // plain input rate applies only to what is neither read from nor written to the cache.

@@ -608,6 +608,18 @@ describe("priceUsage: a provider-reported cost of exactly 0", () => {
     // No reported cost at all still falls back to the catalog.
     expect(priceUsage({ inputTokens: 10_000, outputTokens: 1_000, totalTokens: 11_000 }, spec)!.source).toBe("catalog");
   });
+
+  it("prices a model registered with explicit 0/0 prices as $0 instead of unknown", () => {
+    const usage = { inputTokens: 10_000, outputTokens: 1_000, totalTokens: 11_000 };
+    const free = { id: "local", provider: "ollama", name: "local", contextWindow: 1, maxOutputTokens: 1, capabilities: {}, pricing: { inputPerMillion: 0, outputPerMillion: 0 } } as any;
+    const priced = priceUsage(usage, free);
+    expect(priced?.source).toBe("catalog");
+    expect(priced?.totalCost).toBe(0);
+    expect(priced?.breakdown.totalMicroUSD).toBe(0);
+
+    const noPrice = { id: "unknown", provider: "ollama", name: "unknown", contextWindow: 1, maxOutputTokens: 1, capabilities: {} } as any;
+    expect(priceUsage(usage, noPrice)).toBeUndefined();
+  });
 });
 
 describe("priceUsage: audio input tokens", () => {
