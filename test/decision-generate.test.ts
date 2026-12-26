@@ -155,6 +155,34 @@ describe("generateDecision", () => {
     expect(r.usage.cost).toEqual({ inputCost: 0, outputCost: 0, totalCost: 0 }); // the list's free price is a known $0
   });
 
+  it("uses the call's proxy baseUrl when fetching OpenRouter decision models so a proxy key never hits openrouter.ai", async () => {
+    setConfigs({ values: { catalog_refresh: "on" }, editable: [...SETTING_KEYS] });
+    fake("openrouter", async () => reply({ provider: "openrouter" }));
+    const seen: Array<{ url: string; auth: string }> = [];
+    const list = {
+      data: [
+        {
+          id: "perplexity/pplx-decider-flash-v1.3:free",
+          architecture: { input_modalities: ["text"], output_modalities: ["decisions"] },
+          pricing: { prompt: "0" },
+          endpoints: ["/api/alpha/decisions"],
+        },
+      ],
+    };
+    const fetchList = (async (url: string, init?: RequestInit) => {
+      seen.push({ url: String(url), auth: String((init?.headers as Record<string, string>)["Authorization"]) });
+      return new Response(JSON.stringify(list));
+    }) as unknown as typeof fetch;
+    await generateDecision({
+      ...base,
+      model: "openrouter/perplexity/pplx-decider-flash-v1.3:free",
+      baseUrl: "https://proxy.test/or/v1/",
+      apiKey: "sk-proxy-secret",
+      fetch: fetchList,
+    });
+    expect(seen).toEqual([{ url: "https://proxy.test/or/v1/models?output_modalities=decisions", auth: "Bearer sk-proxy-secret" }]);
+  });
+
   it("reads files (inside fileAccess.roots) before the adapter sees them", async () => {
     const png = path.join(dir, "p.png");
     fs.writeFileSync(png, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
@@ -192,11 +220,15 @@ describe("generateDecision", () => {
     ];
     for (const [why, answers] of wrong) {
       fake("google", async () => reply({}, answers));
-      const err = (await generateDecision(base).catch((e) => e)) as ProviderError;
+      const err = (await generateDecision(base).catch((e) => e)) as ProviderError & {
+        partial: { answers: Record<string, unknown>; usage: { inputTokens: number } };
+      };
       expect(err).toBeInstanceOf(ProviderError);
       expect(err.retryable).toBe(false);
       expect(err.message).toContain(why);
       expect(err.message).toContain("returned an unusable decision reply");
+      expect(err.partial.usage.inputTokens).toBeGreaterThan(0);
+      expect(Object.keys(err.partial.answers).length).toBeGreaterThanOrEqual(2);
       patched.pop()!();
     }
   });

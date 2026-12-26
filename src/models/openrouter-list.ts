@@ -48,6 +48,8 @@ export interface RefreshOpenRouterListOptions {
   timeoutMs?: number;
   /** Another list URL (tests). The `base_urls.openrouter` setting already moves every list to a proxy. */
   apiUrl?: string;
+  /** Per-call OpenRouter base URL override (used instead of `base_urls.openrouter` so a proxy key goes only to the proxy). */
+  baseUrl?: string;
   /** A `fetch` to use instead of the global one. */
   fetch?: typeof fetch;
   /** OpenRouter key for a list that needs one (else the environment's). */
@@ -130,7 +132,7 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
   // Downloads the list and saves it (unless the saved copy is still fresh and `force` is not set); a list that needs a key and has none is a ConfigError before any request; a failed download or a reply that is not the list is a ProviderError (retryable only for a network error or a passing HTTP status), leaving the saved copy as it was; in: ensure and callers, out: the models.
   const refresh = async (options: RefreshOpenRouterListOptions = {}): Promise<readonly T[]> => {
     if (!options.force && isFresh(loadSaved())) return read();
-    const base = (baseUrlSetting("openrouter") || DEFAULT_BASE_URLS.openrouter).replace(/\/+$/, "");
+    const base = (options.baseUrl || baseUrlSetting("openrouter") || DEFAULT_BASE_URLS.openrouter).replace(/\/+$/, "");
     const url = options.apiUrl ?? `${base}${spec.path}`;
     const key = spec.needsKey ? getApiKey("openrouter", options.apiKey, options.env) : undefined;
     if (spec.needsKey && !key)

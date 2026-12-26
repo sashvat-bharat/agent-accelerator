@@ -381,7 +381,7 @@ export function readDeliveries(home: string): PendingDelivery[] {
     if (!TASK_ID_PATTERN.test(folder) || folder.length > MAX_TASK_ID_LENGTH) continue;
     const dir = taskDir(home, folder);
     const file = deliveryFile(dir);
-    // why: the entry is stored JSON whose shape validateDelivery has already checked.
+    // why: stored JSON entries are returned as-is; the tick's indexed reader validates them with validateDelivery.
     for (const entry of readShard(file, parsePending, mutexFile(dir)) ?? [])
       if (inOwnFolder(file, folder, entry["id"])) out.push(entry as unknown as PendingDelivery);
   }
@@ -397,7 +397,7 @@ export function updateDeliveries<T>(home: string, id: string, fn: (pending: Pend
       return withFileMutex(mutexFile(dir), () => {
         sweepShardTemps(dir);
         const file = deliveryFile(dir);
-        // why: parsePending keeps only entries that validateDelivery accepted.
+        // why: entries are kept as stored JSON; only the tick's indexed reader runs validateDelivery.
         const pending = (readShard(file, parsePending) ?? []) as unknown as PendingDelivery[];
         const result = fn(pending);
         if (pending.length === 0) {

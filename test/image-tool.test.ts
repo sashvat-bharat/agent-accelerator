@@ -175,6 +175,21 @@ describe("imageTool: the pictures are the agent's spending", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("reports paid usage even when generateImage throws after billing (defaults.budget)", async () => {
+    const calls: any[] = [];
+    const make = imageTool({
+      model: OR,
+      dir: tmp(),
+      defaults: { apiKey: "k", fetch: imageFetch(calls), budget: { maxCostUsd: 0.1 } },
+    });
+    const agent = agentWith(make, [{ prompt: "too pricey" }]);
+    await agent.run("draw");
+    expect(calls).toHaveLength(1);
+    const report = agent.usageReport();
+    expect(report.workers[0]!.tokens.total).toBeGreaterThan(0);
+    expect(report.workers[0]!.cost.totalUsd).toBeCloseTo(0.25, 6);
+  });
+
   it("is saved with the session, comes back on import, and starts the chat cap after a restart", async () => {
     const root = tmp();
     const config = (extra: Record<string, unknown> = {}) => ({

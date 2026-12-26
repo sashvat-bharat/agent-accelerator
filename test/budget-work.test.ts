@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "bun:test";
-import { Agent, type AgentConfig } from "../src/index.ts";
+import { Agent, agentToTool, BudgetExceededError, type AgentConfig } from "../src/index.ts";
 
 // `budget` covers one piece of work: the run, the sub-agents it starts (at any depth) and the turns that read their
 // answers. It is not wiped while they are still out, and it does not outlast them.
@@ -122,5 +122,20 @@ describe("a run's budget and its background sub-agents", () => {
     const launch = await agent.workers.spawn({ name: "later", instructions: "Work.", task: "later" });
     expect(launch.status).toBe("running");
     await agent.workers.cancel(launch.id);
+  });
+
+  it("records tool results in context and partial before throwing when a worker exceeds budget", async () => {
+    const worker = new Agent({ name: "helper", model: "compat/worker-m", apiKey: "k", baseUrl: "https://example.test/v1", fetch: model({ workerTokens: 200 }), stateless: true, runRetries: 0 });
+    agents.push(worker);
+    const agent = make(model({ asks: { go: [{ name: "helper", args: { task: "work" } }] } }), {
+      dynamicSubagents: undefined,
+      stateless: true,
+      budget: { maxTotalTokens: 50 },
+      tools: { helper: agentToTool(worker) },
+    });
+    const err = (await agent.run("go").catch((e) => e)) as BudgetExceededError & { partial?: { toolResults?: unknown[] } };
+    expect(err).toBeInstanceOf(BudgetExceededError);
+    expect(err.partial?.toolResults).toHaveLength(1);
+    expect(agent.context.messages.some((m) => m.role === "tool")).toBe(true);
   });
 });

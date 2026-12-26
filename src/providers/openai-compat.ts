@@ -34,9 +34,9 @@
  * - STATELESS per request: every turn sends the full canonical `messages`
  *   array explicitly. Session affinity is headers-only best effort
  *   (`x-session-id`); bodies carry no affinity key.
- * - IDs are provider-generated and echoed verbatim (`tool_call_id`). The
- *   `call_${random}` fallback in parsers is a local canonical correlation id
- *   only; it is never sent.
+ * - IDs are provider-generated and echoed verbatim (`tool_call_id`). When the
+ *   wire omits an id, a generated `call_${random}` id is used as the local
+ *   correlation id (and sent back on the next turn).
  * - Local endpoints (localhost / loopback / RFC-1918 / *.local) may omit the
  *   API key (no `Authorization` header is sent then). Any other endpoint
  *   without a key fails fast instead of sending a dummy bearer into a 401.

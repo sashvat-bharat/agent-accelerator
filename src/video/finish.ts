@@ -6,6 +6,7 @@ import type { VideoModelInfo } from "../models/video-models.ts";
 import type { ProviderVideoResult, VideoOptions } from "../types/video.ts";
 import { applyCaptureRaw, type CaptureRawMode } from "../utils/raw-capture.ts";
 import { BudgetExceededError, ProviderError } from "../types/errors.ts";
+import { withJobId } from "./poll.ts";
 import { priceVideoUsage } from "./pricing.ts";
 import { GeneratedVideo, VideoResult, attachVideoOrigin } from "./result.ts";
 
@@ -42,19 +43,24 @@ export function finishVideo(args: {
   started: number;
 }): VideoResult {
   const { def, res, maxCost, captureRaw, inherit, started } = args;
-  if (!res.video?.bytes || res.video.bytes.byteLength === 0) {
-    const why = (res.text || res.finishReason)?.replace(/[.\s]+$/, "");
-    throw new ProviderError(`[${def.model}] returned no video${why ? `: ${why}` : ""}.`, {
-      provider: def.provider,
-      model: def.id,
-      retryable: false,
-    });
-  }
   // The provider's own cost wins; else the table prices the reported tokens; else it stays unknown (and counts as 0 for the budget).
   let usage = res.usage;
   if (usage.cost?.totalCost === undefined) {
     const cost = priceVideoUsage(def, usage);
     if (cost) usage = { ...usage, cost };
+  }
+  const id = res.jobId ?? res.responseId;
+  if (!res.video?.bytes || res.video.bytes.byteLength === 0) {
+    const why = (res.text || res.finishReason)?.replace(/[.\s]+$/, "");
+    const err = Object.assign(
+      new ProviderError(`[${def.model}] returned no video${why ? `: ${why}` : ""}.`, {
+        provider: def.provider,
+        model: def.id,
+        retryable: false,
+      }),
+      { partial: { usage } }
+    );
+    throw id ? withJobId(err, id) : err;
   }
   const video = new GeneratedVideo(res.video.bytes, res.video.mimeType || "video/mp4");
   const chainId = def.provider === "google" ? res.responseId : res.jobId;

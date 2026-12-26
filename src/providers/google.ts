@@ -13,9 +13,9 @@
  *   echoed verbatim (`call_id` in `function_result` steps). The
  *   `call_${random}` fallback in parsers is a local canonical correlation id
  *   only (used when the wire omits an id); it is never sent to the provider.
- * - Stateful chaining via `previous_interaction_id` keyed by session; falls
- *   back to stateless full-history (`store: false`) when the session mixed
- *   providers, keeping the canonical conversation provider-agnostic.
+ * - Stateful chaining via `previous_interaction_id` keyed by session; the
+ *   switching turn after another provider sends full history with `store: false`,
+ *   keeping the canonical conversation provider-agnostic.
  * - The minimum supported generation is Gemini 3: Gemini 1.x and 2.x fail
  *   fast before any network call; the catalog still governs thinking
  *   validation upstream.

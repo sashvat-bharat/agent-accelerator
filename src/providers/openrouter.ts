@@ -21,8 +21,8 @@
  *   the documented top-level body `session_id` (the sticky-routing key, which wins
  *   over the header) plus the `x-session-id` / `x-client-request-id` headers.
  * - IDs are provider-generated (`gen-…` generations, `call_…`/uuid tool ids)
- *   and echoed verbatim (`tool_call_id`). The `call_${random}` fallback in
- *   parsers is a local canonical correlation id only; it is never sent.
+ *   and echoed verbatim (`tool_call_id`). When the wire omits an id, a generated
+ *   `call_${random}` id is used as the correlation id (and sent back on the next turn).
  * - Prior-turn reasoning is resent as `reasoning_details` exactly as returned (kept on the assistant message as
  *   `providerSteps`), which tool turns need (reasoning-tokens.md, "Preserving Reasoning"). Plain `reasoning` text alone is
  *   never resent. Parsed-PDF `file` annotations ride the same way and go back as `annotations`, so the router does not parse
@@ -191,11 +191,7 @@ function resolveApiKey(options?: ProviderRequestOptions): string | undefined {
   return resolveProviderApiKey("openrouter", options);
 }
 
-/**
- * Strips ONLY the `openrouter/` prefix. Scoped ids (`scope/model:variant`)
- * and bare ids pass through untouched — the router resolves them.
- */
-// The model id without its provider scope; in: each request, out: the bare id.
+// Strips ONLY the `openrouter/` prefix; scoped ids (`scope/model:variant`) and bare ids pass through untouched.
 function cleanModelId(model: string | ModelSpec): string {
   return stripModelScope(model, /^openrouter\//i);
 }
@@ -302,7 +298,7 @@ function toOpenRouterTools(tools?: StandardToolDeclaration[]): Array<Record<stri
   }));
 }
 
-// The `input_audio.format` for a MIME type: Chat Completions takes any format string the provider supports (audio.md: wav, mp3, aiff, aac, ogg, flac, m4a, pcm16 ...), so the real format is sent, never a guess; in: an audio part's MIME type, out: contentPartsToBlocks.
+// The `input_audio.format` for a MIME type: maps common audio subtypes and falls back to the raw subtype or `"mp3"` when missing; in: an audio part's MIME type, out: contentPartsToBlocks.
 const AUDIO_FORMAT: Record<string, string> = {
   wav: "wav",
   wave: "wav",

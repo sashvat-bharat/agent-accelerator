@@ -92,8 +92,12 @@ describe("telemetry bus is the single sink", () => {
 setConfigs({ values: { catalog_cache_dir: ${JSON.stringify(blocker)} } });
 const seen = [];
 telemetryBus.onEvent((e) => seen.push(e.code));
-const mk = () => ({ models: { "gemini-3-x": { id: "gemini-3-x", name: "m" } } });
-globalThis.fetch = async () => new Response(JSON.stringify({ google: mk(), openai: mk(), openrouter: mk() }), { status: 200 });
+globalThis.fetch = async () => new Response(JSON.stringify({
+  google: { models: { "gemini-3.5-flash-lite": { id: "gemini-3.5-flash-lite", name: "G" } } },
+  openai: { models: { "gpt-5": { id: "gpt-5", name: "O" } } },
+  anthropic: { models: { "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "A" } } },
+  openrouter: { models: { "x/y": { id: "x/y", name: "R", modalities: { input: ["text"], output: ["text"] } } } },
+}), { status: 200 });
 const st = await refreshModelCatalog({ force: true });
 console.log(JSON.stringify({ loaded: st.loaded, seen }));`
       );

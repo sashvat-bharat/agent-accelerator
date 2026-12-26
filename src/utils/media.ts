@@ -3,6 +3,7 @@
 import { bytesToBase64, base64ToBytes, looksLikeBase64 } from "./base64.ts";
 import { MEDIA_INPUT_LIMIT } from "./body.ts";
 import { beforeFirst } from "./text.ts";
+import { redactUrlSecrets } from "./cache.ts";
 import { fetchRemoteBytes } from "./safe-io.ts";
 import { ValidationError } from "../types/errors.ts";
 
@@ -181,7 +182,7 @@ export async function normalizeMediaInput(
     // download is size-capped; an intranet file is read by the caller and passed in as bytes or base64.
     const response = await fetchRemoteBytes(input, { signal: download?.signal, fetch: download?.fetch });
     if (!response.ok) {
-      throw new ValidationError(`Failed to fetch media from URL: ${input} (${response.statusText})`);
+      throw new ValidationError(`Failed to fetch media from URL: ${redactUrlSecrets(input)} (${response.statusText})`);
     }
     const buffer = response.bytes;
     const mimeType = resolveMime(explicitMimeType, response.contentType, buffer, inferMimeType(input));

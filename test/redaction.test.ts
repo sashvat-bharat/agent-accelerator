@@ -2,6 +2,9 @@ import { describe, it, expect, afterEach } from "bun:test";
 import { Agent, type StreamEvent } from "../src/index.ts";
 import { redactedHeaders } from "../src/providers/shared.ts";
 import { applyCaptureRaw } from "../src/utils/raw-capture.ts";
+import { redactUrlSecrets } from "../src/utils/cache.ts";
+import { normalizeMediaInput } from "../src/utils/media.ts";
+import { RemoteFetchError } from "../src/utils/safe-io.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 afterEach(() => {
@@ -60,6 +63,27 @@ describe("more secret names, and secrets in a captured URL", () => {
     }
     const plain = withUrl("https://x.test/v1/chat?stream=true");
     expect(applyCaptureRaw(plain as any, true)).toBe(plain as any); // nothing to redact: the record itself
+  });
+
+  it("redacts passwords containing @ in URLs, media fetch errors, and RemoteFetchError context", async () => {
+    expect(redactUrlSecrets("https://user:p@ss@host.example/file?token=SECRET123#frag")).toBe(
+      "https://[REDACTED]@host.example/file?token=[REDACTED]#frag"
+    );
+    expect(redactUrlSecrets("https://host.example/p?email=a@b.com&api_key=K1")).toBe(
+      "https://host.example/p?email=a@b.com&api_key=[REDACTED]"
+    );
+
+    const badUrl = "https://user:p@ss@8.8.8.8/img.png?access_token=TOK123";
+    const mediaErr = await normalizeMediaInput(badUrl, undefined, {
+      fetch: (async () => new Response("nope", { status: 404, statusText: "Not Found" })) as unknown as typeof fetch,
+    }).catch((e: unknown) => e);
+    expect(mediaErr).toBeInstanceOf(Error);
+    expect(String((mediaErr as Error).message)).not.toContain("p@ss");
+    expect(String((mediaErr as Error).message)).not.toContain("TOK123");
+    expect(String((mediaErr as Error).message)).toContain("[REDACTED]");
+
+    const rfe = new RemoteFetchError("blocked", "blocked", "https://user:p@ss@127.0.0.1/x?token=SEC");
+    expect(rfe.context).toEqual({ url: "https://[REDACTED]@127.0.0.1/x?token=[REDACTED]" });
   });
 
   it("keeps the count of unreadable stream frames in the redacted capture", () => {

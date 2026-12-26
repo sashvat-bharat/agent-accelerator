@@ -224,14 +224,14 @@ const OPENAI_MODELS: readonly ImageModelInfo[] = [
   openai(
     "gpt-image-2.6-sunburst",
     "GPT Image 2.6 Sunburst",
-    "Image generation and editing for detailed visual work (adds complexity control, markup-guided edits, SVG and GIF output).",
+    "Image generation and editing for detailed visual work (adds complexity control and markup-guided edits).",
     undefined,
     { limits: GPT_26_LIMITS, prices: GPT_26_PRICES }
   ),
   openai(
     "gpt-image-2.6-flare",
     "GPT Image 2.6 Flare",
-    "Image generation and editing for fast iteration (adds complexity control, markup-guided edits, SVG and GIF output).",
+    "Image generation and editing for fast iteration (adds complexity control and markup-guided edits).",
     undefined,
     { limits: GPT_26_LIMITS, prices: GPT_26_PRICES }
   ),

@@ -134,4 +134,13 @@ describe("a ModelSpec names each limit once", () => {
     expect(spec?.modalities?.output).toEqual(["text"]);
     expect(Object.keys(spec?.capabilities ?? {})).not.toContain("modalities");
   });
+
+  it("never lets openai-go borrow openai's shard, or fake/model borrow another OpenRouter vendor", () => {
+    expect(getModelFromCatalog("openai-go", "gpt-5.5")).toBeUndefined();
+    expect(getModelFromCatalog("google-zen", "gemini-3.5-flash-lite")).toBeUndefined();
+    const real = getModelFromCatalog("openrouter", "openai/gpt-5.5");
+    if (real) {
+      expect(getModelFromCatalog("openrouter", "other-vendor/gpt-5.5")).toBeUndefined();
+    }
+  });
 });

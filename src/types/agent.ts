@@ -118,7 +118,7 @@ export interface AgentConfig {
   instructions?: string;
   /** Model string (`provider/model`), catalog spec, or ModelProvider helper result. */
   model?: string | ModelSpec | ModelProviderInstance;
-  /** Dynamic sub-agent spawning policy. `subagents` lists pre-defined workers; this enables LLM-spawned stateless workers. */
+  /** Dynamic sub-agent spawning policy. `subagents` lists pre-defined workers; this enables LLM-spawned persisted multi-turn workers. */
   dynamicSubagents?: DynamicSubagentsConfig;
   /** Per-agent API key override. */
   apiKey?: string;
@@ -155,12 +155,11 @@ export interface AgentConfig {
    */
   midSession?: MidSessionConfig;
   /**
-   * Durable session persistence: when set, the session file is rewritten
-   * after every step (user turn, assistant turn, tool batch, sub-agent
-   * step) so a crash loses at most the in-flight step. Pass `{ dir }` for
-   * `sessions/<sessionId>/session.json` layout or `{ file }` for a single
-   * pretty `.session.json` file. `persist: {}` (neither) uses `<home>/sessions`.
-   * Writes are atomic and never fail a turn.
+   * Durable session persistence: when set, steps append to `journal.ndjson`
+   * (with periodic `session.json` snapshots) so a crash loses at most the
+   * in-flight step. Pass `{ dir }` for `sessions/<sessionId>/` layout or
+   * `{ file }` for a single pretty `.session.json` file. `persist: {}`
+   * (neither) uses `<home>/sessions`. Writes are atomic and never fail a turn.
    */
   persist?: {
     dir?: string;
@@ -386,7 +385,7 @@ export interface SubAgentSpec {
 
 /** Developer-configured policy for LLM-spawned dynamic sub-agents. */
 export interface DynamicSubagentsConfig {
-  /** Adds the `subagents` tool (spawn, message, close, list persistent workers). Defaults to true when the object is present; `agent.workers` works either way. */
+  /** Adds the `subagents` tool (spawn, message, steer, close, list persistent workers). Defaults to true when the object is present; `agent.workers` works either way. */
   enabled?: boolean;
   /**
    * Lets the Main Agent schedule dynamic sub-agents to run later (once or on

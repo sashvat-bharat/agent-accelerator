@@ -187,6 +187,20 @@ describe("generateEmbedding", () => {
     expect(err.partial.usage).toMatchObject({ inputTokens: 200, cost: { totalCost: 0.2 } });
   });
 
+  it("attaches priced usage to partial when checkVectors rejects a paid reply", async () => {
+    fake("google", async () => ({
+      vectors: [],
+      usage: { inputTokens: 50, outputTokens: 0, totalTokens: 50, cost: { totalCost: 0.01 } },
+      model: "gemini-embedding-2",
+      provider: "google",
+      raw: { request: { url: "", method: "POST", headers: {}, body: {} }, response: { status: 200, statusText: "OK", headers: {}, body: {} } },
+      durationMs: 1,
+    }));
+    const err = await generateEmbedding({ model: "google/gemini-embedding-2", input: "hello" }).catch((e) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err.partial.usage).toEqual({ inputTokens: 50, outputTokens: 0, totalTokens: 50, cost: { totalCost: 0.01 } });
+  });
+
   it("passes dimensions, task and title on, and drops what the model has no control for with one warning", async () => {
     const { calls } = fake("openai", async (_m, req) => reply(req));
     const warnings: string[] = [];

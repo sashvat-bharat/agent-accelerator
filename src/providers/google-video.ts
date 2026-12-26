@@ -62,8 +62,6 @@ const VIDEO_MIME_ALIASES: Record<string, string> = { "video/quicktime": "video/m
 const MAX_INLINE_INPUT_BYTES = 100 * 1024 * 1024;
 /** Outputs above 720p are asked for as a link: the docs advise it for videos over 4 MB, which 1080p and 4K clips are. */
 const LINK_RESOLUTIONS = new Set(["1080p", "4K"]);
-/** How long a Files API link may take to become ACTIVE when the call sets no deadline. */
-const FILE_WAIT_MS = 600_000;
 
 type Modality = { modality?: string; tokens?: number };
 interface Block {
@@ -182,16 +180,17 @@ function buildGoogleVideoBody(modelId: string, request: ProviderVideoRequest): R
   };
 }
 
-/** One call's way to Google: the base URL, the headers with the key, and one HTTP call under the request timeout. */
+/** One call's way to Google: the base URL, the headers with the key, and one HTTP call whose timeout stays active until `consume` reads the body. */
 interface Connection {
   baseUrl: string;
   headers: Record<string, string>;
-  call: (
+  call: <T>(
     target: string,
     init: RequestInit,
     what: string,
+    consume: (r: { res: Response; status: number; headers: Record<string, string> }) => Promise<T>,
     note?: string
-  ) => Promise<{ res: Response; status: number; headers: Record<string, string> }>;
+  ) => Promise<T>;
   retry: <T>(fn: () => Promise<T>) => Promise<T>;
   /** The same for the request that starts a paid video: it is sent again only when nothing can have started. */
   create: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -201,7 +200,8 @@ interface Connection {
 function connect(
   modelId: string,
   options: ProviderRequestOptions | undefined,
-  slot: RequestSlot | undefined
+  slot: RequestSlot | undefined,
+  deadlineAt: number | undefined
 ): Connection {
   const apiKey = resolveProviderApiKey("google", options);
   if (!apiKey)
@@ -211,6 +211,8 @@ function connect(
   const headers = googleHeaders(options, apiKey);
   const doFetch = options?.fetch ?? fetch;
   const timeoutMs = timeoutFor(options);
+  const remainingMs = (): number | undefined =>
+    deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : timeoutMs;
   const retry = {
     ...retryOptionsFrom(options),
     signal: options?.signal,
@@ -219,16 +221,21 @@ function connect(
   return {
     baseUrl: resolveProviderBaseUrl("google", options),
     headers,
-    // One HTTP call under the request timeout; a timer that fires is a TimeoutError (the caller's own abort stays an AbortError).
-    call: async (target, init, what, note) => {
-      const { signal, cleanup } = combinedSignal(options?.signal, timeoutMs);
+    // One HTTP call whose timeout and abort signal stay active until `consume` finishes reading the body; a timer that fires is a TimeoutError (the caller's own abort stays an AbortError).
+    call: async (target, init, what, consume, note) => {
+      const budgetMs = remainingMs();
+      if (deadlineAt !== undefined && budgetMs !== undefined && budgetMs <= 0)
+        throw new TimeoutError(
+          `[Agent Accelerator] ${what} timed out after ${timeoutMs ?? 0} ms${note ? `; ${note}` : ""}.`
+        );
+      const { signal, cleanup } = combinedSignal(options?.signal, budgetMs);
       try {
         const res = await doFetch(target, { ...init, signal });
-        return { res, status: res.status, headers: headersToRecord(res.headers) };
+        return await consume({ res, status: res.status, headers: headersToRecord(res.headers) });
       } catch (err) {
-        if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && timeoutMs !== undefined)
+        if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && budgetMs !== undefined)
           throw new TimeoutError(
-            `[Agent Accelerator] ${what} timed out after ${timeoutMs} ms${note ? `; ${note}` : ""}.`
+            `[Agent Accelerator] ${what} timed out after ${timeoutMs ?? budgetMs} ms${note ? `; ${note}` : ""}.`
           );
         throw err;
       } finally {
@@ -236,8 +243,16 @@ function connect(
       }
     },
     // One request under the call's retry rules (`retry`), so a passing network error is tried again; each attempt holds a `concurrency` slot only while it runs.
-    retry: (fn) => withRetries(slot ? () => slot(fn) : fn, retry),
-    create: (fn) => withRetries(slot ? () => slot(fn) : fn, { ...retry, only: startedNothing }),
+    retry: (fn) =>
+      withRetries(slot ? () => slot(fn) : fn, {
+        ...retry,
+        only: () => deadlineAt === undefined || Date.now() < deadlineAt,
+      }),
+    create: (fn) =>
+      withRetries(slot ? () => slot(fn) : fn, {
+        ...retry,
+        only: (err) => (deadlineAt === undefined || Date.now() < deadlineAt) && startedNothing(err),
+      }),
   };
 }
 
@@ -300,19 +315,20 @@ async function readOutput(
     jobId: reply.id ?? fileId,
     what: "Google video file",
     intervalMs: wait.pollIntervalMs,
-    deadlineMs: Number.isFinite(wait.deadlineMs) ? Math.max(0, wait.deadlineMs - (Date.now() - started)) : FILE_WAIT_MS,
+    deadlineMs: Number.isFinite(wait.deadlineMs) ? Math.max(0, wait.deadlineMs - (Date.now() - started)) : Infinity,
     signal: signal ?? new AbortController().signal,
     ...(wait.onProgress ? { onProgress: wait.onProgress } : {}),
     poll: async () => {
-      const file = await conn.retry(async () => {
-        const got = await conn.call(fileUrl, { method: "GET", headers: fileHeaders }, "The Google file check");
-        const text = await readTextCapped(got.res, BULK_REPLY_LIMIT);
-        throwGoogleHttpError(got.status, fileUrl, text, modelId, got.headers);
-        const parsed: unknown = JSON.parse(text);
-        const problem = objectReplyProblem(parsed);
-        if (problem) throw badReplyError("google", modelId, fileUrl, problem, text);
-        return parsed as { state?: string | { name?: string } }; // checked by objectReplyProblem above
-      });
+      const file = await conn.retry(() =>
+        conn.call(fileUrl, { method: "GET", headers: fileHeaders }, "The Google file check", async (got) => {
+          const text = await readTextCapped(got.res, BULK_REPLY_LIMIT);
+          throwGoogleHttpError(got.status, fileUrl, text, modelId, got.headers);
+          const parsed: unknown = JSON.parse(text);
+          const problem = objectReplyProblem(parsed);
+          if (problem) throw badReplyError("google", modelId, fileUrl, problem, text);
+          return parsed as { state?: string | { name?: string } }; // checked by objectReplyProblem above
+        })
+      );
       const state = typeof file.state === "string" ? file.state : (file.state?.name ?? "");
       if (state === "ACTIVE") return { done: true, value: true };
       if (state === "FAILED")
@@ -325,18 +341,19 @@ async function readOutput(
     },
   });
   const downloadUrl = `${fileUrl}:download?alt=media`;
-  const dl = await conn.retry(async () => {
-    const got = await conn.call(downloadUrl, { method: "GET", headers: fileHeaders }, "The Google video download");
-    if (got.status < 200 || got.status >= 300)
-      throwGoogleHttpError(
-        got.status,
-        downloadUrl,
-        await readTextCapped(got.res, ERROR_BODY_LIMIT),
-        modelId,
-        got.headers
-      );
-    return { buffer: await readBytesCapped(got.res, DOWNLOAD_LIMIT), type: got.headers["content-type"] };
-  });
+  const dl = await conn.retry(() =>
+    conn.call(downloadUrl, { method: "GET", headers: fileHeaders }, "The Google video download", async (got) => {
+      if (got.status < 200 || got.status >= 300)
+        throwGoogleHttpError(
+          got.status,
+          downloadUrl,
+          await readTextCapped(got.res, ERROR_BODY_LIMIT),
+          modelId,
+          got.headers
+        );
+      return { buffer: await readBytesCapped(got.res, DOWNLOAD_LIMIT), type: got.headers["content-type"] };
+    })
+  );
   return {
     bytes: dl.buffer,
     mimeType: dl.type?.startsWith("video/") ? beforeFirst(dl.type, ";").trim() : mimeType,
@@ -405,7 +422,8 @@ export async function googleGenerateVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const conn = connect(modelId, options, request.slot);
+  const deadlineAt = Number.isFinite(request.deadlineMs) ? started + request.deadlineMs : undefined;
+  const conn = connect(modelId, options, request.slot, deadlineAt);
   const url = `${conn.baseUrl}/interactions`;
   const body = buildGoogleVideoBody(modelId, request);
   const rawRequest = {
@@ -414,22 +432,25 @@ export async function googleGenerateVideo(
     headers: redactedHeaders({ ...conn.headers, "x-goog-api-key": "[REDACTED]" }),
     body,
   };
-  const created = await conn.create(async (): Promise<Exchange> => {
-    const r = await conn.call(
-      url,
-      { method: "POST", headers: conn.headers, body: JSON.stringify(body) },
-      "The Google video request",
-      "the video may still be made at Google (interaction not known yet)"
-    );
-    const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
-    throwGoogleHttpError(r.status, url, text, modelId, r.headers);
-    return {
-      reply: parseInteraction(text, r.status, url, modelId),
-      status: r.status,
-      statusText: r.res.statusText,
-      headers: r.headers,
-    };
-  });
+  const created = await conn.create(
+    (): Promise<Exchange> =>
+      conn.call(
+        url,
+        { method: "POST", headers: conn.headers, body: JSON.stringify(body) },
+        "The Google video request",
+        async (r) => {
+          const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
+          throwGoogleHttpError(r.status, url, text, modelId, r.headers);
+          return {
+            reply: parseInteraction(text, r.status, url, modelId),
+            status: r.status,
+            statusText: r.res.statusText,
+            headers: r.headers,
+          };
+        },
+        "the video may still be made at Google (interaction not known yet)"
+      )
+  );
   return finishInteraction(conn, created, rawRequest, request, started, modelId, options?.signal);
 }
 
@@ -440,7 +461,8 @@ export async function googleResumeVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const conn = connect(modelId, options, job.slot);
+  const deadlineAt = Number.isFinite(job.deadlineMs) ? started + job.deadlineMs : undefined;
+  const conn = connect(modelId, options, job.slot, deadlineAt);
   const url = `${conn.baseUrl}/interactions/${encodeURIComponent(job.jobId)}`;
   const getHeaders: Record<string, string> = { ...conn.headers };
   delete getHeaders["Content-Type"];
@@ -458,17 +480,19 @@ export async function googleResumeVideo(
     signal: options?.signal ?? new AbortController().signal,
     ...(job.onProgress ? { onProgress: job.onProgress } : {}),
     poll: async () => {
-      const got = await conn.retry(async (): Promise<Exchange> => {
-        const r = await conn.call(url, { method: "GET", headers: getHeaders }, "The Google interaction check");
-        const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
-        throwGoogleHttpError(r.status, url, text, modelId, r.headers);
-        return {
-          reply: parseInteraction(text, r.status, url, modelId),
-          status: r.status,
-          statusText: r.res.statusText,
-          headers: r.headers,
-        };
-      });
+      const got = await conn.retry(
+        (): Promise<Exchange> =>
+          conn.call(url, { method: "GET", headers: getHeaders }, "The Google interaction check", async (r) => {
+            const text = await readTextCapped(r.res, BULK_REPLY_LIMIT);
+            throwGoogleHttpError(r.status, url, text, modelId, r.headers);
+            return {
+              reply: parseInteraction(text, r.status, url, modelId),
+              status: r.status,
+              statusText: r.res.statusText,
+              headers: r.headers,
+            };
+          })
+      );
       return got.reply.status === "in_progress" ? { done: false, status: "in_progress" } : { done: true, value: got };
     },
   });

@@ -283,6 +283,33 @@ describe("Google video: a big clip is delivered as a link", () => {
     expect(err.message).not.toContain("not known yet");
     expect(err.jobId).toBe("v1_abc");
   });
+
+  it("keeps the timeout active while reading a stalled create body", async () => {
+    let bodyAborted = false;
+    const stallCreate = (async (_url: string, init: RequestInit) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener(
+              "abort",
+              () => {
+                bodyAborted = true;
+                controller.error(init.signal?.reason);
+              },
+              { once: true }
+            );
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as unknown as typeof fetch;
+    const started = Date.now();
+    const err = await generateVideo({ ...base, prompt: "x", fetch: stallCreate, retry: { maxRetries: 0 }, timeoutMs: 60 }).catch(
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(bodyAborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
 });
 
 describe("Google video: resumeVideo", () => {

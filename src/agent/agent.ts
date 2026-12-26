@@ -139,9 +139,9 @@ import { ConfigError, ValidationError, isAbortError, abortError } from "../types
  */
 const mergeDisposers = new WeakMap<AbortController, () => void>();
 
-/** Waits before run retry 1, 2, 3 ... (the last one repeats). Module-level so tests can shrink it; not public API. */
 // How many workers started by the copies of one fixed worker are listed one by one in `usageReport()`; the oldest past this fold into one line (totals stay exact).
 const MAX_COPIED_WORKER_NODES = 1000;
+/** Waits before run retry 1, 2, 3 ... (the last one repeats). Module-level so tests can shrink it; not public API. */
 export const RUN_RETRY_DELAYS_MS: number[] = [5_000, 15_000, 45_000, 60_000];
 
 /** Thrown when dynamic sub-agent spawning is enabled without an explicit model. */
@@ -788,7 +788,9 @@ export class Agent {
   // Takes the one-process lock of the folder this Agent persists to; throws ConfigError when another live process holds it; in: the constructor and importSession (a new session id is a new folder), out: a `.lock` file there.
   lockSessionFolder(): void {
     const dir = this.persistFolderFor(this.sessionId);
-    if (dir) lockFolder(dir);
+    if (!dir) return;
+    const onlyFile = !this.persistConfig?.dir && this.persistConfig?.file ? this.persistConfig.file : undefined;
+    lockFolder(dir, onlyFile ? { sweepFile: onlyFile } : undefined);
   }
 
   /** The lineage the workers this agent starts now get: its run in progress (for a worker, the call it answers) and the run at the top of the tree; empty outside a run. @internal */
@@ -2116,7 +2118,7 @@ export class Agent {
     this.toolTasks.start(call, this.sessionId, { done, cancel }, record.id);
   }
 
-  // Closes the saved tasks a named session started before a restart: that session lived in memory, so their results have nowhere to go; in: the constructor only (nothing runs yet), out: cancelled task records.
+  // Closes saved tasks that cannot resume after a restart: named-session tasks are cancelled, and non-wake running tasks are marked failed; in: the constructor only (nothing runs yet), out: updated task records.
   private dropNamedSessionTasks(): void {
     if (this.parentSessionId !== undefined) return;
     const store = this.backgroundTaskStore();
@@ -2124,6 +2126,12 @@ export class Agent {
     for (const record of [...store.listUndelivered(), ...store.listActive()]) {
       if (!this.isOwnTask(record)) {
         store.markCancelled(record.id, { error: "its named session was gone after a restart" });
+      } else if (record.status === "running" && record.wake !== true) {
+        try {
+          store.markFailed(record.id, "Interrupted by restart (wake was not enabled).");
+        } catch {
+          // why: a concurrently updated or unreadable record must not block startup.
+        }
       }
     }
   }

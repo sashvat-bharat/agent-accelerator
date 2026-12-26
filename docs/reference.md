@@ -225,7 +225,7 @@ Subscribe with `telemetryBus.onEvent((e) => e.code)`. Each event has `level`, `c
 | `cache_clamp` | A provider's cached-token count was larger than its input count and was reduced to it. |
 | `interaction_chain_evicted`, `interaction_chain_ttl_expired`, `interaction_history_shrink` | Google chaining: the server chain was dropped or expired, or the input tokens fell. |
 | `stream_buffer_overflow`, `stream_event_oversize` | A stream buffer limit was hit. |
-| `catalog_cache_write_failed` | The model catalog could not be saved. |
+| `catalog_cache_write_failed`, `catalog_refresh_failed`, `catalog_shard_corrupt` | The model catalog could not be saved, could not be refreshed (noting when no catalog is loaded at all), or a listed provider shard could not be read and the catalog was marked expired. |
 | `embedding_models_refresh_failed`, `embedding_models_cache_write_failed` | OpenRouter's embedding model list could not be refreshed (the saved copy is used) or saved (it stays in memory). |
 | `decision_models_refresh_failed`, `decision_models_cache_write_failed` | The same, for decision models. |
 

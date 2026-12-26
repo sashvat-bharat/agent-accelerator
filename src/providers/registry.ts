@@ -121,10 +121,6 @@ interface ResolvedModel {
 }
 
 /**
- * Resolves a model string (e.g. "google/model-id", "openai/gpt-5.5", "openrouter/scope/model:variant")
- * or ModelSpec into provider instance and model ID.
- */
-/**
  * Resolves `provider/model`, catalog specs, scoped OpenRouter IDs, and custom prefixes.
  *
  * @example `const { provider, modelId } = resolveModel("openai/gpt-5.5");`

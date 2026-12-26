@@ -44,20 +44,20 @@ describe("the heartbeat", () => {
     setLockTiming({ heartbeatMs: 20 });
     const dir = tmp();
     take(dir);
-    expect(Object.keys(owner(dir)).sort()).toEqual(["host", "pid", "startedAt"]);
+    expect(Object.keys(owner(dir)).sort()).toEqual(["host", "pid", "startedAt", "token"]);
     const old = new Date(Date.now() - 10 * MINUTES);
     fs.utimesSync(lockOf(dir), old, old);
     await Bun.sleep(120);
     expect(ageOf(dir)).toBeLessThan(5_000);
   });
 
-  test("a beat never replaces a lock another process took over: it only touches its time", () => {
+  test("a beat never replaces or refreshes a lock another process took over", () => {
     const dir = tmp();
     take(dir);
     foreignLock(dir, { pid: 4242, host: "elsewhere" }, 10 * MINUTES);
     beatHeldLocks();
     expect(owner(dir)).toMatchObject({ pid: 4242, host: "elsewhere" });
-    expect(ageOf(dir)).toBeLessThan(5_000);
+    expect(ageOf(dir)).toBeGreaterThan(5 * MINUTES);
   });
 });
 

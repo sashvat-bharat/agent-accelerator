@@ -61,6 +61,29 @@ describe("private address detection", () => {
       expect(isPrivateAddress(a)).toBe(true);
     }
   });
+
+  it("blocks multicast, reserved, broadcast, 192.0.0.0/24, 198.18.0.0/15, 6to4 private and local NAT64", () => {
+    for (const a of [
+      "192.0.0.1",
+      "198.18.0.1",
+      "198.19.255.254",
+      "224.0.0.1",
+      "239.255.255.255",
+      "240.0.0.1",
+      "255.255.255.255",
+      "ff02::1",
+      "2002:7f00:1::",
+      "2002:c0a8:101::",
+      "2002:c000:0001::",
+      "64:ff9b:1::1",
+      "::ffff:224.0.0.1",
+    ]) {
+      expect(isPrivateAddress(a), a).toBe(true);
+    }
+    for (const a of ["192.0.1.1", "198.20.0.1", "2002:0808:0808::"]) {
+      expect(isPrivateAddress(a), a).toBe(false);
+    }
+  });
 });
 
 describe("local path containment", () => {
@@ -270,13 +293,22 @@ describe("media URLs read by the SDK (normalizeMediaInput)", () => {
     expect((await normalizeMediaInput("https://public.example/x.png")).mimeType).toBe("image/png");
   });
 
-  it("does not guard a browser runtime, where the request comes from the user's own machine", async () => {
+  it("keeps the guard active on Node/Bun with DOM shims, and skips it only in a real browser runtime", async () => {
     (globalThis as any).fetch = async () => new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
-    (globalThis as any).window = { document: {} };
+    const g = globalThis as { window?: unknown; process?: unknown };
+    const prevProcess = g.process;
+    g.window = { document: {} };
     try {
+      // Server-side DOM shim (jsdom/happy-dom/SSR) still has Node/Bun versions.
+      await expect(normalizeMediaInput("http://169.254.169.254/latest/meta-data")).rejects.toBeInstanceOf(
+        RemoteFetchError
+      );
+      // Real browser runtime has no `process`.
+      g.process = undefined;
       expect((await normalizeMediaInput("http://localhost:3000/x.png")).mimeType).toBe("image/png");
     } finally {
-      delete (globalThis as any).window;
+      g.process = prevProcess;
+      delete g.window;
     }
     await expect(normalizeMediaInput("http://localhost:3000/x.png")).rejects.toBeInstanceOf(RemoteFetchError);
   });

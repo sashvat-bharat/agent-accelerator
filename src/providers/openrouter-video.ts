@@ -40,6 +40,7 @@ import {
 } from "./shared.ts";
 import { badReplyError, objectReplyProblem } from "./reply-guard.ts";
 import { throwOpenRouterHttpError } from "./openrouter-image.ts";
+import { DEFAULT_BASE_URLS } from "./base-urls.ts";
 
 /** The wait for a job when the call sets no deadline. */
 const NO_DEADLINE_MS = 24 * 60 * 60 * 1000;
@@ -97,7 +98,12 @@ function buildOpenRouterVideoBody(modelId: string, request: ProviderVideoRequest
 type Client = ReturnType<typeof connect>;
 
 // The connection of one call: key (a ConfigError when missing), base URL, headers, retry, and the two HTTP helpers; in: both entry points, out: the client.
-function connect(modelId: string, options: ProviderRequestOptions | undefined, slot: RequestSlot | undefined) {
+function connect(
+  modelId: string,
+  options: ProviderRequestOptions | undefined,
+  slot: RequestSlot | undefined,
+  deadlineAt: number | undefined
+) {
   const apiKey = resolveProviderApiKey("openrouter", options);
   if (!apiKey)
     throw new ConfigError("[Agent Accelerator] Missing OpenRouter API key. Set OPENROUTER_API_KEY or pass apiKey.");
@@ -110,16 +116,31 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
   const doFetch = options?.fetch ?? fetch;
   const timeoutMs = timeoutFor(options);
   const retry = { ...retryOptionsFrom(options), signal: options?.signal, label: { providerId: "openrouter", modelId } };
+  // Remaining time of the overall deadline, falling back to the per-request timeout when no finite deadline exists.
+  const remainingMs = (): number | undefined =>
+    deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : timeoutMs;
 
-  // One HTTP call under the request timeout (a timer that fires is a TimeoutError, the caller's abort stays an AbortError); in: submit, poll and download, out: the reply.
-  const call = async (target: string, init: RequestInit, what: string, note?: string): Promise<Response> => {
-    const { signal, cleanup } = combinedSignal(options?.signal, timeoutMs);
+  // One HTTP call whose timeout and abort signal stay active until `consume` finishes reading the body; in: submit, poll and download, out: `consume`'s result.
+  const call = async <T>(
+    target: string,
+    init: RequestInit,
+    what: string,
+    consume: (res: Response) => Promise<T>,
+    note?: string
+  ): Promise<T> => {
+    const budgetMs = remainingMs();
+    if (deadlineAt !== undefined && budgetMs !== undefined && budgetMs <= 0)
+      throw new TimeoutError(
+        `[Agent Accelerator] ${what} timed out after ${timeoutMs ?? 0} ms${note ? `; ${note}` : ""}.`
+      );
+    const { signal, cleanup } = combinedSignal(options?.signal, budgetMs);
     try {
-      return await doFetch(target, { ...init, signal });
+      const res = await doFetch(target, { ...init, signal });
+      return await consume(res);
     } catch (err) {
-      if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && timeoutMs !== undefined)
+      if ((isAbortError(err) || isTimeoutError(err)) && !options?.signal?.aborted && budgetMs !== undefined)
         throw new TimeoutError(
-          `[Agent Accelerator] ${what} timed out after ${timeoutMs} ms${note ? `; ${note}` : ""}.`
+          `[Agent Accelerator] ${what} timed out after ${timeoutMs ?? budgetMs} ms${note ? `; ${note}` : ""}.`
         );
       throw err;
     } finally {
@@ -133,32 +154,42 @@ function connect(modelId: string, options: ProviderRequestOptions | undefined, s
     what: string,
     note?: string
   ): Promise<{ reply: JobReply; res: Response }> => {
-    const res = await call(target, init, what, note);
-    const text = await readTextCapped(res, BULK_REPLY_LIMIT);
-    throwOpenRouterHttpError(res.status, target, text, modelId, headersToRecord(res.headers), "video");
-    let reply: JobReply;
-    try {
-      reply = JSON.parse(text) as JobReply;
-    } catch {
-      throw toConciseProviderError(
-        Object.assign(new Error("Invalid JSON response from OpenRouter Videos API"), {
-          statusCode: res.status,
-          responseBody: text.slice(0, 500),
-          url: target,
-        }),
-        "openrouter",
-        modelId
-      );
-    }
-    const problem = objectReplyProblem(reply);
-    if (problem) throw badReplyError("openrouter", modelId, target, problem, text);
-    return { reply, res };
+    return call(
+      target,
+      init,
+      what,
+      async (res) => {
+        const text = await readTextCapped(res, BULK_REPLY_LIMIT);
+        throwOpenRouterHttpError(res.status, target, text, modelId, headersToRecord(res.headers), "video");
+        let reply: JobReply;
+        try {
+          reply = JSON.parse(text) as JobReply;
+        } catch {
+          throw toConciseProviderError(
+            Object.assign(new Error("Invalid JSON response from OpenRouter Videos API"), {
+              statusCode: res.status,
+              responseBody: text.slice(0, 500),
+              url: target,
+            }),
+            "openrouter",
+            modelId
+          );
+        }
+        const problem = objectReplyProblem(reply);
+        if (problem) throw badReplyError("openrouter", modelId, target, problem, text);
+        return { reply, res };
+      },
+      note
+    );
   };
+  // Never retry once the overall deadline has already expired.
+  const beforeDeadline = (): boolean => deadlineAt === undefined || Date.now() < deadlineAt;
   // One request under the retry rules; each attempt holds a `concurrency` slot only while it runs, never across the waits; in: submit, poll and download, out: its value.
-  const attempt = <T>(fn: () => Promise<T>): Promise<T> => withRetries(slot ? () => slot(fn) : fn, retry);
+  const attempt = <T>(fn: () => Promise<T>): Promise<T> =>
+    withRetries(slot ? () => slot(fn) : fn, { ...retry, only: beforeDeadline });
   // The request that starts a paid job: sent again only when nothing can have started; in: the submit call, out: its value.
   const submit = <T>(fn: () => Promise<T>): Promise<T> =>
-    withRetries(slot ? () => slot(fn) : fn, { ...retry, only: startedNothing });
+    withRetries(slot ? () => slot(fn) : fn, { ...retry, only: (err) => beforeDeadline() && startedNothing(err) });
   return { baseUrl, headers, getHeaders, attempt, submit, call, jsonCall, signal: options?.signal };
 }
 
@@ -204,10 +235,10 @@ async function finishJob(
     },
   });
 
-  // The file: the key-protected link (the key goes only to OpenRouter's own host), else the signed link, which needs no key.
+  // The file: the key-protected link (rewritten to a configured proxy base URL; the key goes only to that origin), else the signed link, which needs no key.
   const origin = new URL(c.baseUrl).origin;
   const fileTarget = done.unsigned_urls?.[0]
-    ? { url: new URL(done.unsigned_urls[0], origin).toString(), signed: false }
+    ? { url: resolveUnsignedFileUrl(done.unsigned_urls[0], c.baseUrl), signed: false }
     : done.urls?.[0]
       ? { url: done.urls[0], signed: true }
       : undefined;
@@ -217,25 +248,22 @@ async function finishJob(
       jobId
     );
   const sendKey = !fileTarget.signed && new URL(fileTarget.url).origin === origin;
-  const fileHeaders = sendKey ? c.getHeaders : redactedNone(c.getHeaders);
+  const fileHeaders = sendKey ? c.getHeaders : foreignFileHeaders(c.getHeaders);
   const file = await c
-    .attempt(async () => {
-      const res = await c.call(
-        fileTarget.url,
-        { method: "GET", headers: fileHeaders },
-        "The OpenRouter video download"
-      );
-      if (res.status < 200 || res.status >= 300)
-        throwOpenRouterHttpError(
-          res.status,
-          fileTarget.url,
-          await readTextCapped(res, ERROR_BODY_LIMIT),
-          modelId,
-          headersToRecord(res.headers),
-          "video"
-        );
-      return { bytes: await readBytesCapped(res, DOWNLOAD_LIMIT), type: res.headers.get("content-type") };
-    })
+    .attempt(() =>
+      c.call(fileTarget.url, { method: "GET", headers: fileHeaders }, "The OpenRouter video download", async (res) => {
+        if (res.status < 200 || res.status >= 300)
+          throwOpenRouterHttpError(
+            res.status,
+            fileTarget.url,
+            await readTextCapped(res, ERROR_BODY_LIMIT),
+            modelId,
+            headersToRecord(res.headers),
+            "video"
+          );
+        return { bytes: await readBytesCapped(res, DOWNLOAD_LIMIT), type: res.headers.get("content-type") };
+      })
+    )
     .catch((err: unknown) => {
       throw withJobId(err, jobId);
     });
@@ -271,7 +299,8 @@ export async function openrouterGenerateVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const c = connect(modelId, options, request.slot);
+  const deadlineAt = Number.isFinite(request.deadlineMs) ? started + request.deadlineMs : undefined;
+  const c = connect(modelId, options, request.slot, deadlineAt);
   const url = `${c.baseUrl}/videos`;
   // Provider routing and `user` come from the developer's `openrouter` setting, exactly as for chat.
   const setting = openRouterSetting();
@@ -313,7 +342,8 @@ export async function openrouterResumeVideo(
   options?: ProviderRequestOptions
 ): Promise<ProviderVideoResult> {
   const started = Date.now();
-  const c = connect(modelId, options, request.slot);
+  const deadlineAt = Number.isFinite(request.deadlineMs) ? started + request.deadlineMs : undefined;
+  const c = connect(modelId, options, request.slot, deadlineAt);
   const rawRequest = {
     url: `${c.baseUrl}/videos/${encodeURIComponent(request.jobId)}`,
     method: "GET",
@@ -323,9 +353,24 @@ export async function openrouterResumeVideo(
   return finishJob(c, modelId, request.jobId, request, started, rawRequest);
 }
 
-// The headers without any credential, for a download from a host that is not OpenRouter's; in: the file step, out: a copy.
-function redactedNone(h: Record<string, string>): Record<string, string> {
-  const out = { ...h };
-  for (const k of Object.keys(out)) if (k.toLowerCase() === "authorization") delete out[k];
+// Resolves an OpenRouter `unsigned_urls` link against `baseUrl`, rewriting OpenRouter API file links to the configured proxy base URL; in: finishJob, out: the download URL.
+function resolveUnsignedFileUrl(raw: string, baseUrl: string): string {
+  const base = new URL(baseUrl);
+  const def = new URL(DEFAULT_BASE_URLS.openrouter);
+  const defaultPath = def.pathname.replace(/\/+$/, "");
+  const resolved = new URL(raw, base.origin);
+  if (resolved.origin === def.origin && resolved.pathname.startsWith(`${defaultPath}/`)) {
+    const suffix = resolved.pathname.slice(defaultPath.length);
+    return `${base.origin}${base.pathname.replace(/\/+$/, "")}${suffix}${resolved.search}${resolved.hash}`;
+  }
+  return resolved.toString();
+}
+
+// Keeps only `User-Agent` when downloading a video file from a host other than the configured base URL's origin; in: finishJob, out: minimal headers.
+function foreignFileHeaders(h: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) {
+    if (k.toLowerCase() === "user-agent") out[k] = v;
+  }
   return out;
 }

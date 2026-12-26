@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { lockFolder, writeFileDurable } from "../src/utils/durable.ts";
+import { beatHeldLocks, lockFolder, ownsFolderLock, unlockFolder, writeFileDurable } from "../src/utils/durable.ts";
 import { Agent } from "../src/agent/agent.ts";
 import { ConfigError } from "../src/types/errors.ts";
 import { listScheduledActions, resetSchedulers } from "../src/scheduler/scheduler.ts";
@@ -110,6 +110,39 @@ describe("lockFolder", () => {
     fs.writeFileSync(path.join(dir, `a.json.tmp-${process.pid}-0badc0de`), "half");
     lockFolder(dir);
     expect(fs.readdirSync(dir).sort()).toEqual([".lock", "a.json"]);
+  });
+
+  it("checks lock ownership token in heartbeat, ownsFolderLock and unlockFolder so a displaced owner never deletes the new lock", () => {
+    const dir = tmp();
+    const lockFile = path.join(dir, ".lock");
+    lockFolder(dir);
+    expect(ownsFolderLock(dir)).toBe(true);
+    const displaced = JSON.stringify({ pid: process.pid, host: os.hostname(), token: "new-owner-token", startedAt: "now" });
+    fs.writeFileSync(lockFile, displaced);
+    expect(ownsFolderLock(dir)).toBe(false);
+    beatHeldLocks(); // drops the lost lock instead of touching the new owner's file
+    unlockFolder(dir);
+    expect(fs.existsSync(lockFile)).toBe(true);
+    expect(fs.readFileSync(lockFile, "utf8")).toBe(displaced);
+  });
+
+  it("throws ConfigError instead of spinning when the lock path exists as an unreadable directory", () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, ".lock")); // EISDIR: exists, cannot be read as a file
+    expect(() => lockFolder(dir)).toThrow(ConfigError);
+  });
+
+  it("with sweepFile, removes only that file's temp leftovers in the top folder and leaves subfolders alone", () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+    const own = path.join(dir, "chat.json.tmp-1234-abcd");
+    const otherTop = path.join(dir, "other.json.tmp-1234-abcd");
+    const nested = path.join(dir, "sub", "chat.json.tmp-1234-abcd");
+    for (const f of [own, otherTop, nested]) fs.writeFileSync(f, "x");
+    lockFolder(dir, { sweepFile: path.join(dir, "chat.json") });
+    expect(fs.existsSync(own)).toBe(false);
+    expect(fs.existsSync(otherTop)).toBe(true);
+    expect(fs.existsSync(nested)).toBe(true);
   });
 });
 

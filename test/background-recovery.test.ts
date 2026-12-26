@@ -453,4 +453,51 @@ describe("background sub-agent crash recovery (SIGKILL)", () => {
       agent.close();
     }
   });
+
+  it("marks non-wake running task records as failed on restart instead of leaving them running forever", async () => {
+    const root = tmp();
+    const seed = new Agent({
+      model: "groq/test-model",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      sessionId: "bgcrash",
+      persist: { dir: root },
+      dynamicSubagents: { enabled: true, model: "groq/test-model" },
+      fetch: (async () => reply({}, "seeded")) as unknown as typeof fetch,
+    });
+    await seed.run("hi");
+    seed.close();
+
+    const store = BackgroundTaskStore.forSession(root, "bgcrash");
+    const rec = store.create({
+      id: "task-nowake-1",
+      kind: "dynamic",
+      workerId: "w-nowake",
+      workerName: "manual",
+      workerSessionId: "bgcrash-w-nowake",
+      task: "started from code",
+      wake: false,
+    });
+    expect(store.listActive().map((r) => r.id)).toEqual([rec.id]);
+
+    const agent = new Agent({
+      model: "groq/test-model",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      sessionId: "bgcrash",
+      persist: { dir: root },
+      dynamicSubagents: { enabled: true, model: "groq/test-model" },
+      fetch: (async () => reply({}, "unused")) as unknown as typeof fetch,
+    });
+    try {
+      await agent.waitForIdle();
+      const after = BackgroundTaskStore.forSession(root, "bgcrash");
+      expect(after.listActive()).toHaveLength(0);
+      const updated = after.get(rec.id)!;
+      expect(updated.status).toBe("failed");
+      expect(updated.error).toContain("Interrupted by restart");
+    } finally {
+      agent.close();
+    }
+  });
 });

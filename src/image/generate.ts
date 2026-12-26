@@ -226,11 +226,14 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
   }
   if (images.length === 0) {
     const why = done.map((r) => r.text || r.finishReason).find(Boolean);
-    throw new ProviderError(`[${def.model}] returned no image${why ? `: ${why}` : ""}.`, {
-      provider: def.provider,
-      model: def.id,
-      retryable: false,
-    });
+    throw Object.assign(
+      new ProviderError(`[${def.model}] returned no image${why ? `: ${why}` : ""}.`, {
+        provider: def.provider,
+        model: def.id,
+        retryable: false,
+      }),
+      { partial: { images: [], usage: sumUsage(done) } }
+    );
   }
   const usage = sumUsage(done);
   const first = done[0]!;

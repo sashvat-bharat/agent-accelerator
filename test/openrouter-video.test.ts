@@ -90,11 +90,37 @@ describe("OpenRouter video: submit, poll, download", () => {
     expect(m.calls[2]!.headers["authorization"]).toBeUndefined();
   });
 
-  it("a key-protected link on another host never gets the key", async () => {
+  it("a key-protected link on another host never gets the key or custom headers", async () => {
     const m = recordingFetch(accepted, job("completed", { unsigned_urls: ["https://evil.test/steal.mp4"], usage: { cost: 1 } }), file);
-    await generateVideo({ ...base, prompt: "p", duration: 4, fetch: m.fn });
+    await generateVideo({
+      ...base,
+      prompt: "p",
+      duration: 4,
+      headers: { "x-api-key": "S1", "cf-aig-authorization": "S2", Cookie: "sid=1", "User-Agent": "Custom/1.0" },
+      fetch: m.fn,
+    });
     expect(m.calls[2]!.url).toBe("https://evil.test/steal.mp4");
-    expect(m.calls[2]!.headers["authorization"]).toBeUndefined();
+    expect(m.calls[2]!.headers).toEqual({ "user-agent": "Custom/1.0" });
+  });
+
+  it("rewrites absolute OpenRouter API file links through a configured proxy baseUrl and sends the key", async () => {
+    const proxyBase = "https://proxy.test/or/v1";
+    const absoluteFile = `https://openrouter.ai/api/v1/videos/${JOB}/content?index=0`;
+    const m = recordingFetch(
+      jsonAnswer({ id: JOB, status: "pending" }, 202),
+      job("completed", { unsigned_urls: [absoluteFile], usage: { cost: 1.2 } }),
+      file
+    );
+    const r = await generateVideo({ ...base, baseUrl: proxyBase, prompt: "p", duration: 4, fetch: m.fn });
+    expect(m.calls[2]!.url).toBe(`${proxyBase}/videos/${JOB}/content?index=0`);
+    expect(m.calls[2]!.headers["authorization"]).toBe("Bearer KEY");
+    expect(r.video.bytes.byteLength).toBe(CLIP.byteLength);
+
+    const { resumeVideo } = await import("../src/video/resume.ts");
+    const m2 = recordingFetch(job("completed", { unsigned_urls: [absoluteFile], usage: { cost: 1.2 } }), file);
+    await resumeVideo({ model: VEO, jobId: JOB, apiKey: "KEY", baseUrl: proxyBase, fetch: m2.fn, pollIntervalMs: 1 });
+    expect(m2.calls[1]!.url).toBe(`${proxyBase}/videos/${JOB}/content?index=0`);
+    expect(m2.calls[1]!.headers["authorization"]).toBe("Bearer KEY");
   });
 
   it("duration 'auto' is sent as -1 on a model that can choose", async () => {
@@ -259,5 +285,61 @@ describe("OpenRouter video: the request that starts a job", () => {
       const r = await generateVideo({ ...base, prompt: "x", fetch: m.fn, retry });
       expect([posts(m), r.jobId]).toEqual([2, JOB]);
     }
+  });
+
+  it("keeps the timeout active while reading a stalled download body and enforces one overall deadline", async () => {
+    let downloadAborted = false;
+    const stallBody = (init: RequestInit) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener(
+              "abort",
+              () => {
+                downloadAborted = true;
+                controller.error(init.signal?.reason);
+              },
+              { once: true }
+            );
+          },
+        }),
+        { status: 200, headers: { "content-type": "video/mp4" } }
+      );
+    let step = 0;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      step++;
+      if (step === 1) return accepted();
+      if (step === 2) return done()();
+      return stallBody(init);
+    }) as unknown as typeof globalThis.fetch;
+    const started = Date.now();
+    const err = await generateVideo({ ...base, prompt: "x", fetch, retry: { maxRetries: 0 }, timeoutMs: 80 }).catch(
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(err.jobId).toBe(JOB);
+    expect(downloadAborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it("uses only the remaining time of the overall deadline on later requests", async () => {
+    let step = 0;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      step++;
+      if (step === 1) {
+        await new Promise((r) => setTimeout(r, 70));
+        return accepted();
+      }
+      if (step === 2) return done()();
+      return await new Promise<Response>((_, reject) =>
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+      );
+    }) as unknown as typeof globalThis.fetch;
+    const started = Date.now();
+    const err = await generateVideo({ ...base, prompt: "x", fetch, retry: { maxRetries: 0 }, timeoutMs: 120 }).catch(
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(Date.now() - started).toBeLessThan(200);
   });
 });

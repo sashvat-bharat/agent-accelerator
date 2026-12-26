@@ -9,6 +9,7 @@ const SRC_INDEX = path.resolve(import.meta.dir, "../src/index.ts");
 const catalog = () => ({
   google: { models: { "gemini-3.5-flash-lite": { id: "gemini-3.5-flash-lite", name: "G" } } },
   openai: { models: { "gpt-5": { id: "gpt-5", name: "O" } } },
+  anthropic: { models: { "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "A" } } },
   openrouter: { models: { "x/y": { id: "x/y", name: "R", modalities: { input: ["text"], output: ["text"] } } } },
 });
 
@@ -107,7 +108,7 @@ console.log(JSON.stringify({ before: before.loaded, after: s.loaded, waited: Dat
       expect(res.after).toBe(true);
       expect(res.waited).toBeGreaterThanOrEqual(100);
       expect(res.calls).toBe(1);
-      expect(res.models).toBe(3);
+      expect(res.models).toBe(4);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -248,7 +249,7 @@ console.log(JSON.stringify(out));
         [true, 3, "HTTP 503 Service Unavailable"],
         [true, 3, "the reply is not JSON"],
         [true, 3, "the reply is not the models.dev catalog"],
-        [true, 3, null],
+        [true, 4, null],
       ]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -324,6 +325,57 @@ console.log(JSON.stringify({ names: listed.map((m) => m.name), lookup: getModelF
 `
       );
       expect(res).toEqual({ names: ["Mine"], lookup: "Mine" }); // the list and the lookup agree
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("catalog refresh warnings and shard integrity", () => {
+  it("emits catalog_refresh_failed when a cold refresh fails and rejects payloads missing a supported provider", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
+    try {
+      const res = await inSubprocess(
+        dir,
+        `
+import { refreshModelCatalog, telemetryBus } from ${JSON.stringify(SRC_INDEX)};
+const events = [];
+telemetryBus.onEvent((e) => events.push({ code: e.code, loaded: e.data?.loaded, msg: e.message }));
+globalThis.fetch = async () => { throw new Error("offline"); };
+await refreshModelCatalog({ force: true });
+const partial = {
+  google: { models: { "gemini-3.5-flash-lite": { id: "gemini-3.5-flash-lite", name: "G" } } },
+  openai: { models: { "gpt-5": { id: "gpt-5", name: "O" } } },
+  anthropic: { models: { "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "A" } } },
+};
+globalThis.fetch = async () => new Response(JSON.stringify(partial), { status: 200 });
+const rejected = await refreshModelCatalog({ force: true });
+console.log(JSON.stringify({ events, error: rejected.error }));
+`
+      );
+      expect(res.events.some((e: { code: string; loaded: boolean }) => e.code === "catalog_refresh_failed" && e.loaded === false)).toBe(true);
+      expect(res.error).toContain("openrouter");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits catalog_shard_corrupt when a listed shard cannot be parsed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accel-cat-"));
+    try {
+      writeCache(dir, Date.now(), 3_600_000);
+      fs.writeFileSync(path.join(dir, "google", "models.json"), "{ broken");
+      const res = await inSubprocess(
+        dir,
+        `
+import { getModelFromCatalog, telemetryBus } from ${JSON.stringify(SRC_INDEX)};
+const codes = [];
+telemetryBus.onEvent((e) => codes.push(e.code));
+getModelFromCatalog("google", "gemini-3.5-flash-lite");
+console.log(JSON.stringify({ codes }));
+`
+      );
+      expect(res.codes).toContain("catalog_shard_corrupt");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

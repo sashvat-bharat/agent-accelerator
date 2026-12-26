@@ -15,7 +15,7 @@
  * Also implemented: `text.format` structured output, `max_output_tokens`.
  *
  * Out of scope (never sent): background, conversation, previous_response_id
- * chaining, include, metadata, truncation, safety_identifier,
+ * chaining, metadata, truncation, safety_identifier,
  * prompt_cache_options explicit breakpoints, built-in/MCP tools. Those remain
  * UNSUPPORTED and are handled via warn+drop in the canonical layer where
  * applicable.
