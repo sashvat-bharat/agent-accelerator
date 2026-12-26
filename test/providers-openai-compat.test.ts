@@ -496,4 +496,47 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
     expect(sentCall.id).toBe(storedId);
     expect(sentMsgs[2]!.tool_call_id).toBe(storedId);
   });
+
+  it("records only headers actually sent when sendSessionHeaders is false", async () => {
+    let wireHeaders: Record<string, string> = {};
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      wireHeaders = init.headers as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          id: "c-hdr",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    const res = await p.generate(
+      "m",
+      { messages: [{ role: "user", content: "hi" }] },
+      { sessionId: "sess-1", sendSessionHeaders: false }
+    );
+    const recorded = res.raw?.request?.headers ?? {};
+    expect(Object.keys(wireHeaders).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
+    expect(Object.keys(recorded).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
+    expect(Object.keys(recorded).some((k) => k.toLowerCase() === "x-client-request-id")).toBe(false);
+
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      wireHeaders = init.headers as Record<string, string>;
+      return new Response(
+        'data: {"id":"c-hdr2","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      );
+    };
+    const streamed = await p
+      .stream(
+        "m",
+        { messages: [{ role: "user", content: "hi" }] },
+        { sessionId: "sess-2", sendSessionHeaders: false }
+      )
+      .result();
+    const sRecorded = streamed.raw?.request?.headers ?? {};
+    expect(Object.keys(sRecorded).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
+    expect(Object.keys(sRecorded).some((k) => k.toLowerCase() === "x-client-request-id")).toBe(false);
+  });
 });

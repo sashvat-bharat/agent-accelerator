@@ -1057,15 +1057,11 @@ export class OpenAICompatibleChatProvider implements Provider {
     const tools = options?.tools as StandardToolDeclaration[] | undefined;
     const body = await this.buildBody(clean, context, options, tools, false);
 
-    const auditRaw: Record<string, string> = {
-      ...buildSessionHeaders(this.prefix, options?.headers, sessionId),
-      "Content-Type": "application/json",
-      ...(apiKey ? { Authorization: "[REDACTED]" } : {}),
-    };
+    const initHeaders = this.requestInit(body, options, apiKey, sessionId).headers as Record<string, string>;
     const rawRequest = {
       url,
       method: "POST",
-      headers: redactedHeaders(auditRaw),
+      headers: redactedHeaders(initHeaders),
       body,
     };
 
@@ -1110,15 +1106,11 @@ export class OpenAICompatibleChatProvider implements Provider {
         const tools = options?.tools as StandardToolDeclaration[] | undefined;
         const body = await this.buildBody(clean, context, options, tools, true);
 
-        const streamAuditRaw: Record<string, string> = {
-          ...buildSessionHeaders(prefix, options?.headers, sessionId),
-          "Content-Type": "application/json",
-          ...(apiKey ? { Authorization: "[REDACTED]" } : {}),
-        };
+        const initHeaders = this.requestInit(body, options, apiKey, sessionId).headers as Record<string, string>;
         const rawRequest = {
           url,
           method: "POST",
-          headers: redactedHeaders(streamAuditRaw),
+          headers: redactedHeaders(initHeaders),
           body,
         };
 
