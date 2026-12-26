@@ -41,15 +41,22 @@ export function parseArguments(raw: unknown): Record<string, unknown> {
   }
 }
 
-/** Which streamed tool call a Chat Completions tool-call piece belongs to: its `index` when it has one; without one, a new call when it carries an id other than the current call's (some servers send parallel calls with ids but no index), else the current call `last` (an arguments piece). */
+/** Which streamed tool call a Chat Completions tool-call piece belongs to: its `index` when it has one (starting a new call if that index already holds a different non-empty id); without one, a new call when it carries an id other than the current call's, else the current call `last`. */
 export function streamedCallIndex(
   piece: { index?: unknown; id?: unknown },
   calls: ReadonlyMap<number, { id: string }>,
   last: number
 ): number {
-  if (typeof piece.index === "number") return piece.index;
+  const newId = typeof piece.id === "string" && piece.id ? piece.id : undefined;
+  if (typeof piece.index === "number") {
+    const existing = calls.get(piece.index)?.id;
+    if (newId && existing && existing !== newId) {
+      return Math.max(-1, ...calls.keys()) + 1;
+    }
+    return piece.index;
+  }
   const current = calls.get(last)?.id;
-  if (typeof piece.id === "string" && piece.id && current && current !== piece.id) {
+  if (newId && current && current !== newId) {
     return Math.max(-1, ...calls.keys()) + 1;
   }
   return last;

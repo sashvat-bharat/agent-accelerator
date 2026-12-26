@@ -36,6 +36,8 @@ describe("streamedCallIndex", () => {
     expect(streamedCallIndex({ id: "call_a" }, new Map(), 0)).toBe(0); // the first call
     expect(streamedCallIndex({ id: "call_b" }, new Map([[0, { id: "" }]]), 0)).toBe(0); // the current call has no id yet
     expect(streamedCallIndex({ id: "call_c" }, new Map([[0, { id: "a" }], [5, { id: "b" }]]), 5)).toBe(6);
+    expect(streamedCallIndex({ index: 0, id: "call_b" }, calls, 0)).toBe(1); // repeated index with a new id starts a new call
+    expect(streamedCallIndex({ index: 0, id: "call_a" }, calls, 0)).toBe(0); // repeated index with the same id continues it
   });
 });
 
@@ -75,6 +77,18 @@ describe("parallel streamed tool calls without an index", () => {
           [{ index: 0, ...call("call_a", '{"city":', "weather") }],
           [{ index: 1, ...call("call_b", '{"city":"Rome"}', "weather") }],
           [{ index: 0, ...call(undefined, '"Paris"}') }],
+        ])
+      ).toEqual([
+        ["call_a", { city: "Paris" }],
+        ["call_b", { city: "Rome" }],
+      ]);
+    });
+
+    it(`${name}: repeated index 0 with distinct ids starts separate calls`, async () => {
+      expect(
+        await callsOf(make, [
+          [{ index: 0, ...call("call_a", '{"city":"Paris"}', "weather") }],
+          [{ index: 0, ...call("call_b", '{"city":"Rome"}', "weather") }],
         ])
       ).toEqual([
         ["call_a", { city: "Paris" }],
