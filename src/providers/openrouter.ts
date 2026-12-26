@@ -253,6 +253,7 @@ function plainReplyAsStream(res: Response, text: string, url: string, modelId: s
   const failure = chunkError(reply["error"], url, modelId);
   if (failure) throw failure;
   const first = (Array.isArray(choices) ? choices[0] : undefined) as Record<string, unknown> | undefined;
+  if (first?.["finish_reason"] === "error") throw finishReasonError("openrouter", modelId, url, "The reply");
   const message = (first?.["message"] ?? {}) as Record<string, unknown>;
   const calls = message["tool_calls"];
   const delta = Array.isArray(calls)

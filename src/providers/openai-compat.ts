@@ -739,9 +739,11 @@ function parseResponse(
   const finishReason =
     toolCalls.length > 0
       ? toolTurnFinishReason(wireReason || "stop", toolCalls)
-      : refusal
-        ? "refusal"
-        : wireReason || "stop";
+      : wireReason === "content_filter"
+        ? "content_filter"
+        : refusal
+          ? "refusal"
+          : wireReason || "stop";
   return {
     text,
     thinking: normalizeThinkingParts(thinkingParts),
@@ -1310,7 +1312,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;
-        } else if (refusalSeen) {
+        } else if (refusalSeen && finishReason !== "content_filter") {
           finishReason = "refusal";
           sawFinishReason = true;
         }

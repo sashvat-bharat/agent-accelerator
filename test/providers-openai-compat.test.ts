@@ -415,4 +415,31 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
     const res = await p.generate("m", { messages: [{ role: "user", content: "hi" }] });
     expect(res.finishReason).toBe("length");
   });
+
+  it("keeps content_filter when a refusal text accompanies finish_reason content_filter", async () => {
+    const body = {
+      id: "c-cf",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "content_filter",
+          message: { role: "assistant", content: "", refusal: "blocked" },
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    };
+    (globalThis as any).fetch = async () =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    expect((await p.generate("m", { messages: [{ role: "user", content: "hi" }] })).finishReason).toBe("content_filter");
+
+    const sse =
+      'data: {"id":"c-cf2","choices":[{"index":0,"delta":{"refusal":"blocked"},"finish_reason":"content_filter"}]}\n\n' +
+      "data: [DONE]\n\n";
+    (globalThis as any).fetch = async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    expect((await p.stream("m", { messages: [{ role: "user", content: "hi" }] }).result()).finishReason).toBe(
+      "content_filter"
+    );
+  });
 });

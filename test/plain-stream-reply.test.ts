@@ -229,4 +229,20 @@ describe("a stream request answered in one piece", () => {
     expect([err.retryable, err.status]).toEqual([true, 502]);
     expect(err.message).toContain("has not finished");
   });
+
+  it("openrouter: a plain JSON reply with finish_reason error is retried", async () => {
+    let calls = 0;
+    const fn = (async () => {
+      calls++;
+      const body =
+        calls === 1
+          ? { id: "r1", choices: [{ finish_reason: "error", message: { role: "assistant", content: "" } }] }
+          : GOOD.openrouter;
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const agent = agentFor("openrouter", fn, { retry: { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 } });
+    const res = await agent.stream("hi").result();
+    expect(calls).toBe(2);
+    expect(res.text).toBe("hi");
+  });
 });
