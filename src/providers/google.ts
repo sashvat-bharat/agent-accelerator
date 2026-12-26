@@ -736,8 +736,8 @@ async function latestTurnInput(
 
   const idsByName = callIdsByName(messages);
   for (let i = 0; i <= lastAssistant; i++) {
-    const earlier = messages[i]!;
-    if (earlier.role === "tool" && typeof earlier.content === "string" && earlier.name) {
+    const earlier = messages[i];
+    if (earlier && earlier.role === "tool" && typeof earlier.content === "string" && earlier.name) {
       idsByName.get(earlier.name)?.shift();
     }
   }
