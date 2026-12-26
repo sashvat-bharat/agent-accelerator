@@ -509,12 +509,40 @@ export function openStreamResponse<T>(args: {
   );
 }
 
-/** Ends a stream with a reply that came in one piece: its thinking and text as one delta each, each tool call and the end event, then the response. */
+const PLAIN_REPLY_CHUNK = 512 * 1024;
+
+/** Splits a whole reply text into chunks under the stream event size cap without splitting surrogate pairs; in: endWithPlainReply and plainReplyAsStream, out: chunks. */
+export function splitEventText(text: string): string[] {
+  if (text.length <= PLAIN_REPLY_CHUNK) return [text];
+  const chunks: string[] = [];
+  for (let i = 0; i < text.length; ) {
+    let end = Math.min(text.length, i + PLAIN_REPLY_CHUNK);
+    if (end < text.length) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end--; // never split a UTF-16 surrogate pair
+    }
+    chunks.push(text.slice(i, end));
+    i = end;
+  }
+  return chunks;
+}
+
+/** Ends a stream with a reply that came in one piece: its thinking and text as delta chunks, each tool call and the end event, then the response. */
 export function endWithPlainReply(eventStream: AssistantMessageEventStream, result: ProviderGenerateResult): void {
   if (result.thinking) {
-    eventStream.push({ type: "thinking_delta", thinkingDelta: result.thinking, partialThinking: result.thinking });
+    let partialThinking = "";
+    for (const chunk of splitEventText(result.thinking)) {
+      partialThinking += chunk;
+      eventStream.push({ type: "thinking_delta", thinkingDelta: chunk, partialThinking });
+    }
   }
-  if (result.text) eventStream.push({ type: "text_delta", delta: result.text, partialText: result.text });
+  if (result.text) {
+    let partialText = "";
+    for (const chunk of splitEventText(result.text)) {
+      partialText += chunk;
+      eventStream.push({ type: "text_delta", delta: chunk, partialText });
+    }
+  }
   for (const toolCall of result.toolCalls ?? []) eventStream.push({ type: "tool_call_complete", toolCall });
   const { usage, finishReason, responseId } = result;
   eventStream.push({ type: "done", delta: "", usage, finishReason, responseId });

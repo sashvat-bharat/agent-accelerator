@@ -88,6 +88,7 @@ import {
   resultToOutput,
   OPENROUTER_ROUTING_KEYS,
   callIdsByName,
+  splitEventText,
 } from "./shared.ts";
 import type { StreamingResponse } from "./shared.ts";
 import { badReplyError, chatReplyProblem } from "./reply-guard.ts";
@@ -256,11 +257,32 @@ function plainReplyAsStream(res: Response, text: string, url: string, modelId: s
   if (first?.["finish_reason"] === "error") throw finishReasonError("openrouter", modelId, url, "The reply");
   const message = (first?.["message"] ?? {}) as Record<string, unknown>;
   const calls = message["tool_calls"];
-  const delta = Array.isArray(calls)
-    ? { ...message, tool_calls: calls.map((call, index) => ({ index, ...(call as object) })) }
-    : message;
-  const chunk = { ...reply, choices: [{ index: 0, delta, finish_reason: first?.["finish_reason"] ?? null }] };
-  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+  const contentText = typeof message["content"] === "string" ? message["content"] : "";
+  const contentChunks = splitEventText(contentText);
+  const lines: string[] = [];
+  if (contentChunks.length > 1) {
+    const { content: _c, tool_calls: _tc, ...restMsg } = message;
+    // Emit leading content pieces on their own SSE frames so no single delta exceeds the event size cap.
+    for (let i = 0; i < contentChunks.length - 1; i++) {
+      lines.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: contentChunks[i] } }] })}\n\n`);
+    }
+    const lastDelta = {
+      ...restMsg,
+      content: contentChunks[contentChunks.length - 1],
+      ...(Array.isArray(calls) ? { tool_calls: calls.map((call, index) => ({ index, ...(call as object) })) } : {}),
+    };
+    lines.push(
+      `data: ${JSON.stringify({ ...reply, choices: [{ index: 0, delta: lastDelta, finish_reason: first?.["finish_reason"] ?? null }] })}\n\n`
+    );
+  } else {
+    const delta = Array.isArray(calls)
+      ? { ...message, tool_calls: calls.map((call, index) => ({ index, ...(call as object) })) }
+      : message;
+    const chunk = { ...reply, choices: [{ index: 0, delta, finish_reason: first?.["finish_reason"] ?? null }] };
+    lines.push(`data: ${JSON.stringify(chunk)}\n\n`);
+  }
+  lines.push("data: [DONE]\n\n");
+  return new Response(lines.join(""), {
     status: res.status,
     statusText: res.statusText,
     headers: res.headers,

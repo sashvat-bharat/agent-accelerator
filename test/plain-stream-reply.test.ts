@@ -245,4 +245,23 @@ describe("a stream request answered in one piece", () => {
     expect(calls).toBe(2);
     expect(res.text).toBe("hi");
   });
+
+  it("splits plain replies over 1 MB into multiple text_delta events", async () => {
+    const huge = "x".repeat(1_200_000);
+    const fn = (async () =>
+      new Response(
+        JSON.stringify({
+          id: "r-big",
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: huge } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as unknown as typeof fetch;
+    const { events, result } = await streamAll(agentFor("openrouter", fn), "hi");
+    const joined = events
+      .filter((e) => e.type === "text_delta")
+      .map((e) => e.delta ?? "")
+      .join("");
+    expect(joined.length).toBe(huge.length);
+    expect(result.text.length).toBe(huge.length);
+  });
 });
