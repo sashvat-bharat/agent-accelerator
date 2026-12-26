@@ -689,8 +689,8 @@ export class WorkerRegistry {
       throw new ValidationError(`Worker "${id}" is not currently running; use message() to send a new task.`);
     }
     const taskId = entry.active.taskId;
-    this.backgroundStore()?.appendSteer(taskId, clean, Date.now());
     entry.active.run.steer(clean);
+    this.backgroundStore()?.appendSteer(taskId, clean, Date.now());
     return {
       id: entry.meta.id,
       name: entry.meta.name,
@@ -698,6 +698,18 @@ export class WorkerRegistry {
       status: "steered",
       text: `Steered worker ${entry.meta.id} (task ${taskId}).`,
     };
+  }
+
+  /** Steers a running fixed worker only when it belongs to `expectedName`; used by `agentToTool`. @internal */
+  steerFixed(id: string, expectedName: string, text: string): WorkerSteerResult {
+    this.assertParentOpen();
+    const entry = this.open(id);
+    if (entry.meta.kind !== "fixed" || entry.meta.name !== expectedName) {
+      throw new ValidationError(
+        `Worker "${id}" does not belong to fixed sub-agent "${expectedName}"; pass an id returned by "${expectedName}".`
+      );
+    }
+    return this.steer(id, text);
   }
 
   /** Waits for an active worker run (or returns the most recent settled reply if it already finished). */

@@ -343,4 +343,80 @@ describe("non-blocking dynamic workers and mid-run steer", () => {
     expect(report.total.turns).toBe(10); // 7 initial + 1 auto-wake lead turns + 2 fixed worker turns, counted once
     lead.close();
   });
+
+  it("rejects steering another worker from a fixed tool and does not persist refused steers", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "aa-steer-guard-"));
+    tempDirs.push(root);
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowTool = tool({
+      name: "hold",
+      description: "Wait until released",
+      input: z.object({}),
+      execute: async () => {
+        enteredResolve();
+        await gate;
+        return "done";
+      },
+    });
+    const helper = new Agent({
+      name: "helper",
+      description: "Fixed helper",
+      instructions: "Help",
+      model: "groq/w",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      tools: { hold: slowTool },
+    });
+    const fetchMock = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { messages: Array<{ role: string }> };
+      const answered = body.messages.some((m) => m.role === "tool");
+      return new Response(
+        JSON.stringify(
+          answered
+            ? { id: "r", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }
+            : { id: "r", choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "hold", arguments: "{}" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }
+        ),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const lead = new Agent({
+      model: "groq/p",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      sessionId: "lead-guard",
+      persist: { dir: root },
+      subagents: [helper],
+      dynamicSubagents: { model: "groq/w", enabled: true, tools: { hold: slowTool } },
+      fetch: fetchMock,
+    });
+
+    const dyn = await lead.workers.spawn({ name: "dyn", instructions: "i", task: "go", tools: ["hold"] });
+    await entered;
+
+    // A fixed tool must refuse a dynamic worker's id.
+    expect(() => lead.workers.steerFixed(dyn.id, "helper", "wrong target")).toThrow(ValidationError);
+
+    // Fill the worker's steer inbox (limit 20); the 21st refused steer must not be recorded on disk.
+    for (let i = 1; i <= 20; i++) {
+      expect(lead.workers.steer(dyn.id, `steer-${i}`).status).toBe("steered");
+    }
+    expect(() => lead.workers.steer(dyn.id, "steer-21")).toThrow();
+
+    const store = BackgroundTaskStore.forSession(root, "lead-guard");
+    expect(store.get(dyn.taskId)?.steers).toHaveLength(20);
+    expect(store.get(dyn.taskId)?.steers.some((s) => s.text === "steer-21")).toBe(false);
+
+    release();
+    await lead.waitForSubagents();
+    await lead.waitForIdle();
+    lead.close();
+  });
 });
