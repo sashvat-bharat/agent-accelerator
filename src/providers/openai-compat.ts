@@ -469,17 +469,16 @@ async function fullHistoryMessages(
     const m = context.messages[mi];
     if (!m || m.role === "system") continue;
     if (m.role === "user") {
-      if (lastRole === "tool") {
-        messages.push({ role: "assistant", content: bridge });
-      }
       if (typeof m.content === "string") {
         if (m.content) {
+          if (lastRole === "tool") messages.push({ role: "assistant", content: bridge });
           messages.push({ role: "user", content: m.content });
           lastRole = "user";
         }
       } else {
         const blocks = await contentPartsToBlocks(m.content, model, download);
         if (blocks.length > 0) {
+          if (lastRole === "tool") messages.push({ role: "assistant", content: bridge });
           messages.push({ role: "user", content: blocks });
           lastRole = "user";
         }

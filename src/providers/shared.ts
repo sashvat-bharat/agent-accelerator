@@ -288,15 +288,31 @@ export function bareMime(mime: string | undefined): string | undefined {
   return mime ? beforeFirst(mime, ";").trim().toLowerCase() || undefined : undefined;
 }
 
-/** The assistant tool-call ids of a history, queued per tool name in order: a tool message whose content is a plain string (an imported or hand-built history) has no part id, so it takes the next id of its tool's queue; in: the Chat Completions history builders, out: the queues they `shift()`. */
+/** The assistant tool-call ids of a history not already answered by a structured `tool_result`, queued per tool name in order: a tool message whose content is a plain string takes the next unanswered id of its tool's queue; in: the history builders, out: the queues they `shift()`. */
 export function callIdsByName(messages: Message[]): Map<string, string[]> {
+  const pairing = new Map<string, string>();
+  for (const m of messages) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type === "tool_call") pairing.set(part.id, part.callId || part.id);
+    }
+  }
+  const answered = new Set<string>();
+  for (const m of messages) {
+    if (m.role !== "tool" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type === "tool_result") answered.add(pairing.get(part.id) || part.id);
+    }
+  }
   const queues = new Map<string, string[]>();
   for (const m of messages) {
     if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
     for (const part of m.content) {
       if (part.type !== "tool_call") continue;
+      const resolved = part.callId || part.id;
+      if (answered.has(resolved)) continue;
       const queue = queues.get(part.name) ?? [];
-      queue.push(part.callId || part.id);
+      queue.push(resolved);
       queues.set(part.name, queue);
     }
   }

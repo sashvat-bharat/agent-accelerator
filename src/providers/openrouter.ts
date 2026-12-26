@@ -512,19 +512,17 @@ async function fullHistoryMessages(
   for (const m of context.messages) {
     if (m.role === "system") continue;
     if (m.role === "user") {
-      // Strict routes reject `user` directly after `tool`: bridge with a
-      // synthetic assistant turn (pi api/openai-completions.ts:1233).
-      if (lastRole === "tool") {
-        messages.push({ role: "assistant", content: bridge });
-      }
       if (typeof m.content === "string") {
         if (m.content) {
+          // Strict routes reject `user` directly after `tool`: bridge with a synthetic assistant turn.
+          if (lastRole === "tool") messages.push({ role: "assistant", content: bridge });
           messages.push({ role: "user", content: m.content });
           lastRole = "user";
         }
       } else {
         const blocks = await contentPartsToBlocks(m.content, download);
         if (blocks.length > 0) {
+          if (lastRole === "tool") messages.push({ role: "assistant", content: bridge });
           messages.push({ role: "user", content: blocks });
           lastRole = "user";
         }

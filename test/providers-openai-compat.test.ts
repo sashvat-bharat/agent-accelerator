@@ -549,4 +549,40 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
       p.generate("m", { messages: [{ role: "user", content: "hi" }] }, { maxRetries: 0 })
     ).rejects.toThrow(/1 MB|too large|exceed/i);
   });
+
+  it("pairs plain-string tool messages with unanswered call ids and skips bridge turns for empty user messages", async () => {
+    let sent: { messages: Array<Record<string, unknown>> } | undefined;
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body)) as { messages: Array<Record<string, unknown>> };
+      return new Response(
+        JSON.stringify({
+          id: "c-pair",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "done" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    await p.generate("m", {
+      messages: [
+        { role: "user", content: "go" },
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_call", id: "call_A", name: "lookup", arguments: { q: "a" } },
+            { type: "tool_call", id: "call_B", name: "lookup", arguments: { q: "b" } },
+          ],
+        },
+        { role: "tool", content: [{ type: "tool_result", id: "call_A", name: "lookup", result: "ans-a" }] },
+        { role: "tool", name: "lookup", content: "ans-b" },
+        { role: "user", content: "" },
+        { role: "user", content: "next" },
+      ],
+    });
+    const toolMsgs = sent!.messages.filter((m) => m["role"] === "tool");
+    expect(toolMsgs.map((m) => m["tool_call_id"])).toEqual(["call_A", "call_B"]);
+    const bridges = sent!.messages.filter((m) => m["role"] === "assistant" && typeof m["content"] === "string");
+    expect(bridges).toHaveLength(1);
+  });
 });
