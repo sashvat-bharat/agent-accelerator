@@ -533,16 +533,8 @@ export class Scheduler {
     }
   }
 
-  // Removes the entry (only the process that removed it goes on), records `lastRun`, THEN emits (whether or not anyone listens); late = it replaced a missed occurrence, was delivered over two ticks after its time, or finished after it; in: deliverDue, out: task.json + the delivered event.
+  // Records `lastRun` first (so a crash never loses it), removes the entry (only the process that removed it emits), THEN emits at most once; late = it replaced a missed occurrence, was delivered over two ticks after its time, or finished after it; in: deliverDue, out: task.json + the delivered event.
   private deliver(entry: PendingDelivery, now: Date): void {
-    const removed = updateDeliveries(this.home, entry.id, (pending) => {
-      const i = pending.findIndex((p) => p.id === entry.id && p.file === entry.file);
-      if (i < 0) return false;
-      pending.splice(i, 1);
-      return true;
-    });
-    if (!removed) return; // another process took this delivery: exactly one process delivers it
-    this.invalidate();
     const deliverAt = parseLocalIso(entry.deliverAt).getTime();
     const late =
       entry.late === true ||
@@ -560,6 +552,14 @@ export class Scheduler {
         late,
       };
     });
+    const removed = updateDeliveries(this.home, entry.id, (pending) => {
+      const i = pending.findIndex((p) => p.id === entry.id && p.file === entry.file);
+      if (i < 0) return false;
+      pending.splice(i, 1);
+      return true;
+    });
+    if (!removed) return; // another process took this delivery: emit at most once
+    this.invalidate();
     const delivery: ScheduledDelivery = {
       id: entry.id,
       name,
