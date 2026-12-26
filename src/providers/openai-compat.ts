@@ -722,7 +722,7 @@ function parseResponse(
     const args = argumentsUnlessCut(parseArguments(sent), !!sent, wireReason ?? "");
     const sig = extractSignature(tc);
     toolCalls.push({
-      id: tc.id && !tc.id.includes("|") && tc.id.length <= 40 ? tc.id : clampToolCallId(tc.id || newToolCallId()),
+      id: clampToolCallId(tc.id || newToolCallId()), // the id history sends back, so stored and wire ids match
       name: tc.function?.name || "unknown",
       arguments: args,
       rawArguments:
@@ -1296,7 +1296,7 @@ export class OpenAICompatibleChatProvider implements Provider {
           const args = argumentsUnlessCut(parsed, !!(c.startArgs + c.deltaArgs).trim(), finishReason);
           const sig = signatures.get(index);
           const record: ToolCallRecord = {
-            id: c.id && !c.id.includes("|") && c.id.length <= 40 ? c.id : clampToolCallId(c.id || newToolCallId()),
+            id: clampToolCallId(c.id || newToolCallId()), // the id history sends back, so stored and wire ids match
             name: c.name,
             arguments: args,
             rawArguments: selectRawArguments(c.startArgs, c.deltaArgs),

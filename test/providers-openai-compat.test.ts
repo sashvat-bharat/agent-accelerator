@@ -442,4 +442,58 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
       "content_filter"
     );
   });
+
+  it("stores the same clamped tool-call id that it sends back in history", async () => {
+    const rawId = "functions.get_weather:0";
+    const bodies: Array<Record<string, unknown>> = [];
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (bodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "c-id1",
+            choices: [
+              {
+                index: 0,
+                finish_reason: "tool_calls",
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [{ id: rawId, type: "function", function: { name: "weather", arguments: "{}" } }],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "c-id2",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "sunny" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    const r1 = await p.generate("m", { messages: [{ role: "user", content: "weather?" }] });
+    const storedId = r1.toolCalls![0]!.id;
+    expect(storedId).not.toBe(rawId);
+    await p.generate("m", {
+      messages: [
+        { role: "user", content: "weather?" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_call", id: storedId, name: "weather", arguments: {} }],
+        },
+        { role: "tool", content: [{ type: "tool_result", id: storedId, name: "weather", result: "sunny" }] },
+      ],
+    });
+    const sentMsgs = bodies[1]!.messages as Array<Record<string, unknown>>;
+    const sentCall = (sentMsgs[1]!.tool_calls as Array<{ id: string }>)[0]!;
+    expect(sentCall.id).toBe(storedId);
+    expect(sentMsgs[2]!.tool_call_id).toBe(storedId);
+  });
 });
