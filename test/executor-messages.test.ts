@@ -61,4 +61,32 @@ describe("an afterTool hook", () => {
     const r = await one(chart, {}, { afterTool: () => ({ isError: true }) });
     expect([r.result, r.isError, kinds(r)]).toEqual(["chart.png", true, ["image"]]);
   });
+
+  it("hides ToolError messages from the model when expose is false", async () => {
+    const { ToolError } = await import("../src/index.ts");
+    const secret = tool({
+      name: "secret",
+      description: "d",
+      input: z.object({}),
+      execute: () => {
+        throw new ToolError("db password leaked", { expose: false });
+      },
+    });
+    const hidden = await one(secret, {});
+    expect(hidden.isError).toBe(true);
+    expect(String(hidden.result)).toContain("Tool execution failed");
+    expect(String(hidden.result)).not.toContain("db password leaked");
+
+    const shown = tool({
+      name: "shown",
+      description: "d",
+      input: z.object({}),
+      execute: () => {
+        throw new ToolError("bad city", { expose: true });
+      },
+    });
+    const visible = await one(shown, {});
+    expect(visible.isError).toBe(true);
+    expect(String(visible.result)).toContain("bad city");
+  });
 });

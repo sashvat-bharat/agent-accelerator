@@ -5,7 +5,7 @@ import { elapsedSince, monotonicNowMs, roundDurationMs } from "../session/timing
 import { raceAbort } from "../utils/abort.ts";
 import { makeMediaPart, mediaValueOf } from "../utils/media-part.ts";
 import { setOwn, toJsonSafe } from "../utils/serialization.ts";
-import { ConfigError } from "../types/errors.ts";
+import { ConfigError, ToolError } from "../types/errors.ts";
 import { isTransientError } from "../utils/errors.ts";
 import { isSubagentResult, makeSubagentResult } from "./subagent-result.ts";
 import { isToolContent, type ToolContent } from "./tool-content.ts";
@@ -1136,6 +1136,8 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
         } catch {
           message = sanitizeErrorMessage(err?.message || String(err));
         }
+      } else if (err instanceof ToolError && err.expose === false) {
+        message = "Tool execution failed";
       } else {
         message = sanitizeErrorMessage(err?.message || String(err));
       }
