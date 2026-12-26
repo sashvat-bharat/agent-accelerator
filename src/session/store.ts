@@ -476,17 +476,32 @@ function inlineBinaryMedia(messages: Message[]): Message[] {
 }
 
 /** Builds a storable snapshot from a live agent + optional telemetry. */
-export function buildSessionData(
-  agent: SessionAgentLike,
-  telemetry?: SessionTelemetry | SessionTotals | null
-): PersistedAgentSession {
+/** Builds the lightweight non-message/non-run metadata fields of a session snapshot; in: `buildSessionData` and `SessionJournal.metaOf`, out: metadata object. */
+export function buildSessionMeta(agent: SessionAgentLike): Record<string, unknown> {
   const rawModel = agent.modelStringOrSpec as string | { id?: string } | null | undefined;
   const model = typeof rawModel === "string" ? rawModel : (rawModel?.id ?? String(rawModel ?? ""));
   const rawSub = agent.subagentModel as string | { model?: string; id?: string } | null | undefined;
   const subagentModel = typeof rawSub === "string" ? rawSub : (rawSub?.model ?? rawSub?.id ?? undefined);
-  const totals = telemetry instanceof SessionTelemetry ? telemetry.toJSON() : (telemetry ?? undefined);
   const parentSessionId = typeof agent.parentSessionId === "string" ? agent.parentSessionId : undefined;
   const subagents = snapshotSubagents(agent.subagentTraces);
+  return {
+    model,
+    ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
+    ...(agent.thinkingConfig?.level ? { thinking: agent.thinkingConfig.level as string } : {}),
+    ...(agent.cache ? { cache: agent.cache } : {}),
+    ...(agent.context.systemPrompt ? { systemPrompt: agent.context.systemPrompt } : {}),
+    ...(parentSessionId ? { parentSessionId } : {}),
+    ...(subagents ? { subagents } : {}),
+  };
+}
+
+/** Builds a full serializable session snapshot from a live agent; in: `saveSessionDir` and `SessionJournal.snapshot`, out: `PersistedAgentSession`. */
+export function buildSessionData(
+  agent: SessionAgentLike,
+  telemetry?: SessionTelemetry | SessionTotals | null
+): PersistedAgentSession {
+  const meta = buildSessionMeta(agent);
+  const totals = telemetry instanceof SessionTelemetry ? telemetry.toJSON() : (telemetry ?? undefined);
   const messages = inlineBinaryMedia(stripRedundantRawArguments(agent.context.messages));
   const fixedUsage = readFixedUsage(agent.fixedUsage?.() ?? []); // a validated deep copy: the live nodes keep changing
   // Field order is the on-disk layout contract: identity → config →
@@ -496,15 +511,15 @@ export function buildSessionData(
   return {
     version: 1,
     sessionId: agent.sessionId,
-    model,
-    ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
-    ...(agent.thinkingConfig?.level ? { thinking: agent.thinkingConfig.level as string } : {}),
-    ...(agent.cache ? { cache: agent.cache } : {}),
-    ...(agent.context.systemPrompt ? { systemPrompt: agent.context.systemPrompt } : {}),
+    model: meta["model"] as string,
+    ...(meta["subagentModel"] ? { subagentModel: meta["subagentModel"] as string } : {}),
+    ...(meta["thinking"] ? { thinking: meta["thinking"] as string } : {}),
+    ...(meta["cache"] ? { cache: meta["cache"] as PersistedAgentSession["cache"] } : {}),
+    ...(meta["systemPrompt"] ? { systemPrompt: meta["systemPrompt"] as string } : {}),
     ...(totals ? { totals } : {}),
     messages,
-    ...(parentSessionId ? { parentSessionId } : {}),
-    ...(subagents ? { subagents } : {}),
+    ...(meta["parentSessionId"] ? { parentSessionId: meta["parentSessionId"] as string } : {}),
+    ...(meta["subagents"] ? { subagents: meta["subagents"] as PersistedAgentSession["subagents"] } : {}),
     ...(agent.runMarks && agent.runMarks.length > 0
       ? { runs: agent.runMarks.map((r) => ({ ...r, ...(r.timing ? { timing: structuredClone(r.timing) } : {}) })) }
       : {}),

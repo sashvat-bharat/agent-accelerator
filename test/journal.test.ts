@@ -459,4 +459,31 @@ describe("run marks and waiting prompts", () => {
     await run;
     await queued;
   });
+
+  it("metaOf skips cloning runMarks, usageTotals, and fixedUsage on every journal sync", async () => {
+    const root = tmp();
+    const { SessionJournal } = await import("../src/session/journal.ts");
+    const dir = path.join(root, "meta-fast");
+    fs.mkdirSync(dir, { recursive: true });
+    const journal = new SessionJournal(dir);
+    let fixedCalls = 0;
+    const fakeAgent = {
+      sessionId: "s-meta",
+      modelStringOrSpec: "groq/m",
+      context: { systemPrompt: "sys", messages: [user("hi")] },
+      get runMarks() {
+        throw new Error("metaOf must not read runMarks");
+      },
+      get usageTotals() {
+        throw new Error("metaOf must not read usageTotals");
+      },
+      fixedUsage() {
+        fixedCalls++;
+        throw new Error("metaOf must not call fixedUsage");
+      },
+    };
+    const meta = (journal as unknown as { metaOf: (a: unknown) => string }).metaOf(fakeAgent);
+    expect(JSON.parse(meta)).toEqual({ model: "groq/m", systemPrompt: "sys" });
+    expect(fixedCalls).toBe(0);
+  });
 });
