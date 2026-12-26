@@ -1008,13 +1008,14 @@ function parseInteraction(
     }
   }
 
+  const baseFinish = mapFinishReason(interaction.status);
   return {
     text,
     thinking: thinkingParts.length > 0 ? thinkingParts.join("\n") : undefined,
     thoughtSignature,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     usage: mapUsage(interaction.usage),
-    finishReason: mapFinishReason(interaction.status),
+    finishReason: toolCalls.length > 0 ? toolTurnFinishReason(baseFinish, toolCalls) : baseFinish,
     responseId: interaction.id,
     model: modelId,
     provider: "google",

@@ -643,14 +643,13 @@ function parseResponse(
   // `incomplete` -> length (content-filter truncations surface as
   // refusal when refusal text is present).
   const incompleteReason = (response as { incomplete_details?: { reason?: string } }).incomplete_details?.reason;
-  const finishReason =
-    toolCalls.length > 0
-      ? "tool_calls"
-      : refusalText || incompleteReason === "content_filter"
-        ? "refusal"
-        : response.status === "incomplete"
-          ? "length"
-          : "stop";
+  const baseFinish =
+    refusalText || incompleteReason === "content_filter"
+      ? "refusal"
+      : response.status === "incomplete"
+        ? "length"
+        : "stop";
+  const finishReason = toolCalls.length > 0 ? toolTurnFinishReason(baseFinish, toolCalls) : baseFinish;
   return {
     text,
     // Trim/collapse reasoning assembly (provider summaries can trail with

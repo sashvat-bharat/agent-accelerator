@@ -1907,4 +1907,25 @@ describe("the chain pointer follows only a turn that worked", () => {
       },
     ]);
   });
+
+  it("uses toolTurnFinishReason in non-streaming generate replies", async () => {
+    serve(
+      json({
+        id: "v1_fc_done",
+        status: "completed",
+        steps: [{ type: "function_call", id: "c1", name: "lookup", arguments: { q: "x" } }],
+        usage: { total_input_tokens: 1, total_output_tokens: 1 },
+      }),
+      json({
+        id: "v1_fc_inc",
+        status: "incomplete",
+        steps: [{ type: "function_call", id: "c2", name: "lookup", arguments: { q: "x" } }],
+        usage: { total_input_tokens: 1, total_output_tokens: 1 },
+      })
+    );
+    const doneRes = await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-fc-done"));
+    expect(doneRes.finishReason).toBe("tool_calls");
+    const incRes = await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-fc-inc"));
+    expect(incRes.finishReason).toBe("tool_calls");
+  });
 });

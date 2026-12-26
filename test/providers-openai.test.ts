@@ -994,4 +994,21 @@ describe("OpenAI: a file that is not a web link", () => {
       "function_call_output",
     ]);
   });
+
+  it("reports length for truncated tool calls in generate()", async () => {
+    const fetch = (async () =>
+      Response.json({
+        id: "resp_cut",
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [{ type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup", arguments: '{"q":"unfin' }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      })) as unknown as typeof globalThis.fetch;
+    const res = await new OpenAIResponsesProvider().generate(
+      "gpt-5.5",
+      { messages: [{ role: "user", content: "go" }] },
+      { apiKey: "k", fetch }
+    );
+    expect(res.finishReason).toBe("length");
+  });
 });

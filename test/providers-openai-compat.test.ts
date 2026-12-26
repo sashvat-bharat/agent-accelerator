@@ -390,4 +390,29 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
       .result();
     expect(streamed.providerSteps).toEqual({ provider: "deepseek", steps: ["stream thought"] });
   });
+
+  it("reports length for truncated tool calls in compat generate()", async () => {
+    (globalThis as any).fetch = async () =>
+      new Response(
+        JSON.stringify({
+          id: "c-cut",
+          choices: [
+            {
+              index: 0,
+              finish_reason: "length",
+              message: {
+                role: "assistant",
+                content: "",
+                tool_calls: [{ id: "tc_1", type: "function", function: { name: "lookup", arguments: '{"q":"cut' } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    const res = await p.generate("m", { messages: [{ role: "user", content: "hi" }] });
+    expect(res.finishReason).toBe("length");
+  });
 });

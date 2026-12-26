@@ -736,7 +736,12 @@ function parseResponse(
   const rawRc =
     typeof message?.reasoning_content === "string" && message.reasoning_content ? message.reasoning_content : undefined;
   if (wireReason === "error") throw finishReasonError(prefix, modelId, raw.request.url, "The reply");
-  const finishReason = toolCalls.length > 0 ? "tool_calls" : refusal ? "refusal" : wireReason || "stop";
+  const finishReason =
+    toolCalls.length > 0
+      ? toolTurnFinishReason(wireReason || "stop", toolCalls)
+      : refusal
+        ? "refusal"
+        : wireReason || "stop";
   return {
     text,
     thinking: normalizeThinkingParts(thinkingParts),
