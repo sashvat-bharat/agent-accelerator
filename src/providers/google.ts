@@ -1528,7 +1528,15 @@ export class GoogleInteractionsProvider implements Provider {
         let lastEventId: string | undefined;
         let text = "";
         let thinking = "";
+        let lastThoughtIndex: number | undefined;
         let signature: string | undefined;
+        const appendThinking = (index: number, chunk: string): void => {
+          const sep = thinking && lastThoughtIndex !== undefined && lastThoughtIndex !== index ? "\n" : "";
+          const out = sep + chunk;
+          thinking += out;
+          lastThoughtIndex = index;
+          eventStream.push({ type: "thinking_delta", thinkingDelta: out, partialThinking: thinking });
+        };
         const calls = new Map<number, { id: string; name: string; startArgs: string; deltaArgs: string }>();
         // Every step as the server would return it (start + deltas), for exact history replay.
         const steps = new Map<number, Record<string, unknown>>();
@@ -1600,8 +1608,7 @@ export class GoogleInteractionsProvider implements Provider {
               const t = content?.text ?? (typeof delta["text"] === "string" ? (delta["text"] as string) : "");
               if (t) {
                 appendBlockText(steps.get(index), "summary", t);
-                thinking += t;
-                eventStream.push({ type: "thinking_delta", thinkingDelta: t, partialThinking: thinking });
+                appendThinking(index, t);
               }
             } else if (dType === "thought_signature" && typeof delta["signature"] === "string") {
               const s = steps.get(index);
@@ -1628,10 +1635,7 @@ export class GoogleInteractionsProvider implements Provider {
               }
             } else if (step["type"] === "thought") {
               const t = blockText(step["summary"]);
-              if (t) {
-                thinking += t;
-                eventStream.push({ type: "thinking_delta", thinkingDelta: t, partialThinking: thinking });
-              }
+              if (t) appendThinking(index, t);
               if (!signature && typeof step["signature"] === "string" && step["signature"])
                 signature = step["signature"];
             } else if (step["type"] === "function_call") {

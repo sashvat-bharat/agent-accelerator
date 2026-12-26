@@ -1232,7 +1232,9 @@ export class OpenAIResponsesProvider implements Provider {
               }
               for (const p of parts) {
                 if (p && !thinking.includes(p)) {
-                  thinking += (thinking ? "\n" : "") + p;
+                  const delta = (thinking ? "\n" : "") + p;
+                  thinking += delta;
+                  eventStream.push({ type: "thinking_delta", thinkingDelta: delta, partialThinking: thinking });
                 }
               }
             }

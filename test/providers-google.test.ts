@@ -1928,4 +1928,19 @@ describe("the chain pointer follows only a turn that worked", () => {
     const incRes = await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-fc-inc"));
     expect(incRes.finishReason).toBe("tool_calls");
   });
+
+  it("separates distinct streamed thought steps with a newline delta", async () => {
+    const sse =
+      'event: step.start\ndata: {"event_type":"step.start","index":0,"step":{"type":"thought","summary":[{"type":"text","text":"First thought."}]}}\n\n' +
+      'event: step.start\ndata: {"event_type":"step.start","index":1,"step":{"type":"thought","summary":[{"type":"text","text":"Second thought."}]}}\n\n' +
+      'event: interaction.completed\ndata: {"event_type":"interaction.completed","interaction":{"id":"v1_th","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":1}}}\n\n';
+    (globalThis as any).fetch = async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const deltas: string[] = [];
+    const s = provider.stream("gemini-3.5-flash-lite", turn("one"), options("s-th-sep"));
+    s.on("thinking_delta", (ev) => deltas.push(ev.thinkingDelta ?? ""));
+    const res = await s.result();
+    expect(deltas.join("")).toBe("First thought.\nSecond thought.");
+    expect(res.thinking).toBe("First thought.\nSecond thought.");
+  });
 });
