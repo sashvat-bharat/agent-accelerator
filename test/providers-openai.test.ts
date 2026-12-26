@@ -961,4 +961,37 @@ describe("OpenAI: a file that is not a web link", () => {
     expect(sent).toEqual({ type: "input_file", filename: "file.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" });
     expect((await block({ type: "file", file: bytes, mimeType: "text/plain", filename: "notes.txt" })).filename).toBe("notes.txt");
   });
+
+  it("rebuilds assistant text and tool_call parts in stored order", async () => {
+    let sent: any;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return Response.json(TEXT_RESPONSE);
+    }) as unknown as typeof globalThis.fetch;
+    await new OpenAIResponsesProvider().generate(
+      "gpt-5.5",
+      {
+        messages: [
+          { role: "user", content: "go" },
+          {
+            role: "assistant",
+            content: [
+              { type: "text", text: "Before call." },
+              { type: "tool_call", id: "fc_1", callId: "call_1", name: "lookup", arguments: {} },
+              { type: "text", text: "After call." },
+            ],
+          },
+          { role: "tool", name: "lookup", content: "ok" },
+        ],
+      },
+      { apiKey: "k", fetch }
+    );
+    expect(sent.input.map((i: { type: string }) => i.type)).toEqual([
+      "message",
+      "message",
+      "function_call",
+      "message",
+      "function_call_output",
+    ]);
+  });
 });

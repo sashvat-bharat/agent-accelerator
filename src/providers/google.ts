@@ -57,6 +57,7 @@ import { withRetries, sleep, isRetryableRun } from "../utils/retry.ts";
 import { shouldEchoSignature } from "../utils/headers.ts";
 import {
   newToolCallId,
+  callIdsByName,
   parseArguments,
   redactedHeaders,
   readErrorPayload,
@@ -683,6 +684,20 @@ async function functionResultStep(part: ToolResultPart, download?: MediaDownload
   };
 }
 
+// Converts a plain-string tool message to a Google function_result step using queued call ids; in: latestTurnInput and fullHistorySteps, out: InteractionInputStep.
+function stringToolStep(
+  name: string | undefined,
+  content: string,
+  idsByName: Map<string, string[]>
+): InteractionInputStep {
+  const queue = (name && idsByName.get(name)) || [];
+  return {
+    type: "function_result",
+    call_id: queue.shift() || newToolCallId(),
+    result: [{ type: "text", text: content }],
+  };
+}
+
 /**
  * Latest-turn input for stateful chaining (the server already holds history):
  * everything AFTER the last assistant message, in order. That is normally one
@@ -717,9 +732,21 @@ async function latestTurnInput(
     return blocks;
   }
 
+  const idsByName = callIdsByName(messages);
+  for (let i = 0; i <= lastAssistant; i++) {
+    const earlier = messages[i]!;
+    if (earlier.role === "tool" && typeof earlier.content === "string" && earlier.name) {
+      idsByName.get(earlier.name)?.shift();
+    }
+  }
+
   const steps: InteractionInputStep[] = [];
   for (const m of tail) {
     if (m.role === "tool") {
+      if (typeof m.content === "string") {
+        steps.push(stringToolStep(m.name, m.content, idsByName));
+        continue;
+      }
       if (!Array.isArray(m.content)) continue;
       for (const part of m.content) {
         if (part.type === "tool_result") {
@@ -740,6 +767,7 @@ async function latestTurnInput(
 
 // Rebuilds the whole conversation as Interactions steps; Google turns replay their stored raw steps verbatim, others are reconstructed; in: AgentContext messages, out: request `input` on reseed/switch turns.
 async function fullHistorySteps(context: ProviderContext, download?: MediaDownload): Promise<InteractionInputStep[]> {
+  const idsByName = callIdsByName(context.messages);
   const steps: InteractionInputStep[] = [];
   for (const m of context.messages) {
     if (m.role === "system") continue;
@@ -765,18 +793,24 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
         }
         continue;
       }
-      const texts: string[] = [];
+      let texts: string[] = [];
+      const flushTexts = (): void => {
+        if (texts.length === 0) return;
+        steps.push({
+          type: "model_output",
+          content: texts.map((t) => ({ type: "text", text: t })),
+        } as InteractionInputStep);
+        texts = [];
+      };
       const turnStart = steps.length;
       for (const part of m.content) {
         if (part.type === "thinking" && part.thinking) {
-          // Preserve namespaced signatures only — foreign-provider
-          // signatures never echo here; one with no provider recorded (a hand-built history) does.
-          // Absent signatures are omitted (never sent as empty strings).
+          // Skip thinking from other providers; keep Google or untagged thinking (signatures echoed only when allowed).
           const partProvider = (part as { thoughtSignatureProvider?: unknown }).thoughtSignatureProvider;
           const msgProvider = (m as { thoughtSignatureProvider?: unknown }).thoughtSignatureProvider;
-          const sig = shouldEchoSignature(partProvider ?? msgProvider, "google")
-            ? part.thoughtSignature || m.thoughtSignature || ""
-            : "";
+          if (!shouldEchoSignature(partProvider ?? msgProvider, "google")) continue;
+          flushTexts();
+          const sig = part.thoughtSignature || m.thoughtSignature || "";
           const thoughtStep: { type: "thought"; signature?: string; summary: Array<{ type: string; text?: string }> } =
             {
               type: "thought",
@@ -785,6 +819,7 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
           if (sig) thoughtStep.signature = sig;
           steps.push(thoughtStep);
         } else if (part.type === "tool_call") {
+          flushTexts();
           steps.push({
             type: "function_call",
             id: part.id,
@@ -795,12 +830,8 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
           texts.push(part.text);
         }
       }
-      if (texts.length > 0) {
-        steps.push({
-          type: "model_output",
-          content: texts.map((t) => ({ type: "text", text: t })),
-        } as InteractionInputStep);
-      } else if (m.thoughtSignature && !steps.slice(turnStart).some((s) => s.type === "thought")) {
+      flushTexts();
+      if (m.thoughtSignature && !steps.slice(turnStart).some((s) => s.type === "thought")) {
         // Preserve a signature-only thought so stateless chaining keeps
         // reasoning continuity even when no summary text was retained.
         // Only for google/untagged signatures.
@@ -810,6 +841,10 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
         }
       }
     } else if (m.role === "tool") {
+      if (typeof m.content === "string") {
+        steps.push(stringToolStep(m.name, m.content, idsByName));
+        continue;
+      }
       if (!Array.isArray(m.content)) continue;
       for (const part of m.content) {
         if (part.type === "tool_result") {

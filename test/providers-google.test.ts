@@ -982,7 +982,7 @@ describe("GoogleInteractionsProvider generation floor & failure handling (mocked
     expect(res.finishReason).toBe("length");
   });
 
-  it("omits empty thought signatures on foreign-provider replay, keeps google ones", async () => {
+  it("skips foreign-provider thinking on replay, keeps google ones", async () => {
     const bodies: any[] = [];
     (globalThis as any).fetch = async (_url: unknown, req: any) => {
       bodies.push(JSON.parse(req.body));
@@ -1007,10 +1007,9 @@ describe("GoogleInteractionsProvider generation floor & failure handling (mocked
       { apiKey: "k", sessionId: "s-sig" }
     );
     const thoughts = (bodies[0].input as any[]).filter((s) => s.type === "thought");
-    expect(thoughts.length).toBe(2);
-    expect(thoughts[0].signature).toBeUndefined();
-    expect(thoughts[0].summary).toBeDefined();
-    expect(thoughts[1].signature).toBe("sig-own");
+    expect(thoughts.length).toBe(1);
+    expect(thoughts[0].signature).toBe("sig-own");
+    expect(thoughts[0].summary).toEqual([{ type: "text", text: "own reasoning" }]);
   });
 });
 
@@ -1869,5 +1868,43 @@ describe("the chain pointer follows only a turn that worked", () => {
     await provider.generate("gemini-3.5-flash-lite", turn("two"), options("s-switch"));
     expect(bodies[2]!.previous_interaction_id).toBeUndefined();
     expect(JSON.stringify(bodies[2]!.input)).toContain("first"); // the whole history again
+  });
+
+  it("converts plain-string tool messages, keeps assistant part order, and skips foreign thinking", async () => {
+    const bodies = serve(json(TEXT_INTERACTION), json(TEXT_INTERACTION));
+    const history = {
+      messages: [
+        { role: "user" as const, content: "check weather" },
+        {
+          role: "assistant" as const,
+          thoughtSignatureProvider: "openai",
+          content: [
+            { type: "thinking" as const, thinking: "foreign thought", thoughtSignatureProvider: "openai" },
+            { type: "text" as const, text: "Checking now." },
+            { type: "tool_call" as const, id: "call_w1", name: "weather", arguments: { city: "Pune" } },
+          ],
+        },
+        { role: "tool" as const, name: "weather", content: "sunny 28C" },
+      ],
+    };
+    await provider.generate("gemini-3.5-flash-lite", history, options("s-str-tool-full"));
+    const input = bodies[0]!.input as Array<Record<string, unknown>>;
+    expect(input.map((s) => s.type)).toEqual(["user_input", "model_output", "function_call", "function_result"]);
+    expect(input[3]).toEqual({
+      type: "function_result",
+      call_id: "call_w1",
+      result: [{ type: "text", text: "sunny 28C" }],
+    });
+
+    // Also on a chained turn (`latestTurnInput`).
+    await provider.generate("gemini-3.5-flash-lite", history, options("s-str-tool-full"));
+    const chainedInput = bodies[1]!.input as Array<Record<string, unknown>>;
+    expect(chainedInput).toEqual([
+      {
+        type: "function_result",
+        call_id: "call_w1",
+        result: [{ type: "text", text: "sunny 28C" }],
+      },
+    ]);
   });
 });
