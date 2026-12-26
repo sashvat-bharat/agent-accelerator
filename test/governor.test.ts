@@ -317,6 +317,44 @@ describe("429 pause", () => {
     await next;
     expect(ran).toBe(true);
   });
+
+  test("an early wake callback reschedules until the pause actually ends", async () => {
+    let t = 1_000;
+    const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
+    const clock = {
+      now: () => t,
+      later: (fn: () => void, ms: number) => {
+        const timer = { at: t + ms, fn, live: true };
+        timers.push(timer);
+        return () => void (timer.live = false);
+      },
+    };
+    const g = new Governor({ maxRequests: 5 }, clock);
+    g.pause("a", 2_000);
+    let granted = false;
+    const waiting = g.acquire("a").then((r) => ((granted = true), r));
+    await tick();
+    expect(granted).toBe(false);
+
+    // Fire the first timer 500 ms early: the waiter must stay blocked and a new timer must be scheduled.
+    t += 1_500;
+    const first = timers.shift()!;
+    first.live = false;
+    first.fn();
+    await tick();
+    expect(granted).toBe(false);
+    expect(timers.some((x) => x.live)).toBe(true);
+
+    // Advance past the real end of the pause and fire the rescheduled timer.
+    t += 500;
+    for (const timer of timers.filter((x) => x.live && x.at <= t)) {
+      timer.live = false;
+      timer.fn();
+    }
+    (await waiting)();
+    expect(granted).toBe(true);
+    expect(g.isPaused("a")).toBe(false);
+  });
 });
 
 describe("the concurrency setting", () => {

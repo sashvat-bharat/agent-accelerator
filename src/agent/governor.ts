@@ -100,13 +100,24 @@ export class Governor {
       level: "warn",
       data: { provider, ms: until - this.clock.now(), waiting: this.queue.length },
     });
+    this.scheduleWake(provider, until);
+  }
+
+  // Schedules (or reschedules) the wake callback for a paused provider; in: pause() and early wake callbacks, out: wake map entry.
+  private scheduleWake(provider: string, until: number): void {
     this.wake.get(provider)?.();
+    const wait = Math.max(0, until - this.clock.now());
     this.wake.set(
       provider,
       this.clock.later(() => {
         this.wake.delete(provider);
+        const currentUntil = this.pausedUntil.get(provider);
+        if (currentUntil !== undefined && this.clock.now() < currentUntil) {
+          this.scheduleWake(provider, currentUntil);
+          return;
+        }
         this.pump();
-      }, until - this.clock.now())
+      }, wait)
     );
   }
 
