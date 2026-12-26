@@ -47,7 +47,7 @@ import { SSEParser } from "../streaming/sse-parser.ts";
 import { AgentResponse } from "../types/response.ts";
 import { normalizeMediaInput, inferMimeType } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
-import { ConfigError, ValidationError, isAbortError, abortError } from "../types/errors.ts";
+import { ConfigError, ProviderError, ValidationError, isAbortError, abortError } from "../types/errors.ts";
 import { safeStringify } from "../utils/serialization.ts";
 import { stripSchemaForGoogle } from "../tools/schema.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
@@ -77,6 +77,8 @@ import {
   parseRetryAfterMs,
   linkStreamAbort,
   withAbortTimer,
+  failStream,
+  isTimeoutError,
   resolveProviderApiKey,
   resolveProviderBaseUrl,
   stripModelScope,
@@ -1451,20 +1453,19 @@ export class GoogleInteractionsProvider implements Provider {
         const sessionId = options?.sessionId;
         const stateKey = options?.stateKey ?? sessionId;
         const tools = options?.tools as StandardToolDeclaration[] | undefined;
-        const body = await this.buildBody(clean, context, options, stateKey, tools, true);
+        let body = await this.buildBody(clean, context, options, stateKey, tools, true);
         // Size limits are implemented but switched off for now (the owner is unsure about Files API handling yet):
         // assertGoogleInlineSizes(body.input, clean);
         evictSessionId = stateKey;
         usedChain = body.previous_interaction_id !== undefined;
 
-        // Audit trail mirrors generate (the headers actually sent, key hidden); the Interactions API gets no
-        // session-affinity headers (implicit caching + chaining instead), so none are recorded here either.
-        const rawRequest = {
+        const makeRawRequest = (b: InteractionRequestBody) => ({
           url: beforeFirst(url, "?"),
           method: "POST",
           headers: redactedHeaders(googleHeaders(options, "[REDACTED]")),
-          body,
-        };
+          body: b,
+        });
+        let rawRequest = makeRawRequest(body);
 
         const streamTimeoutMs = timeoutFor(options);
         // Opens one SSE connection (the create POST, or a background resume GET). Transient failures
@@ -1490,20 +1491,46 @@ export class GoogleInteractionsProvider implements Provider {
             signal: linked.signal,
             label: { providerId: "google", modelId: clean },
           });
-        // A stream request answered in one piece is read like generate's reply; one still running cannot be used.
-        const opened = await open(url, "POST", (r, text) => {
-          const whole = readWholeInteraction(
-            { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
-            rawRequest.url,
-            clean
-          );
-          if (isRunning(whole.interaction.status)) {
-            const id = whole.interaction.id;
-            if (body.background && id) this.cancelInteraction(baseUrl, id, options, apiKey); // it cannot be followed
-            throw badReplyError("google", clean, rawRequest.url, "the interaction has not finished", text);
+        const openCreate = () =>
+          open(url, "POST", (r, text) => {
+            const whole = readWholeInteraction(
+              { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
+              rawRequest.url,
+              clean
+            );
+            if (isRunning(whole.interaction.status)) {
+              const id = whole.interaction.id;
+              if (body.background && id) this.cancelInteraction(baseUrl, id, options, apiKey); // it cannot be followed
+              throw badReplyError("google", clean, rawRequest.url, "the interaction has not finished", text);
+            }
+            return whole;
+          });
+        // A 404 before any `start` event was emitted can reseed from full history once, matching generate().
+        let opened: Awaited<ReturnType<typeof openCreate>>;
+        try {
+          opened = await openCreate();
+        } catch (err) {
+          if (
+            !linked.signal.aborted &&
+            !isTimeoutError(err) &&
+            evictSessionId &&
+            usedChain &&
+            isNotFoundChainError(err)
+          ) {
+            reportChainAnomaly({
+              type: "interaction_chain_evicted",
+              sessionId: sessionOfKey(evictSessionId),
+              model: clean,
+            });
+            clearInteractionChains(evictSessionId);
+            body = await this.buildBody(clean, context, options, stateKey, tools, true);
+            usedChain = false;
+            rawRequest = makeRawRequest(body);
+            opened = await openCreate();
+          } else {
+            throw err;
           }
-          return whole;
-        });
+        }
         if ("plain" in opened) {
           eventStream.push({ type: "start", raw: { request: rawRequest } } as never);
           endWithPlainReply(
@@ -1672,14 +1699,10 @@ export class GoogleInteractionsProvider implements Provider {
           const parser = new SSEParser();
           const decoder = new TextDecoder();
           const current = (reader = response.body.getReader());
+          let finished = false;
           try {
             while (true) {
               if (linked.signal.aborted || eventStream.isCancelled()) {
-                try {
-                  await current.cancel();
-                } catch {
-                  // why: cancelling or releasing something that is already closed is harmless.
-                }
                 throw abortError("Stream aborted");
               }
               let chunk: { done: boolean; value?: Uint8Array };
@@ -1692,13 +1715,23 @@ export class GoogleInteractionsProvider implements Provider {
               if (chunk.done) break;
               for (const m of parser.feed(decoder.decode(chunk.value, { stream: true })))
                 handleMessage(m.event, m.data);
+              if (parser.pendingLength() > CHAT_REPLY_LIMIT)
+                throw new ProviderError(
+                  `[Agent Accelerator] One event of the provider's stream is larger than ${CHAT_REPLY_LIMIT / 1024 / 1024} MB, so the stream was stopped.`,
+                  { retryable: false }
+                );
             }
             for (const m of parser.flush()) handleMessage(m.event, m.data);
+            finished = true;
           } finally {
-            try {
-              current.releaseLock();
-            } catch {
-              // why: cancelling or releasing something that is already closed is harmless.
+            if (finished) {
+              try {
+                current.releaseLock();
+              } catch {
+                // why: cancelling or releasing something that is already closed is harmless.
+              }
+            } else {
+              await current.cancel().catch(noop); // close the connection immediately on abort, error, or oversize event
             }
           }
         };
@@ -1801,11 +1834,13 @@ export class GoogleInteractionsProvider implements Provider {
         eventStream.end(finalResponse);
       } catch (err: unknown) {
         const raw = err instanceof Error ? err : new Error(String(err));
+        const timedOut = linked.signal.aborted && isTimeoutError(linked.signal.reason);
         const isAbort =
-          linked.signal.aborted || eventStream.isCancelled() || (raw as { name?: string }).name === "AbortError";
+          !timedOut &&
+          (linked.signal.aborted || eventStream.isCancelled() || (raw as { name?: string }).name === "AbortError");
         cancelBackground(); // aborted, or reconnects and retries ran out
-        if (isAbort) {
-          eventStream.fail(abortError("Stream aborted"));
+        if (isAbort || timedOut) {
+          failStream(eventStream, linked, raw);
         } else if (evictSessionId && usedChain && isNotFoundChainError(raw)) {
           // Reactive self-heal, fail-clean variant (Rule 2): the `start`
           // event is already delivered, so a transparent in-stream retry
@@ -1822,7 +1857,7 @@ export class GoogleInteractionsProvider implements Provider {
           markRetryable(retryable);
           eventStream.fail(retryable);
         } else {
-          eventStream.fail(raw);
+          failStream(eventStream, linked, raw);
         }
       } finally {
         release();

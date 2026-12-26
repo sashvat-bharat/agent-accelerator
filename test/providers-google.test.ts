@@ -1943,4 +1943,59 @@ describe("the chain pointer follows only a turn that worked", () => {
     expect(deltas.join("")).toBe("First thought.\nSecond thought.");
     expect(res.thinking).toBe("First thought.\nSecond thought.");
   });
+
+  it("cancels the body on mid-stream error, preserves TimeoutError, and reseeds a 404 before start", async () => {
+    // 1. Mid-stream error cancels the underlying ReadableStream.
+    let cancelled = false;
+    (globalThis as any).fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                'event: error\ndata: {"event_type":"error","error":{"code":"internal","message":"boom"}}\n\n'
+              )
+            );
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      );
+    await expect(provider.stream("gemini-3.5-flash-lite", turn("one"), options("s-err-cancel")).result()).rejects.toThrow(
+      "boom"
+    );
+    expect(cancelled).toBe(true);
+
+    // 2. AbortSignal.timeout surfaces as TimeoutError.
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    const timed = provider.stream("gemini-3.5-flash-lite", turn("one"), {
+      ...options("s-timeout"),
+      signal: AbortSignal.timeout(15),
+    });
+    await expect(timed.result()).rejects.toMatchObject({ name: "TimeoutError" });
+
+    // 3. A 404 on a chained stream open (before any `start` event) clears the chain and retries once with full history.
+    const bodies = serve(
+      json({ ...TEXT_INTERACTION, id: "v1_old" }),
+      () => new Response(JSON.stringify({ error: { code: "not_found", message: "missing" } }), { status: 404 }),
+      () =>
+        new Response(
+          'event: interaction.completed\ndata: {"event_type":"interaction.completed","interaction":{"id":"v1_reseed","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":1}}}\n\n',
+          { status: 200, headers: { "content-type": "text/event-stream" } }
+        )
+    );
+    await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-reseed-stream"));
+    const recovered = await provider
+      .stream("gemini-3.5-flash-lite", turn("two"), options("s-reseed-stream"))
+      .result();
+    expect(recovered.responseId).toBe("v1_reseed");
+    expect(bodies[1]!.previous_interaction_id).toBe("v1_old");
+    expect(bodies[2]!.previous_interaction_id).toBeUndefined();
+    expect(JSON.stringify(bodies[2]!.input)).toContain("first");
+  });
 });
