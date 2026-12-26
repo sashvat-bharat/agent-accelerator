@@ -539,4 +539,14 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
     expect(Object.keys(sRecorded).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
     expect(Object.keys(sRecorded).some((k) => k.toLowerCase() === "x-client-request-id")).toBe(false);
   });
+
+  it("caps non-2xx error bodies at ERROR_BODY_LIMIT (1 MB) in generate()", async () => {
+    const big = "e".repeat(1024 * 1024 + 512);
+    (globalThis as any).fetch = async () =>
+      new Response(big, { status: 500, headers: { "content-type": "text/plain" } });
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    await expect(
+      p.generate("m", { messages: [{ role: "user", content: "hi" }] }, { maxRetries: 0 })
+    ).rejects.toThrow(/1 MB|too large|exceed/i);
+  });
 });

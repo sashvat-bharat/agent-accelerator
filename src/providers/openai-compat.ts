@@ -50,7 +50,7 @@ import type {
   ProviderRawData,
 } from "../types/model.ts";
 import type { ProviderContext, ContentPart } from "../types/message.ts";
-import { CHAT_REPLY_LIMIT, readTextCapped } from "../utils/body.ts";
+import { CHAT_REPLY_LIMIT, ERROR_BODY_LIMIT, readTextCapped } from "../utils/body.ts";
 import type { StandardToolDeclaration, ToolCallRecord } from "../types/tool.ts";
 import type { TokenUsage, ThinkingConfig } from "../types/core.ts";
 import { AssistantMessageEventStream } from "../streaming/event-stream.ts";
@@ -998,7 +998,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     const { signal: effective, cleanup } = combinedSignal(signal, timeoutFor(options));
     try {
       const res = await (options?.fetch ?? fetch)(url, this.requestInit(body, options, apiKey, sessionId, effective));
-      const text = await readTextCapped(res, CHAT_REPLY_LIMIT);
+      const text = await readTextCapped(res, res.ok ? CHAT_REPLY_LIMIT : ERROR_BODY_LIMIT);
       const headers: Record<string, string> = {};
       res.headers.forEach((v, k) => {
         headers[k] = v;
