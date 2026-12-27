@@ -106,7 +106,7 @@ Preview the docs as a site with `bun run docs:dev`.
 
 ## Examples
 
-The [`examples/`](examples/) folder has runnable demos, such as `examples/05-chat.ts` (a chat in the terminal), `examples/02-function_calling.ts` and `examples/15-durable-agent.ts`. They call real providers and cost real tokens, except the generator demos, which run offline by default.
+The [`examples/`](examples/) folder has runnable demos, such as `examples/05-chat.ts` (a chat in the terminal), `examples/02-function_calling.ts` and `examples/15-durable-agent.ts`. They call real providers and cost real tokens, except `examples/16-definition-history.ts` and the generator demos (`17`–`20`), which run offline by default.
 
 ```bash
 bun run examples/05-chat.ts
