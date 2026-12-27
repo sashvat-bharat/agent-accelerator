@@ -7,6 +7,7 @@
  */
 import { openRouterEmbeddingModels } from "./openrouter-embeddings.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
+import { deepFreeze } from "../utils/guards.ts";
 
 /** What an embedding model can read. */
 export type EmbeddingInputKind = "text" | "image" | "audio" | "video" | "pdf";
@@ -177,7 +178,7 @@ const OPENAI: readonly EmbeddingModelInfo[] = [
   ),
 ];
 
-const CURATED: readonly EmbeddingModelInfo[] = [...GOOGLE, ...OPENAI];
+const CURATED: readonly EmbeddingModelInfo[] = deepFreeze([...GOOGLE, ...OPENAI]);
 
 // `provider/id`, trimmed and lower-cased; a bare id has no provider; in: getEmbeddingModel and unsupportedEmbeddingModelReason, out: the parts.
 function split(model: string): { provider?: string; id: string } {

@@ -143,4 +143,47 @@ describe("a ModelSpec names each limit once", () => {
       expect(getModelFromCatalog("openrouter", "other-vendor/gpt-5.5")).toBeUndefined();
     }
   });
+
+  it("canonicalizes provider aliases like gemini and Gemini when registering and listing models", async () => {
+    const { clearCustomModels, getModelsForProvider, registerModel } = await import("../src/models/catalog.ts");
+    try {
+      registerModel({
+        id: "gemini-custom-test",
+        provider: "Gemini" as never,
+        name: "Custom Gemini",
+        contextWindow: 1000,
+        maxOutputTokens: 100,
+        capabilities: {} as never,
+        pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+      });
+      expect(getModelFromCatalog("google", "gemini-custom-test")?.pricing?.inputPerMillion).toBe(1);
+      expect(getModelsForProvider("google").some((m) => m.id === "gemini-custom-test")).toBe(true);
+      expect(getModelsForProvider("gemini").some((m) => m.id === "gemini-custom-test")).toBe(true);
+    } finally {
+      clearCustomModels();
+    }
+  });
+
+  it("supports Object.keys / spread / Object.assign on lazy model lists and deep-freezes built-in generator tables", async () => {
+    const { GOOGLE_MODELS } = await import("../src/models/catalog.ts");
+    const { listImageModels } = await import("../src/models/image-models.ts");
+    const { listEmbeddingModels } = await import("../src/models/embedding-models.ts");
+    const { listVideoModels } = await import("../src/models/video-models.ts");
+    const { listDecisionModels } = await import("../src/models/decision-models.ts");
+
+    expect(() => Object.keys(GOOGLE_MODELS)).not.toThrow();
+    expect(() => ({ ...GOOGLE_MODELS })).not.toThrow();
+    expect(() => Object.assign({}, GOOGLE_MODELS)).not.toThrow();
+
+    const img = listImageModels("google")[0];
+    expect(img && Object.isFrozen(img)).toBe(true);
+    expect(img && Object.isFrozen(img.prices)).toBe(true);
+    const emb = listEmbeddingModels("google")[0];
+    expect(emb && Object.isFrozen(emb)).toBe(true);
+    expect(emb?.prices && Object.isFrozen(emb.prices)).toBe(true);
+    const vid = listVideoModels("google")[0];
+    expect(vid && Object.isFrozen(vid)).toBe(true);
+    const dec = listDecisionModels("google")[0];
+    expect(dec && Object.isFrozen(dec)).toBe(true);
+  });
 });

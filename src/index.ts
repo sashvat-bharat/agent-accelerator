@@ -282,11 +282,13 @@ export type {
 
 export type {
   AgentConfig,
+  AgentHooks,
   AgentRunOptions,
   AgentTurnEvent,
   BackgroundWakeInfo,
   BackgroundWakeHandler,
   DynamicSubagentsConfig,
+  HookContext,
   SubAgentSpec,
   MidSessionConfig,
   MidSessionMode,

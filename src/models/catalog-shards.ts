@@ -41,7 +41,10 @@ const KEEP: Record<CatalogProvider, (id: string, raw: Record<string, unknown>) =
 const KEPT_FIELDS = [
   "id",
   "name",
+  "description",
   "family",
+  "api",
+  "provider",
   "attachment",
   "reasoning",
   "reasoning_options",
@@ -57,10 +60,17 @@ const KEPT_FIELDS = [
   "cost",
 ] as const;
 
-// Copies only the kept fields of one entry; in: buildShards, out: the slim entry.
+// Copies only the kept fields of one entry (and only `provider.api` from `provider`); in: buildShards, out: the slim entry.
 function slim(raw: Record<string, unknown>): SlimModel {
   const out: SlimModel = {};
-  for (const key of KEPT_FIELDS) if (raw[key] !== undefined) out[key] = raw[key];
+  for (const key of KEPT_FIELDS) {
+    if (key === "provider") {
+      const api = (raw["provider"] as { api?: unknown } | undefined)?.api;
+      if (typeof api === "string" && api) out["provider"] = { api };
+      continue;
+    }
+    if (raw[key] !== undefined) out[key] = raw[key];
+  }
   return out;
 }
 

@@ -10,6 +10,7 @@ import { getEmbeddingModel, unsupportedEmbeddingModelReason } from "../models/em
 import { ensureOpenRouterEmbeddingModels } from "../models/openrouter-embeddings.ts";
 import { assertModelAllowed } from "../config/models.ts";
 import { getProvider } from "../providers/registry.ts";
+import { resolveTimeoutOption } from "../utils/timer.ts";
 import { emitProviderWarning } from "../providers.ts";
 import { withProviderSlot } from "../agent/governor.ts";
 import { applyCaptureRaw } from "../utils/raw-capture.ts";
@@ -107,7 +108,7 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
   for (const parts of request.items)
     items.push(await Promise.all(parts.map((p) => readInputPart(p, opts.fileAccess, download))));
 
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutOption(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
   const providerOptions = providerOptionsFrom(opts, timeoutMs);
   // One shared controller: the caller's signal plus "a sibling request failed", so a failure stops the rest from billing.
   const stop = new AbortController();
@@ -204,6 +205,17 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
 
   const vectors = results.flatMap((r) => r.vectors.map(finish));
   const length = vectors[0]!.length;
+  const mismatchIndex = vectors.findIndex((v) => v.length !== length);
+  if (mismatchIndex !== -1) {
+    const usage = sumUsage(results);
+    throw Object.assign(
+      new ProviderError(
+        `[${def.model}] returned embeddings with inconsistent lengths across chunks (vector 0 has ${length}, vector ${mismatchIndex} has ${vectors[mismatchIndex]?.length}).`,
+        { provider: def.provider, model: def.id, retryable: false }
+      ),
+      { partial: { vectors, usage } }
+    );
+  }
   if (request.dimensions !== undefined && length !== request.dimensions)
     emitProviderWarning({
       provider: def.provider,

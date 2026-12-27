@@ -86,7 +86,11 @@ async function main(): Promise<void> {
     requests[before]!.body.previous_interaction_id === "v1_1",
     "same Google model: the stored conversation continues, the picture is not sent again"
   );
-  const snow = await night.image.edit("Add snow", { model: "openrouter/openai/gpt-image-2.6-flare" });
+  const snow = await night.image.edit("Add snow", {
+    model: "openrouter/openai/gpt-image-2.6-flare",
+    apiKey: "demo-key",
+    fetch: offline,
+  });
   const last = requests.at(-1)!.body;
   check(
     Array.isArray(last.input_references) && last.input_references.length === 1,

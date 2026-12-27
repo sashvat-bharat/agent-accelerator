@@ -41,9 +41,11 @@ export interface ScheduledActionInput {
   };
 }
 
-/** What `agent.scheduled.update` may change. `id` and the creating agent are immutable. */
+/** What `agent.scheduled.update` may change. `id` and the creating agent are immutable. Pass `repeatEvery: null` to turn a repeating action into a one-shot. */
 export type ScheduledActionPatch = Partial<Omit<ScheduledActionInput, "scheduled_action">> & {
-  scheduled_action?: Partial<Omit<ScheduledActionInput["scheduled_action"], "id">>;
+  scheduled_action?: Omit<Partial<Omit<ScheduledActionInput["scheduled_action"], "id">>, "repeatEvery"> & {
+    repeatEvery?: string | null;
+  };
 };
 
 /** The record inside an action's `task.json`. All times are local clock strings `YYYY-MM-DDTHH:mm:ss` (no offset). */

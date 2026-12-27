@@ -8,6 +8,7 @@
  */
 import { openRouterDecisionModels } from "./openrouter-decisions.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
+import { deepFreeze } from "../utils/guards.ts";
 
 /** What a decision model can read. */
 export type DecisionInputKind = "text" | "image" | "audio" | "video" | "pdf";
@@ -78,7 +79,7 @@ const OPENAI: readonly DecisionModelInfo[] = [
   },
 ];
 
-const CURATED: readonly DecisionModelInfo[] = [...GOOGLE, ...OPENAI];
+const CURATED: readonly DecisionModelInfo[] = deepFreeze([...GOOGLE, ...OPENAI]);
 
 // `provider/id`, trimmed; a bare id has no provider; in: getDecisionModel and unsupportedDecisionModelReason, out: the parts.
 function split(model: string): { provider?: string; id: string } {

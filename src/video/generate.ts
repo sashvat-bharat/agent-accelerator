@@ -9,6 +9,7 @@ import { getVideoModel, unsupportedVideoModelReason } from "../models/video-mode
 import { ensureOpenRouterVideoModels } from "../models/openrouter-videos.ts";
 import { assertModelAllowed } from "../config/models.ts";
 import { getProvider } from "../providers/registry.ts";
+import { resolveTimeoutOption } from "../utils/timer.ts";
 import { emitProviderWarning } from "../providers.ts";
 import { withProviderSlot } from "../agent/governor.ts";
 import { assertPathAllowed, isLocalPathInput } from "../utils/safe-io.ts";
@@ -112,18 +113,18 @@ export async function generateVideo(opts: VideoOptions): Promise<VideoResult> {
   if (maxCost !== undefined) {
     if (!(typeof maxCost === "number" && Number.isFinite(maxCost) && maxCost > 0))
       throw new ValidationError("[Agent Accelerator] budget.maxCostUsd must be a number greater than 0.");
-    const estimate = estimateVideoCostUsd(def, request.durationSeconds, request.resolution);
+    const estimateSeconds =
+      request.durationSeconds ??
+      (opts.continueFrom instanceof GeneratedVideo ? opts.continueFrom.durationSeconds : undefined) ??
+      (def.durations.length > 0 ? Math.max(...def.durations) : undefined);
+    const estimate = estimateVideoCostUsd(def, estimateSeconds, request.resolution);
     if (estimate !== undefined && estimate > maxCost)
       throw new BudgetExceededError(
-        `[Agent Accelerator] Estimated cost $${estimate.toFixed(4)} for ${request.durationSeconds} s on ${def.model} is above budget.maxCostUsd $${maxCost}.`
+        `[Agent Accelerator] Estimated cost $${estimate.toFixed(4)} for ${estimateSeconds} s on ${def.model} is above budget.maxCostUsd $${maxCost}.`
       );
   }
 
-  const timeoutOpt = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (!(typeof timeoutOpt === "number" && timeoutOpt >= 0))
-    throw new ValidationError(
-      "[Agent Accelerator] timeoutMs must be a number of milliseconds (0 or Infinity = no limit)."
-    );
+  const timeoutOpt = resolveTimeoutOption(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
   const pollMs = opts.pollIntervalMs ?? DEFAULT_POLL_MS;
   if (!(typeof pollMs === "number" && Number.isFinite(pollMs) && pollMs > 0))
     throw new ValidationError("[Agent Accelerator] pollIntervalMs must be a number of milliseconds above 0.");

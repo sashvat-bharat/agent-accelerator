@@ -83,6 +83,7 @@ const list = createOpenRouterList<EmbeddingModelInfo>({
   what: "embedding model list",
   codes: { writeFailed: "embedding_models_cache_write_failed", refreshFailed: "embedding_models_refresh_failed" },
   parse: parseList,
+  validateEntry: (m) => Array.isArray(m["inputs"]),
 });
 
 /** The OpenRouter embedding models from the saved list, read from disk without any network call (empty until the list was downloaded once). */

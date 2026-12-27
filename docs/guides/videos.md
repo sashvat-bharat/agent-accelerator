@@ -33,7 +33,7 @@ A video takes seconds to minutes and **costs real money** (Google's model is abo
 
 One model: `google/gemini-omni-1.2-flash`. It makes 3 to 15 seconds, at 360p, 720p, 1080p or 4K, in 16:9 or 9:16, with audio.
 
-Its predecessor `gemini-omni-1.1-flash` is not supported. Google reroutes it to 1.2 on 3 Dec 2026, so asking for it gives the plain "not a known video model" error.
+Its predecessor `gemini-omni-1.1-flash` is not supported. Google rerouted it to 1.2 on 3 Dec 2026, so asking for it gives the plain "not a known video model" error.
 
 ### OpenRouter
 

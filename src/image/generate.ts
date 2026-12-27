@@ -8,6 +8,7 @@ import { adapterModelId } from "../utils/provider-name.ts";
 import { getImageModel, unsupportedImageModelReason } from "../models/image-models.ts";
 import { assertModelAllowed } from "../config/models.ts";
 import { getProvider } from "../providers/registry.ts";
+import { resolveTimeoutOption } from "../utils/timer.ts";
 import { emitProviderWarning } from "../providers.ts";
 import { withProviderSlot } from "../agent/governor.ts";
 import { assertPathAllowed, isLocalPathInput } from "../utils/safe-io.ts";
@@ -113,7 +114,7 @@ export async function generateImage(opts: ImageOptions): Promise<ImageResult> {
   }
 
   const references = await readReferences(effective);
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutOption(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
   const providerOptions = providerOptionsFrom(opts, timeoutMs);
 
   // One shared controller: the caller's signal plus "a sibling request failed", so a failure stops the rest from billing.

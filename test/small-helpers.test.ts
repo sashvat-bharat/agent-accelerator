@@ -186,3 +186,13 @@ describe("resolveNetworkTimeouts", () => {
     expect(out).toEqual({ requestTimeoutMs: 300_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
   });
 });
+
+describe("normalizeFinishReason", () => {
+  it("ignores prototype property names like constructor, toString, and __proto__", async () => {
+    const { normalizeFinishReason } = await import("../src/types/response.ts");
+    for (const weird of ["constructor", "toString", "__proto__"]) {
+      expect(normalizeFinishReason(weird)).toEqual({ finishReason: "error", rawFinishReason: weird });
+    }
+    expect(normalizeFinishReason("stop")).toEqual({ finishReason: "stop" });
+  });
+});

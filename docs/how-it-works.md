@@ -41,7 +41,7 @@ Everything the SDK saves lives in one folder, `.agent-accel/` by default: sessio
 
 ## Limits
 
-Nothing that costs money or stops your work is limited until you say so. The only defaults are three network timeouts, so a silent connection fails instead of hanging. Set `maxTurns`, `budget` and a `signal` for anything that runs unattended. See [Limits and retries](guides/limits-and-retries.md).
+Nothing that costs money or stops your work is limited until you say so. The only default time limits are three network timeouts, so a silent connection fails instead of hanging. Other operational defaults include 3 run retries, queue and steer caps of 20, 8 tools running at once per batch, a 20,000-character tool result cap, and blocking the 3rd identical consecutive tool call. Set `maxTurns`, `budget` and a `signal` for anything that runs unattended. See [Limits and retries](guides/limits-and-retries.md).
 
 ## Cost
 

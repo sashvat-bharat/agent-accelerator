@@ -42,7 +42,11 @@ const scheduledActionSchema = z.object({
   timeToDeliver: z.string().optional().describe('"DD:HH:MM" - DD days from today, HH:MM on a 12-hour clock.'),
   meridiem: z.enum(["AM", "PM"]).optional(),
   startCookingInAdvance: z.string().optional().describe('Duration "DD:HH:MM" before delivery when the run starts.'),
-  repeatEvery: z.string().optional().describe('Duration "DD:HH:MM" between deliveries. Omit to run once.'),
+  repeatEvery: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Duration "DD:HH:MM" between deliveries. Omit to run once; pass null on update to stop repeating.'),
   retries: z.number().optional().describe("Extra attempts if a run fails for a reason that may pass."),
   onMissed: z
     .enum(["skip", "run"])

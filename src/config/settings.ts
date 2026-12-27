@@ -36,7 +36,7 @@ function shape(what: string, fields: Record<string, (v: unknown) => string | und
     if (!isRecord(v)) return bad(`expected an object with ${Object.keys(fields).join(", ")}`);
     const keys = Object.keys(v).filter((k) => v[k] !== undefined);
     for (const k of keys)
-      if (!(k in fields)) return bad(`unknown key "${k}" (allowed: ${Object.keys(fields).join(", ")})`);
+      if (!Object.hasOwn(fields, k)) return bad(`unknown key "${k}" (allowed: ${Object.keys(fields).join(", ")})`);
     if (needOne && keys.length === 0) return bad(`set at least one of ${Object.keys(fields).join(", ")}`);
     for (const k of keys) {
       const problem = fields[k]!(v[k]);

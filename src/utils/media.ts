@@ -162,18 +162,46 @@ export async function normalizeMediaInput(
     };
   }
 
-  // 2. If input is data URL (data:image/png;base64,...)
+  // 2. If input is data URL (base64 with optional params/line breaks, or non-base64 payload)
   if (typeof input === "string" && input.startsWith("data:")) {
-    const match = input.match(/^data:([^;]+);base64,(.+)$/);
-    if (match && match[1] && match[2]) {
-      return {
-        mimeType: explicitMimeType || match[1],
-        base64Data: match[2],
-        dataUrl: input,
-      };
+    const comma = input.indexOf(",");
+    if (comma === -1) {
+      // Never read as a file path: the `fileAccess` check treats every "data:" string as inline data.
+      throw new ValidationError(`Media data URL is missing a comma separator: ${input.slice(0, 80)}`);
     }
-    // Never read as a file path: the `fileAccess` check treats every "data:" string as inline data.
-    throw new ValidationError(`Media data URL is not "data:<type>;base64,<data>": ${input.slice(0, 80)}`);
+    const header = input.slice(5, comma);
+    const rawPayload = input.slice(comma + 1);
+    const parts = header
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const isBase64 = parts.some((p) => p.toLowerCase() === "base64");
+    const headerMime = parts.find((p) => p.toLowerCase() !== "base64" && p.includes("/"));
+    if (isBase64) {
+      const base64Data = rawPayload.replace(/\s+/g, "");
+      if (base64Data) {
+        const mimeType = explicitMimeType || headerMime || "text/plain";
+        return {
+          mimeType,
+          base64Data,
+          dataUrl: `data:${mimeType};base64,${base64Data}`,
+        };
+      }
+      throw new ValidationError(`Media data URL has empty base64 payload: ${input.slice(0, 80)}`);
+    }
+    const mimeType = explicitMimeType || headerMime || "text/plain";
+    let decodedText: string;
+    try {
+      decodedText = decodeURIComponent(rawPayload);
+    } catch {
+      decodedText = rawPayload;
+    }
+    const base64Data = bytesToBase64(new TextEncoder().encode(decodedText));
+    return {
+      mimeType,
+      base64Data,
+      dataUrl: `data:${mimeType};base64,${base64Data}`,
+    };
   }
 
   // 3. If input is a remote HTTP URL (check before base64 to avoid misclassifying URL as base64)
@@ -200,12 +228,23 @@ export async function normalizeMediaInput(
   // on their own (`.`, `-`, short length). Only backslashes (Windows paths)
   // are excluded up front.
   if (typeof input === "string" && looksLikeBase64(input)) {
-    const mimeType = explicitMimeType || sniffBase64(input) || "image/jpeg";
-    return {
-      mimeType,
-      base64Data: input.replace(/\s/g, ""),
-      dataUrl: `data:${mimeType};base64,${input.replace(/\s/g, "")}`,
-    };
+    // JPEG base64 begins with `/9j/`, so check disk existence before preferring base64 over a long path starting with `/` or `./`.
+    const looksPathLike = input.startsWith("/") || input.startsWith("./");
+    const existingFile = looksPathLike
+      ? await import("node:fs")
+          .then(({ promises: fs }) => fs.stat(input))
+          .then((s) => s.isFile())
+          .catch(() => false)
+      : false;
+    if (!existingFile) {
+      const mimeType = explicitMimeType || sniffBase64(input) || "image/jpeg";
+      const clean = input.replace(/\s/g, "");
+      return {
+        mimeType,
+        base64Data: clean,
+        dataUrl: `data:${mimeType};base64,${clean}`,
+      };
+    }
   }
 
   // 5. If input is local file path (Node only — browsers use data URLs / FileReader)

@@ -92,6 +92,8 @@ const list = createOpenRouterList<VideoModelInfo>({
   what: "video model list",
   codes: { writeFailed: "video_models_cache_write_failed", refreshFailed: "video_models_refresh_failed" },
   parse: parseList,
+  validateEntry: (m) =>
+    Array.isArray(m["durations"]) && Array.isArray(m["resolutions"]) && Array.isArray(m["aspectRatios"]),
 });
 
 /** The OpenRouter video models from the saved list, read from disk without any network call (empty until the list was downloaded once). */

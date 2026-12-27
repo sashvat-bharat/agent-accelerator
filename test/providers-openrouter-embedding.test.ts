@@ -279,3 +279,76 @@ describe("OpenRouter embedding adapter: a reply that is not an object", () => {
     expect(r.vectors).toHaveLength(1);
   });
 });
+
+describe("OpenRouter model list safety", () => {
+  it("validates ttlMs, filters malformed saved entries, and keys failure backoff by path and URL", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { setConfigs, setHome } = await import("../src/index.ts");
+    const { createOpenRouterList } = await import("../src/models/openrouter-list.ts");
+    const { ConfigError } = await import("../src/types/errors.ts");
+
+    const dir1 = fs.mkdtempSync(path.join(os.tmpdir(), "aa-or-list1-"));
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "aa-or-list2-"));
+    try {
+      setHome(dir1);
+      setConfigs({ values: { catalog_refresh: "on" }, editable: ["catalog_refresh"] });
+      const list = createOpenRouterList<{ model: string; provider: string; id: string; inputs: string[] }>({
+        file: "test-list.json",
+        path: "/models",
+        what: "test list",
+        codes: { writeFailed: "w", refreshFailed: "r" },
+        parse: () => [{ model: "openrouter/ok", provider: "openrouter", id: "ok", inputs: ["text"] }],
+        validateEntry: (m) => Array.isArray(m["inputs"]),
+      });
+
+      // Invalid ttlMs values throw ConfigError before any network call.
+      for (const badTtl of [Infinity, NaN, 0, -100]) {
+        await expect(list.refresh({ ttlMs: badTtl })).rejects.toBeInstanceOf(ConfigError);
+      }
+
+      // Damaged entries in saved JSON are filtered out instead of crashing callers.
+      const cacheDir = path.join(dir1, "catalog");
+      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(cacheDir, "test-list.json"),
+        JSON.stringify({
+          version: 1,
+          fetchedAt: Date.now(),
+          ttlMs: 60_000,
+          source: "https://example.test/models",
+          models: [
+            {},
+            { model: "openrouter/no-inputs", provider: "openrouter", id: "no-inputs" },
+            { model: "openrouter/good", provider: "openrouter", id: "good", inputs: ["text"] },
+          ],
+        })
+      );
+      expect(list.read().map((m) => m.id)).toEqual(["good"]);
+
+      // Failure backoff on dir1 must not poison dir2.
+      let hits = 0;
+      const failFetch = (async () => {
+        hits++;
+        return new Response("down", { status: 500 });
+      }) as unknown as typeof fetch;
+      fs.rmSync(path.join(cacheDir, "test-list.json"));
+      await expect(list.ensure({ fetch: failFetch, apiUrl: "https://a.test/models" })).rejects.toThrow();
+      expect(hits).toBe(1);
+
+      setHome(dir2);
+      const okFetch = (async () => {
+        hits++;
+        return new Response("{}", { status: 200 });
+      }) as unknown as typeof fetch;
+      const recovered = await list.ensure({ fetch: okFetch, apiUrl: "https://b.test/models" });
+      expect(hits).toBe(2);
+      expect(recovered.map((m) => m.id)).toEqual(["ok"]);
+    } finally {
+      setConfigs({ values: { catalog_refresh: "off" }, editable: ["catalog_refresh"] });
+      fs.rmSync(dir1, { recursive: true, force: true });
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+});

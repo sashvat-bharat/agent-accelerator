@@ -77,12 +77,12 @@ console.log(provider.id, modelId);
 
 The SDK handles these differences for you:
 
-| | Google | OpenAI | OpenRouter | Custom |
-|---|---|---|---|---|
-| History | Chained on Google's side | Sent each turn | Sent each turn | Sent each turn |
-| `serviceTier` | `flex`, `priority` | `flex`, `priority` | `flex`, `priority` | Dropped with a warning |
-| `thinking` | `thinking_level` (up to `high`) | `reasoning.effort` | `reasoning.effort` | Dropped with a warning |
-| Video and files | Yes | Images and files | Images, video, files | Images and audio only |
+| | Google | OpenAI | Anthropic | OpenRouter | Custom |
+|---|---|---|---|---|---|
+| History | Chained on Google's side | Sent each turn | Sent each turn | Sent each turn | Sent each turn |
+| `serviceTier` | `flex`, `priority` | `flex`, `priority` | `auto` / `standard_only` | `flex`, `priority` | Dropped with a warning |
+| `thinking` | `thinking_level` (up to `high`) | `reasoning.effort` | Adaptive thinking | `reasoning.effort` | Dropped with a warning |
+| Video and files | Yes | Images and files | Images and PDFs | Images, video, files | Images and audio only |
 
 An option a provider does not support is dropped, and a warning goes to the telemetry bus. It is never sent.
 

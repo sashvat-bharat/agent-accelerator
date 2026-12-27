@@ -140,7 +140,7 @@ const INTERNAL: Record<string, string[]> = {
   "second names for the same thing (1.0 keeps one name each)": ["WhenBusyMode"],
 };
 // The most names the barrel may export (values and types). Lower it whenever names are removed. 248 in 1.5.0 (+15: background workers/wake + timing trace APIs), 249 in 1.6.0 (+1: `WorkTimingTrace`, the type of `RunTimingTrace.work`: a user needs it to type the "worked for" figure), 250 in 1.8.0 (+1: `BackgroundToolCall`, what `agent.backgroundTools.list()` returns).
-const MAX_NAMES = 250;
+const MAX_NAMES = 252; // +2 in 1.8.5: export AgentHooks and HookContext (referenced by AgentConfig.hooks)
 
 describe("the public surface", () => {
   it("reads the barrel (the check itself works)", () => {

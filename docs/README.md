@@ -64,4 +64,4 @@ console.log(res.usage);
 - [Scheduled action files](scheduled-action-files.md) describes the files a scheduled action writes.
 - [Migration](migration.md) lists what was removed or renamed.
 
-Runnable demos live in [`examples/`](../examples/). They call real providers and cost real tokens, except the generator demos, which run offline by default.
+Runnable demos live in [`examples/`](../examples/). They call real providers and cost real tokens, except `examples/16-definition-history.ts` and the generator demos (`17`–`20`), which run offline by default.

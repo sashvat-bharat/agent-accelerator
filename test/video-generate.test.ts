@@ -390,6 +390,24 @@ describe("generateVideo: abort", () => {
     const err = await generateVideo({ model: OMNI, prompt: "x" }).catch((e) => e);
     expect(err).toBe(boom);
   });
+
+  it("estimates video edit cost before calling the provider when budget.maxCostUsd is set", async () => {
+    let calls = 0;
+    install("google", async () => {
+      calls++;
+      return {
+        video: { bytes: new Uint8Array([1, 2, 3]), mimeType: "video/mp4" },
+        responseId: "v1_orig",
+        text: "",
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        raw: { request: { url: "https://example.test", method: "POST", headers: {} } },
+      } as never;
+    });
+    const first = await generateVideo({ model: OMNI, prompt: "first", duration: 6 });
+    expect(calls).toBe(1);
+    await expect(first.video.edit("second", { budget: { maxCostUsd: 0.01 } })).rejects.toThrow(/budget\.maxCostUsd/);
+    expect(calls).toBe(1); // stopped pre-network
+  });
 });
 
 // The real list as a fetch, and the setting that lets lists download in a test.

@@ -6,6 +6,7 @@
  * caller's job.
  */
 import { adapterModelId } from "../utils/provider-name.ts";
+import { resolveTimeoutOption } from "../utils/timer.ts";
 import { getDecisionModel, unsupportedDecisionModelReason } from "../models/decision-models.ts";
 import { ensureOpenRouterDecisionModels } from "../models/openrouter-decisions.ts";
 import { assertModelAllowed } from "../config/models.ts";
@@ -141,7 +142,7 @@ export async function generateDecision(opts: DecisionOptions): Promise<DecisionR
 
   const download = { signal: opts.signal, fetch: opts.fetch };
   const input = await Promise.all(request.input.map((p) => readInputPart(p, opts.fileAccess, download)));
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutOption(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
   const providerOptions = providerOptionsFrom(opts, timeoutMs);
   // The caller's signal plus "this call has failed", so a request the deadline gave up on is cancelled and not retried.
   const stop = new AbortController();

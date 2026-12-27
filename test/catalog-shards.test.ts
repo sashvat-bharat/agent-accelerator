@@ -52,7 +52,12 @@ describe("buildShards: which models each provider shard keeps", () => {
     expect(Object.keys(shards.openrouter.models)).toEqual(["a/text"]);
   });
   it("keeps only the fields the SDK reads and never other providers", () => {
-    expect(shards.google.models["gemini-4-argon"]).toEqual({ id: "gemini-4-argon", name: "gemini-4-argon", limit: { context: 1000, output: 100 } });
+    expect(shards.google.models["gemini-4-argon"]).toEqual({
+      id: "gemini-4-argon",
+      name: "gemini-4-argon",
+      description: "dropped",
+      limit: { context: 1000, output: 100 },
+    });
     expect(Object.keys(shards)).toEqual([...CATALOG_PROVIDERS]);
   });
   it("a missing or malformed provider gives an empty shard, and isShard checks the shape", () => {
@@ -68,5 +73,29 @@ describe("buildShards: which models each provider shard keeps", () => {
     expect(isShard({ version: 1, provider: "google", models: { a: null } }, "google")).toBe(false);
     expect(isShard({ version: 1, provider: "google", models: { a: [] } }, "google")).toBe(false);
     expect(isShard({ version: 1, provider: "google", models: { a: { id: "a" } } }, "google")).toBe(true);
+  });
+
+  it("retains description, api, and provider.api so mapModelSpec populates them", () => {
+    const built = buildShards({
+      google: {
+        models: {
+          "gemini-3.5-flash": {
+            id: "gemini-3.5-flash",
+            name: "Gemini",
+            description: "Fast multimodal model",
+            api: "https://api.example.test",
+            provider: { api: "https://provider.example.test", extra: "dropped" },
+            unused: "dropped",
+          },
+        },
+      },
+    });
+    expect(built.google.models["gemini-3.5-flash"]).toEqual({
+      id: "gemini-3.5-flash",
+      name: "Gemini",
+      description: "Fast multimodal model",
+      api: "https://api.example.test",
+      provider: { api: "https://provider.example.test" },
+    });
   });
 });

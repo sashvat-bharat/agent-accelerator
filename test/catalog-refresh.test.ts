@@ -159,7 +159,7 @@ console.log(JSON.stringify({ loaded: s.loaded, providers: s.providerCount, model
       expect(res).toEqual({ loaded: true, providers: 4, models: 4 });
       const read = (p: string) => JSON.parse(fs.readFileSync(path.join(dir, p), "utf8"));
       expect(Object.keys(read("google/models.json").models)).toEqual(["gemini-3.5-flash"]);
-      expect(read("google/models.json").models["gemini-3.5-flash"].description).toBeUndefined();
+      expect(read("google/models.json").models["gemini-3.5-flash"].description).toBe("big text");
       expect(Object.keys(read("openai/models.json").models)).toEqual(["gpt-5"]);
       expect(Object.keys(read("anthropic/models.json").models)).toEqual(["claude-opus-5"]);
       expect(Object.keys(read("openrouter/models.json").models)).toEqual(["x/y"]);
@@ -378,6 +378,15 @@ console.log(JSON.stringify({ codes }));
       expect(res.codes).toContain("catalog_shard_corrupt");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("update-models CLI rejects invalid --ttl suffixes and negative values before any download", () => {
+    const cli = path.resolve(import.meta.dir, "../src/update-models.ts");
+    for (const bad of ["--ttl=24x", "--ttl=-5h", "--ttl=0m", "--ttl=12hfoo", "--ttl=abc"]) {
+      const r = Bun.spawnSync(["bun", cli, bad], { stderr: "pipe", stdout: "pipe" });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stderr.toString()).toContain("Invalid --ttl");
     }
   });
 });

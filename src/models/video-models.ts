@@ -10,6 +10,7 @@
  */
 import { openRouterVideoModels } from "./openrouter-videos.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
+import { deepFreeze } from "../utils/guards.ts";
 
 /** Which end of the clip a picture fixes. */
 export type VideoFrameRole = "first_frame" | "last_frame";
@@ -135,6 +136,7 @@ function split(model: string): { provider?: string; id: string } {
 }
 
 // Every known model: the curated Google table plus the OpenRouter models read from the cached list; in: the public functions, out: the entries.
+deepFreeze(GOOGLE);
 function all(): readonly VideoModelInfo[] {
   return [...GOOGLE, ...openRouterVideoModels()];
 }

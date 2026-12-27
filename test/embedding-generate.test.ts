@@ -363,4 +363,41 @@ describe("generateEmbedding", () => {
     await generateEmbedding({ model: "openrouter/openrouter/own", input: "n1", fetch: fetchList });
     expect(seen).toEqual(["openrouter/openrouter/own"]);
   });
+
+  it("rejects chunked embedding replies whose vector lengths disagree", async () => {
+    let chunkIndex = 0;
+    fake("google", async (_m, req) => {
+      const dims = chunkIndex++ === 0 ? 3 : 1;
+      return {
+        vectors: req.items.map(() => new Array(dims).fill(1)),
+        usage: { inputTokens: req.items.length, outputTokens: 0, totalTokens: req.items.length },
+        raw: { request: { url: "https://example.test", method: "POST", headers: {} } },
+      } as never;
+    });
+    const input = Array.from({ length: 101 }, (_, i) => `item-${i}`);
+    await expect(generateEmbedding({ model: "google/gemini-embedding-2", input })).rejects.toThrow(
+      /inconsistent lengths across chunks/i
+    );
+  });
+
+  it("rejects negative and NaN timeoutMs across image, embedding, and decision generators", async () => {
+    const { generateImage } = await import("../src/image/generate.ts");
+    const { generateDecision } = await import("../src/decision/generate.ts");
+    for (const bad of [-1, Number.NaN]) {
+      await expect(generateEmbedding({ model: "google/gemini-embedding-2", input: "x", timeoutMs: bad })).rejects.toThrow(
+        /timeoutMs/i
+      );
+      await expect(generateImage({ model: "google/gemini-nano-banana-2.1", prompt: "x", timeoutMs: bad })).rejects.toThrow(
+        /timeoutMs/i
+      );
+      await expect(
+        generateDecision({
+          model: "google/gemini-decision-1",
+          input: "x",
+          questions: { ok: { type: "noul", instructions: "ok?" } },
+          timeoutMs: bad,
+        })
+      ).rejects.toThrow(/timeoutMs/i);
+    }
+  });
 });
