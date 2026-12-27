@@ -67,6 +67,8 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
   private listenerError: Error | null = null;
   /** Count of events dropped by bounds (buffer cap / oversize / unbuffered). */
   private droppedEvents = 0;
+  private hasIterator = false;
+  private overflowDeferred = false;
   private producerSettles = false;
   /** What `cancel()` stops the stream with; a producer that settles the stream itself aborts its work with it. @internal */
   cancelError?: Error;
@@ -144,10 +146,15 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
         // why: rejecting an already-settled promise helper must not throw.
       }
       this.finished = true;
-      for (let r = this.resolvers.shift(); r; r = this.resolvers.shift()) {
-        r.reject(this.error);
+      const first = this.resolvers.shift();
+      if (first) {
+        first.resolve({ value: out, done: false });
+        for (let r = this.resolvers.shift(); r; r = this.resolvers.shift()) {
+          r.reject(this.error);
+        }
+      } else if (this.buffered) {
+        this.enqueueBounded(out);
       }
-      this.enqueueBounded(out);
       return;
     }
 
@@ -212,7 +219,11 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
         this.queue.shift();
       }
       this.droppedEvents++;
-      reportStreamAnomaly({ type: "stream_buffer_overflow" });
+      if (this.listeners.size === 0 || this.hasIterator) {
+        reportStreamAnomaly({ type: "stream_buffer_overflow" });
+      } else {
+        this.overflowDeferred = true;
+      }
     }
   }
 
@@ -318,6 +329,11 @@ export class AssistantMessageEventStream implements AsyncIterable<StreamEvent> {
 
   // Iterator over the stream: buffered events first, then waits for new ones; breaking out cancels the stream and a failed stream rejects after delivering its error event; in: for-await consumers, out: StreamEvents.
   [Symbol.asyncIterator](): AsyncIterator<StreamEvent> {
+    this.hasIterator = true;
+    if (this.overflowDeferred) {
+      this.overflowDeferred = false;
+      reportStreamAnomaly({ type: "stream_buffer_overflow" });
+    }
     let iteratorDone = false;
     return {
       return: (): Promise<IteratorResult<StreamEvent>> => {

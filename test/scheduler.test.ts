@@ -2202,4 +2202,45 @@ describe("several processes on one home", () => {
     expect(await deleteScheduledAction(rec.id, { home: h.home })).toEqual({ ok: true });
     expect(readTasks(h.home)).toEqual([]);
   });
+
+  it("writes lastRun before removing the pending delivery entry", async () => {
+    const { spyOn } = await import("bun:test");
+    const store = await import("../src/scheduler/store.ts");
+    const h = harness();
+    const agent = h.agent(mockFetch(() => chatReply()).fn);
+    const rec = createScheduledAction(agent, input());
+    const runFile = `${rec.id}/2026-01-01T18-55-00.md`;
+    updateDeliveries(h.home, rec.id, (p) =>
+      void p.push({
+        id: rec.id,
+        status: "ok",
+        file: runFile,
+        readyAt: iso(18, 55),
+        deliverAt: iso(18, 55),
+      })
+    );
+    const order: string[] = [];
+    const origUpdateTask = store.updateTask;
+    const origUpdateDeliveries = store.updateDeliveries;
+    const taskSpy = spyOn(store, "updateTask").mockImplementation((home, id, fn) => {
+      order.push("updateTask");
+      return origUpdateTask(home, id, fn);
+    });
+    const delSpy = spyOn(store, "updateDeliveries").mockImplementation((home, id, fn) => {
+      order.push("updateDeliveries");
+      return origUpdateDeliveries(home, id, fn);
+    });
+    try {
+      h.set(18, 55, 0);
+      h.s.tick();
+    } finally {
+      taskSpy.mockRestore();
+      delSpy.mockRestore();
+    }
+    expect(order.indexOf("updateTask")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("updateDeliveries")).toBeGreaterThan(order.indexOf("updateTask"));
+    expect(readDeliveries(h.home)).toHaveLength(0);
+    expect(readTasks(h.home)[0]?.lastRun?.file).toBe(runFile);
+    expect(readTasks(h.home)[0]?.lastRun?.status).toBe("ok");
+  });
 });

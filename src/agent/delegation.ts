@@ -638,7 +638,7 @@ export function agentToTool(
         const registry = opts.workers();
         if (typeof id === "string" && id.trim().length > 0) {
           try {
-            const steered = registry.steer(id.trim(), task);
+            const steered = registry.steerFixed(id.trim(), name, task);
             return makeSubagentResult(`[worker ${steered.id}] steered mid-run (task ${steered.taskId}).`, [], false, {
               taskId: steered.taskId,
               workerId: steered.id,
@@ -773,9 +773,18 @@ export function agentToTool(
       } catch (err) {
         const msg = (err as { message?: string } | undefined)?.message || String(err);
         live.fail(msg);
-        return makeSubagentResult(`Error in ${name}: ${msg}`, [
-          workerMetadata({ ...lineage, durationMs: Math.max(0, nowMs() - startTime), error: msg, steps: live.steps() }),
-        ]);
+        return makeSubagentResult(
+          `Error in ${name}: ${msg}`,
+          [
+            workerMetadata({
+              ...lineage,
+              durationMs: Math.max(0, nowMs() - startTime),
+              error: msg,
+              steps: live.steps(),
+            }),
+          ],
+          true
+        );
       }
     },
   });

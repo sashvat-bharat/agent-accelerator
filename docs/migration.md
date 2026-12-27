@@ -2,6 +2,41 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.3
+
+1.8.3 fixes worker trace status/lookup and error flags, steering scoping and persistence, governor wake rescheduling, Google/OpenAI/OpenAI-compatible/OpenRouter parity and safety fixes, stream error delivery and buffering, session journal metadata building, scheduler delivery ordering, zero-price catalog handling, `ToolError.expose`, and `fauxProvider` finish reasons. No public name is removed or renamed.
+
+A few changes show in a running program. Check these before you upgrade:
+
+- Failed `subagents` launch results and failed standalone `agentToTool` calls now return `isError: true`, and `mergeSubagentTraces()` keeps `"error"` status instead of overwriting it with `"done"`.
+- Fixed sub-agent tools (`agentToTool`) now only steer running workers belonging to their own fixed sub-agent name via `WorkerRegistry.steerFixed()`.
+- Google history rebuilds now skip foreign-provider thinking parts and preserve stored assistant part order (matching OpenAI history rebuilds).
+- OpenAI-compatible responses now store the same `clampToolCallId()` id that history replays, enforce the 1 MB `ERROR_BODY_LIMIT` on non-2xx `generate()` replies, and keep `"content_filter"` when refusal text accompanies `finish_reason: "content_filter"`.
+- Pending stream iterators now receive the `"error"` event before rejecting on the following `next()` call, and `buffer: false` streams do not queue error events.
+- `ToolError` instances thrown with `expose: false` now report `"Tool execution failed"` to the model (when no `redactError` hook is set) while still sending the full error to telemetry.
+
+All the changes:
+
+- Preserved `"error"` status in `mergeSubagentTraces()`, normalized `NAME-<hex>` display ids with `rawTrackingId()` in `trackSubAgent()`, and returned `isError: true` from failed `subagents` launches and standalone `agentToTool` calls.
+- Added `WorkerRegistry.steerFixed()` so `agentToTool` refuses to steer workers from other tools, and called `entry.active.run.steer()` before `appendSteer()` so rejected steers are never persisted.
+- Added `Governor.scheduleWake()` to re-arm rate-limit pause wake callbacks when a timer fires before `pausedUntil`.
+- Converted plain-string `role: "tool"` messages to `function_result` steps in Google `latestTurnInput()` and `fullHistorySteps()`, preserved stored assistant part order in Google and OpenAI history rebuilds, and skipped foreign-provider thinking on Google.
+- Applied `toolTurnFinishReason()` in non-streaming Google `parseInteraction()` and OpenAI/compat `parseResponse()` so `generate()` matches `stream()`.
+- Inserted a newline `thinking_delta` between distinct streamed Google thought steps, and emitted `thinking_delta` for reasoning arriving only in OpenAI `response.completed`.
+- Cancelled Google stream bodies on early exit, enforced the 64 MB per-event cap (`CHAT_REPLY_LIMIT`), preserved `TimeoutError` through `failStream()`, and retried once with full history on a chained stream open `404` before any `start` event.
+- Checked `finish_reason: "error"` inside OpenRouter `plainReplyAsStream()` so plain JSON error replies retry, and kept `"content_filter"` in compat `parseResponse()` and `stream()`.
+- Stored `clampToolCallId()` ids consistently in OpenAI-compatible whole and streamed replies.
+- Built OpenAI-compatible `raw.request.headers` from `requestInit()` so omitted session headers are not listed in audit records.
+- Used `ERROR_BODY_LIMIT` (1 MB) instead of `CHAT_REPLY_LIMIT` (64 MB) for non-2xx replies in `OpenAICompatibleChatProvider.doFetch()`.
+- Delivered `"error"` events to the first pending stream iterator before rejecting on the next call, skipped queueing errors when `buffer: false`, split oversize (>1 MB) plain replies into 512 KB surrogate-safe delta chunks in `endWithPlainReply()` and OpenRouter `plainReplyAsStream()`, and suppressed unused-buffer `stream_buffer_overflow` warnings for callback-only streams.
+- Excluded tool-call ids already answered by structured `tool_result` parts from `callIdsByName()`, and emitted tool-to-user bridge turns in compat and OpenRouter only when a non-empty user message is actually sent.
+- Updated `streamedCallIndex()` to start a new call when a repeated `index` carries a different non-empty id.
+- Extracted `buildSessionMeta()` in `src/session/store.ts` so `SessionJournal.metaOf()` no longer clones `runMarks`, `usageTotals`, `fixedUsage`, or messages on every sync.
+- Wrote scheduler `lastRun` before removing `delivery.json` in `Scheduler.deliver()`, and documented that `scheduled_action.delivered` is emitted at most once.
+- Added `hasCatalogPrice()` in `priceUsage()` so models registered with explicit `0/0` pricing report a catalog cost of `$0` instead of `undefined`.
+- Honoured `ToolError.expose: false` in the tool executor by returning `"Tool execution failed"` to the model when no `redactError` hook is configured.
+- Checked `reply.finishReason` before defaulting to `"tool_calls"` in both JSON and SSE builders of `fauxProvider`.
+
 ## Upgrading to 1.8.2
 
 1.8.2 hardens folder locks and mutexes, catalog lookup and refresh safety, private-host and URL secret guards, media generator timeouts/headers/billing/errors, `1.5.0` versioning docs, and agent loop/restart safety. No public name is removed or renamed.

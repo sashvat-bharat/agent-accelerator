@@ -50,7 +50,7 @@ import type {
   ProviderRawData,
 } from "../types/model.ts";
 import type { ProviderContext, ContentPart } from "../types/message.ts";
-import { CHAT_REPLY_LIMIT, readTextCapped } from "../utils/body.ts";
+import { CHAT_REPLY_LIMIT, ERROR_BODY_LIMIT, readTextCapped } from "../utils/body.ts";
 import type { StandardToolDeclaration, ToolCallRecord } from "../types/tool.ts";
 import type { TokenUsage, ThinkingConfig } from "../types/core.ts";
 import { AssistantMessageEventStream } from "../streaming/event-stream.ts";
@@ -469,17 +469,16 @@ async function fullHistoryMessages(
     const m = context.messages[mi];
     if (!m || m.role === "system") continue;
     if (m.role === "user") {
-      if (lastRole === "tool") {
-        messages.push({ role: "assistant", content: bridge });
-      }
       if (typeof m.content === "string") {
         if (m.content) {
+          if (lastRole === "tool") messages.push({ role: "assistant", content: bridge });
           messages.push({ role: "user", content: m.content });
           lastRole = "user";
         }
       } else {
         const blocks = await contentPartsToBlocks(m.content, model, download);
         if (blocks.length > 0) {
+          if (lastRole === "tool") messages.push({ role: "assistant", content: bridge });
           messages.push({ role: "user", content: blocks });
           lastRole = "user";
         }
@@ -722,7 +721,7 @@ function parseResponse(
     const args = argumentsUnlessCut(parseArguments(sent), !!sent, wireReason ?? "");
     const sig = extractSignature(tc);
     toolCalls.push({
-      id: tc.id && !tc.id.includes("|") && tc.id.length <= 40 ? tc.id : clampToolCallId(tc.id || newToolCallId()),
+      id: clampToolCallId(tc.id || newToolCallId()), // the id history sends back, so stored and wire ids match
       name: tc.function?.name || "unknown",
       arguments: args,
       rawArguments:
@@ -736,7 +735,14 @@ function parseResponse(
   const rawRc =
     typeof message?.reasoning_content === "string" && message.reasoning_content ? message.reasoning_content : undefined;
   if (wireReason === "error") throw finishReasonError(prefix, modelId, raw.request.url, "The reply");
-  const finishReason = toolCalls.length > 0 ? "tool_calls" : refusal ? "refusal" : wireReason || "stop";
+  const finishReason =
+    toolCalls.length > 0
+      ? toolTurnFinishReason(wireReason || "stop", toolCalls)
+      : wireReason === "content_filter"
+        ? "content_filter"
+        : refusal
+          ? "refusal"
+          : wireReason || "stop";
   return {
     text,
     thinking: normalizeThinkingParts(thinkingParts),
@@ -991,7 +997,7 @@ export class OpenAICompatibleChatProvider implements Provider {
     const { signal: effective, cleanup } = combinedSignal(signal, timeoutFor(options));
     try {
       const res = await (options?.fetch ?? fetch)(url, this.requestInit(body, options, apiKey, sessionId, effective));
-      const text = await readTextCapped(res, CHAT_REPLY_LIMIT);
+      const text = await readTextCapped(res, res.ok ? CHAT_REPLY_LIMIT : ERROR_BODY_LIMIT);
       const headers: Record<string, string> = {};
       res.headers.forEach((v, k) => {
         headers[k] = v;
@@ -1050,15 +1056,11 @@ export class OpenAICompatibleChatProvider implements Provider {
     const tools = options?.tools as StandardToolDeclaration[] | undefined;
     const body = await this.buildBody(clean, context, options, tools, false);
 
-    const auditRaw: Record<string, string> = {
-      ...buildSessionHeaders(this.prefix, options?.headers, sessionId),
-      "Content-Type": "application/json",
-      ...(apiKey ? { Authorization: "[REDACTED]" } : {}),
-    };
+    const initHeaders = this.requestInit(body, options, apiKey, sessionId).headers as Record<string, string>;
     const rawRequest = {
       url,
       method: "POST",
-      headers: redactedHeaders(auditRaw),
+      headers: redactedHeaders(initHeaders),
       body,
     };
 
@@ -1103,15 +1105,11 @@ export class OpenAICompatibleChatProvider implements Provider {
         const tools = options?.tools as StandardToolDeclaration[] | undefined;
         const body = await this.buildBody(clean, context, options, tools, true);
 
-        const streamAuditRaw: Record<string, string> = {
-          ...buildSessionHeaders(prefix, options?.headers, sessionId),
-          "Content-Type": "application/json",
-          ...(apiKey ? { Authorization: "[REDACTED]" } : {}),
-        };
+        const initHeaders = this.requestInit(body, options, apiKey, sessionId).headers as Record<string, string>;
         const rawRequest = {
           url,
           method: "POST",
-          headers: redactedHeaders(streamAuditRaw),
+          headers: redactedHeaders(initHeaders),
           body,
         };
 
@@ -1289,7 +1287,7 @@ export class OpenAICompatibleChatProvider implements Provider {
           const args = argumentsUnlessCut(parsed, !!(c.startArgs + c.deltaArgs).trim(), finishReason);
           const sig = signatures.get(index);
           const record: ToolCallRecord = {
-            id: c.id && !c.id.includes("|") && c.id.length <= 40 ? c.id : clampToolCallId(c.id || newToolCallId()),
+            id: clampToolCallId(c.id || newToolCallId()), // the id history sends back, so stored and wire ids match
             name: c.name,
             arguments: args,
             rawArguments: selectRawArguments(c.startArgs, c.deltaArgs),
@@ -1305,7 +1303,7 @@ export class OpenAICompatibleChatProvider implements Provider {
         if (toolCalls.length > 0) {
           finishReason = toolTurnFinishReason(finishReason, toolCalls);
           sawFinishReason = true;
-        } else if (refusalSeen) {
+        } else if (refusalSeen && finishReason !== "content_filter") {
           finishReason = "refusal";
           sawFinishReason = true;
         }

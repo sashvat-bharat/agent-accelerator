@@ -27,7 +27,7 @@ function asLaunchResult(launch: WorkerLaunch, prompts: Prompts): ReturnType<type
   }
   if (launch.status === "failed") {
     const text = fillPrompt(prompts.workerFailed, { id: launch.id, reason: launch.error ?? launch.text });
-    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : [], false, bg);
+    return makeSubagentResult(text, launch.metadata ? [launch.metadata] : [], true, bg);
   }
   return makeSubagentResult(
     `[worker ${launch.id}] started in background (task ${launch.taskId}). Reply to the user now; the result will be delivered when ready, or use command "steer" to redirect it mid-run.`,

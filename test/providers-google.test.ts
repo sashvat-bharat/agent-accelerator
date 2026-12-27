@@ -982,7 +982,7 @@ describe("GoogleInteractionsProvider generation floor & failure handling (mocked
     expect(res.finishReason).toBe("length");
   });
 
-  it("omits empty thought signatures on foreign-provider replay, keeps google ones", async () => {
+  it("skips foreign-provider thinking on replay, keeps google ones", async () => {
     const bodies: any[] = [];
     (globalThis as any).fetch = async (_url: unknown, req: any) => {
       bodies.push(JSON.parse(req.body));
@@ -1007,10 +1007,9 @@ describe("GoogleInteractionsProvider generation floor & failure handling (mocked
       { apiKey: "k", sessionId: "s-sig" }
     );
     const thoughts = (bodies[0].input as any[]).filter((s) => s.type === "thought");
-    expect(thoughts.length).toBe(2);
-    expect(thoughts[0].signature).toBeUndefined();
-    expect(thoughts[0].summary).toBeDefined();
-    expect(thoughts[1].signature).toBe("sig-own");
+    expect(thoughts.length).toBe(1);
+    expect(thoughts[0].signature).toBe("sig-own");
+    expect(thoughts[0].summary).toEqual([{ type: "text", text: "own reasoning" }]);
   });
 });
 
@@ -1869,5 +1868,134 @@ describe("the chain pointer follows only a turn that worked", () => {
     await provider.generate("gemini-3.5-flash-lite", turn("two"), options("s-switch"));
     expect(bodies[2]!.previous_interaction_id).toBeUndefined();
     expect(JSON.stringify(bodies[2]!.input)).toContain("first"); // the whole history again
+  });
+
+  it("converts plain-string tool messages, keeps assistant part order, and skips foreign thinking", async () => {
+    const bodies = serve(json(TEXT_INTERACTION), json(TEXT_INTERACTION));
+    const history = {
+      messages: [
+        { role: "user" as const, content: "check weather" },
+        {
+          role: "assistant" as const,
+          thoughtSignatureProvider: "openai",
+          content: [
+            { type: "thinking" as const, thinking: "foreign thought", thoughtSignatureProvider: "openai" },
+            { type: "text" as const, text: "Checking now." },
+            { type: "tool_call" as const, id: "call_w1", name: "weather", arguments: { city: "Pune" } },
+          ],
+        },
+        { role: "tool" as const, name: "weather", content: "sunny 28C" },
+      ],
+    };
+    await provider.generate("gemini-3.5-flash-lite", history, options("s-str-tool-full"));
+    const input = bodies[0]!.input as Array<Record<string, unknown>>;
+    expect(input.map((s) => s.type)).toEqual(["user_input", "model_output", "function_call", "function_result"]);
+    expect(input[3]).toEqual({
+      type: "function_result",
+      call_id: "call_w1",
+      result: [{ type: "text", text: "sunny 28C" }],
+    });
+
+    // Also on a chained turn (`latestTurnInput`).
+    await provider.generate("gemini-3.5-flash-lite", history, options("s-str-tool-full"));
+    const chainedInput = bodies[1]!.input as Array<Record<string, unknown>>;
+    expect(chainedInput).toEqual([
+      {
+        type: "function_result",
+        call_id: "call_w1",
+        result: [{ type: "text", text: "sunny 28C" }],
+      },
+    ]);
+  });
+
+  it("uses toolTurnFinishReason in non-streaming generate replies", async () => {
+    serve(
+      json({
+        id: "v1_fc_done",
+        status: "completed",
+        steps: [{ type: "function_call", id: "c1", name: "lookup", arguments: { q: "x" } }],
+        usage: { total_input_tokens: 1, total_output_tokens: 1 },
+      }),
+      json({
+        id: "v1_fc_inc",
+        status: "incomplete",
+        steps: [{ type: "function_call", id: "c2", name: "lookup", arguments: { q: "x" } }],
+        usage: { total_input_tokens: 1, total_output_tokens: 1 },
+      })
+    );
+    const doneRes = await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-fc-done"));
+    expect(doneRes.finishReason).toBe("tool_calls");
+    const incRes = await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-fc-inc"));
+    expect(incRes.finishReason).toBe("tool_calls");
+  });
+
+  it("separates distinct streamed thought steps with a newline delta", async () => {
+    const sse =
+      'event: step.start\ndata: {"event_type":"step.start","index":0,"step":{"type":"thought","summary":[{"type":"text","text":"First thought."}]}}\n\n' +
+      'event: step.start\ndata: {"event_type":"step.start","index":1,"step":{"type":"thought","summary":[{"type":"text","text":"Second thought."}]}}\n\n' +
+      'event: interaction.completed\ndata: {"event_type":"interaction.completed","interaction":{"id":"v1_th","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":1}}}\n\n';
+    (globalThis as any).fetch = async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const deltas: string[] = [];
+    const s = provider.stream("gemini-3.5-flash-lite", turn("one"), options("s-th-sep"));
+    s.on("thinking_delta", (ev) => deltas.push(ev.thinkingDelta ?? ""));
+    const res = await s.result();
+    expect(deltas.join("")).toBe("First thought.\nSecond thought.");
+    expect(res.thinking).toBe("First thought.\nSecond thought.");
+  });
+
+  it("cancels the body on mid-stream error, preserves TimeoutError, and reseeds a 404 before start", async () => {
+    // 1. Mid-stream error cancels the underlying ReadableStream.
+    let cancelled = false;
+    (globalThis as any).fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                'event: error\ndata: {"event_type":"error","error":{"code":"internal","message":"boom"}}\n\n'
+              )
+            );
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      );
+    await expect(provider.stream("gemini-3.5-flash-lite", turn("one"), options("s-err-cancel")).result()).rejects.toThrow(
+      "boom"
+    );
+    expect(cancelled).toBe(true);
+
+    // 2. AbortSignal.timeout surfaces as TimeoutError.
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    const timed = provider.stream("gemini-3.5-flash-lite", turn("one"), {
+      ...options("s-timeout"),
+      signal: AbortSignal.timeout(15),
+    });
+    await expect(timed.result()).rejects.toMatchObject({ name: "TimeoutError" });
+
+    // 3. A 404 on a chained stream open (before any `start` event) clears the chain and retries once with full history.
+    const bodies = serve(
+      json({ ...TEXT_INTERACTION, id: "v1_old" }),
+      () => new Response(JSON.stringify({ error: { code: "not_found", message: "missing" } }), { status: 404 }),
+      () =>
+        new Response(
+          'event: interaction.completed\ndata: {"event_type":"interaction.completed","interaction":{"id":"v1_reseed","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":1}}}\n\n',
+          { status: 200, headers: { "content-type": "text/event-stream" } }
+        )
+    );
+    await provider.generate("gemini-3.5-flash-lite", turn("one"), options("s-reseed-stream"));
+    const recovered = await provider
+      .stream("gemini-3.5-flash-lite", turn("two"), options("s-reseed-stream"))
+      .result();
+    expect(recovered.responseId).toBe("v1_reseed");
+    expect(bodies[1]!.previous_interaction_id).toBe("v1_old");
+    expect(bodies[2]!.previous_interaction_id).toBeUndefined();
+    expect(JSON.stringify(bodies[2]!.input)).toContain("first");
   });
 });

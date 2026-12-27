@@ -390,4 +390,199 @@ describe("OpenAICompatibleChatProvider (native REST, mocked)", () => {
       .result();
     expect(streamed.providerSteps).toEqual({ provider: "deepseek", steps: ["stream thought"] });
   });
+
+  it("reports length for truncated tool calls in compat generate()", async () => {
+    (globalThis as any).fetch = async () =>
+      new Response(
+        JSON.stringify({
+          id: "c-cut",
+          choices: [
+            {
+              index: 0,
+              finish_reason: "length",
+              message: {
+                role: "assistant",
+                content: "",
+                tool_calls: [{ id: "tc_1", type: "function", function: { name: "lookup", arguments: '{"q":"cut' } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    const res = await p.generate("m", { messages: [{ role: "user", content: "hi" }] });
+    expect(res.finishReason).toBe("length");
+  });
+
+  it("keeps content_filter when a refusal text accompanies finish_reason content_filter", async () => {
+    const body = {
+      id: "c-cf",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "content_filter",
+          message: { role: "assistant", content: "", refusal: "blocked" },
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    };
+    (globalThis as any).fetch = async () =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    expect((await p.generate("m", { messages: [{ role: "user", content: "hi" }] })).finishReason).toBe("content_filter");
+
+    const sse =
+      'data: {"id":"c-cf2","choices":[{"index":0,"delta":{"refusal":"blocked"},"finish_reason":"content_filter"}]}\n\n' +
+      "data: [DONE]\n\n";
+    (globalThis as any).fetch = async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    expect((await p.stream("m", { messages: [{ role: "user", content: "hi" }] }).result()).finishReason).toBe(
+      "content_filter"
+    );
+  });
+
+  it("stores the same clamped tool-call id that it sends back in history", async () => {
+    const rawId = "functions.get_weather:0";
+    const bodies: Array<Record<string, unknown>> = [];
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (bodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "c-id1",
+            choices: [
+              {
+                index: 0,
+                finish_reason: "tool_calls",
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [{ id: rawId, type: "function", function: { name: "weather", arguments: "{}" } }],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "c-id2",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "sunny" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    const r1 = await p.generate("m", { messages: [{ role: "user", content: "weather?" }] });
+    const storedId = r1.toolCalls![0]!.id;
+    expect(storedId).not.toBe(rawId);
+    await p.generate("m", {
+      messages: [
+        { role: "user", content: "weather?" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_call", id: storedId, name: "weather", arguments: {} }],
+        },
+        { role: "tool", content: [{ type: "tool_result", id: storedId, name: "weather", result: "sunny" }] },
+      ],
+    });
+    const sentMsgs = bodies[1]!.messages as Array<Record<string, unknown>>;
+    const sentCall = (sentMsgs[1]!.tool_calls as Array<{ id: string }>)[0]!;
+    expect(sentCall.id).toBe(storedId);
+    expect(sentMsgs[2]!.tool_call_id).toBe(storedId);
+  });
+
+  it("records only headers actually sent when sendSessionHeaders is false", async () => {
+    let wireHeaders: Record<string, string> = {};
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      wireHeaders = init.headers as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          id: "c-hdr",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    const res = await p.generate(
+      "m",
+      { messages: [{ role: "user", content: "hi" }] },
+      { sessionId: "sess-1", sendSessionHeaders: false }
+    );
+    const recorded = res.raw?.request?.headers ?? {};
+    expect(Object.keys(wireHeaders).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
+    expect(Object.keys(recorded).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
+    expect(Object.keys(recorded).some((k) => k.toLowerCase() === "x-client-request-id")).toBe(false);
+
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      wireHeaders = init.headers as Record<string, string>;
+      return new Response(
+        'data: {"id":"c-hdr2","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      );
+    };
+    const streamed = await p
+      .stream(
+        "m",
+        { messages: [{ role: "user", content: "hi" }] },
+        { sessionId: "sess-2", sendSessionHeaders: false }
+      )
+      .result();
+    const sRecorded = streamed.raw?.request?.headers ?? {};
+    expect(Object.keys(sRecorded).some((k) => k.toLowerCase() === "x-session-id")).toBe(false);
+    expect(Object.keys(sRecorded).some((k) => k.toLowerCase() === "x-client-request-id")).toBe(false);
+  });
+
+  it("caps non-2xx error bodies at ERROR_BODY_LIMIT (1 MB) in generate()", async () => {
+    const big = "e".repeat(1024 * 1024 + 512);
+    (globalThis as any).fetch = async () =>
+      new Response(big, { status: 500, headers: { "content-type": "text/plain" } });
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    await expect(
+      p.generate("m", { messages: [{ role: "user", content: "hi" }] }, { maxRetries: 0 })
+    ).rejects.toThrow(/1 MB|too large|exceed/i);
+  });
+
+  it("pairs plain-string tool messages with unanswered call ids and skips bridge turns for empty user messages", async () => {
+    let sent: { messages: Array<Record<string, unknown>> } | undefined;
+    (globalThis as any).fetch = async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body)) as { messages: Array<Record<string, unknown>> };
+      return new Response(
+        JSON.stringify({
+          id: "c-pair",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "done" } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const p = new OpenAICompatibleChatProvider("groq", { baseUrl: "https://example.test/v1", apiKey: "k" });
+    await p.generate("m", {
+      messages: [
+        { role: "user", content: "go" },
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_call", id: "call_A", name: "lookup", arguments: { q: "a" } },
+            { type: "tool_call", id: "call_B", name: "lookup", arguments: { q: "b" } },
+          ],
+        },
+        { role: "tool", content: [{ type: "tool_result", id: "call_A", name: "lookup", result: "ans-a" }] },
+        { role: "tool", name: "lookup", content: "ans-b" },
+        { role: "user", content: "" },
+        { role: "user", content: "next" },
+      ],
+    });
+    const toolMsgs = sent!.messages.filter((m) => m["role"] === "tool");
+    expect(toolMsgs.map((m) => m["tool_call_id"])).toEqual(["call_A", "call_B"]);
+    const bridges = sent!.messages.filter((m) => m["role"] === "assistant" && typeof m["content"] === "string");
+    expect(bridges).toHaveLength(1);
+  });
 });

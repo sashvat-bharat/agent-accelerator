@@ -13,6 +13,7 @@ import { writeFileDurable } from "../utils/durable.ts";
 import {
   JOURNAL_FILE,
   buildSessionData,
+  buildSessionMeta,
   embeddedMedia,
   mediaFileName,
   ownMediaRef,
@@ -296,19 +297,9 @@ export class SessionJournal {
     return nodes.length > 0 ? JSON.stringify(nodes) : "null";
   }
 
-  // JSON of everything in the snapshot that is not a message, identity or totals; in: the live agent, out: change detection + the `meta` record.
+  // JSON of everything in the snapshot that is not a message, identity, totals, runs, usage or fixedUsage; in: the live agent, out: change detection + the `meta` record.
   private metaOf(agent: SessionAgentLike): string {
-    const {
-      version: _v,
-      sessionId: _s,
-      messages: _m,
-      totals: _t,
-      runs: _r,
-      usage: _u,
-      fixedUsage: _f,
-      ...rest
-    } = buildSessionData({ ...agent, context: { ...agent.context, messages: [] } }, null);
-    return JSON.stringify(rest);
+    return JSON.stringify(buildSessionMeta(agent));
   }
 
   // The form of a message that goes to disk: embedded media written once as `media/<kind>-h<hash>.<ext>` (content-addressed, never renumbered; unreferenced files are removed by snapshot cleanup), redundant raw arguments dropped; in: a live message, out: journal lines and snapshots.

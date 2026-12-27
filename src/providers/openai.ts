@@ -496,9 +496,19 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
         }
         continue;
       }
-      const texts: string[] = [];
+      let texts: string[] = [];
+      const flushTexts = (): void => {
+        if (texts.length === 0) return;
+        items.push({
+          type: "message",
+          role: "assistant",
+          content: texts.map((t) => ({ type: "output_text", text: t })),
+        });
+        texts = [];
+      };
       for (const part of m.content) {
         if (part.type === "tool_call") {
+          flushTexts();
           // Cross-provider pipe IDs (`callId|itemId`) are split and
           // normalized (64-char, `fc_` prefix) so replay never 400s.
           const rawId = String(part.id ?? "");
@@ -526,13 +536,7 @@ async function fullHistoryInput(context: ProviderContext): Promise<ResponseInput
         }
         // Reasoning of finished turns is not resent; the current tool loop replays its stored items above.
       }
-      if (texts.length > 0) {
-        items.push({
-          type: "message",
-          role: "assistant",
-          content: texts.map((t) => ({ type: "output_text", text: t })),
-        });
-      }
+      flushTexts();
     } else if (m.role === "tool") {
       if (typeof m.content === "string") {
         const queue = (m.name && idsByName.get(m.name)) || [];
@@ -639,14 +643,13 @@ function parseResponse(
   // `incomplete` -> length (content-filter truncations surface as
   // refusal when refusal text is present).
   const incompleteReason = (response as { incomplete_details?: { reason?: string } }).incomplete_details?.reason;
-  const finishReason =
-    toolCalls.length > 0
-      ? "tool_calls"
-      : refusalText || incompleteReason === "content_filter"
-        ? "refusal"
-        : response.status === "incomplete"
-          ? "length"
-          : "stop";
+  const baseFinish =
+    refusalText || incompleteReason === "content_filter"
+      ? "refusal"
+      : response.status === "incomplete"
+        ? "length"
+        : "stop";
+  const finishReason = toolCalls.length > 0 ? toolTurnFinishReason(baseFinish, toolCalls) : baseFinish;
   return {
     text,
     // Trim/collapse reasoning assembly (provider summaries can trail with
@@ -1229,7 +1232,9 @@ export class OpenAIResponsesProvider implements Provider {
               }
               for (const p of parts) {
                 if (p && !thinking.includes(p)) {
-                  thinking += (thinking ? "\n" : "") + p;
+                  const delta = (thinking ? "\n" : "") + p;
+                  thinking += delta;
+                  eventStream.push({ type: "thinking_delta", thinkingDelta: delta, partialThinking: thinking });
                 }
               }
             }

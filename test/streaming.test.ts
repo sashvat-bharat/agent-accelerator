@@ -43,6 +43,37 @@ describe("Streaming & SSE Parser", () => {
     }
   });
 
+  it("delivers error event to a pending iterator before rejecting and skips false overflow warnings for callback listeners", async () => {
+    const { telemetryBus } = await import("../src/telemetry.ts");
+    const s = new AssistantMessageEventStream();
+    const it = s[Symbol.asyncIterator]();
+    const pending = it.next();
+    s.fail(new Error("stream boom"));
+    const first = await pending;
+    expect(first.done).toBe(false);
+    expect(first.value?.type).toBe("error");
+    await expect(it.next()).rejects.toThrow("stream boom");
+
+    // buffer: false does not queue error events for late iterators.
+    const unbuffered = new AssistantMessageEventStream({ buffer: false });
+    unbuffered.fail(new Error("no queue"));
+    await expect(unbuffered[Symbol.asyncIterator]().next()).rejects.toThrow("no queue");
+
+    // Callback-only consumption does not emit false stream_buffer_overflow warnings.
+    const codes: string[] = [];
+    const off = telemetryBus.onEvent((ev) => codes.push(ev.code));
+    try {
+      const cb = new AssistantMessageEventStream();
+      let seen = 0;
+      cb.on("text_delta", () => seen++);
+      for (let i = 0; i < 1500; i++) cb.push({ type: "text_delta", delta: "a" });
+      expect(seen).toBe(1500);
+      expect(codes).not.toContain("stream_buffer_overflow");
+    } finally {
+      off();
+    }
+  });
+
   it("should propagate stream events via AsyncIterable", async () => {
     const stream = new AssistantMessageEventStream();
     const chunks: string[] = [];

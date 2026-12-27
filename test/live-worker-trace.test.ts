@@ -1,6 +1,9 @@
 import { describe, it, expect } from "bun:test";
 import { z } from "zod";
-import { Agent, tool } from "../src/index.ts";
+import { Agent, agentToTool, tool } from "../src/index.ts";
+import { mergeSubagentTraces, trackSubAgent } from "../src/agent/agent-tracking.ts";
+import { isSubagentResult } from "../src/tools/subagent-result.ts";
+import { createSubagentsTool } from "../src/agent/subagents-tool.ts";
 import { sseFrame } from "./helpers.ts";
 
 // A worker's live trace keeps each turn in a step of its own: what turn 2 streams never lands on turn 1's step, no step
@@ -65,5 +68,96 @@ describe("a worker's live trace", () => {
       { partialText: undefined, partialThinking: longThinking },
       { partialText: long, partialThinking: longThinking },
     ]);
+  });
+
+  it("keeps error status on failed traces and finds them by display id", () => {
+    const lead = parent();
+    const raw = "0123456789abcdef0123456789abcdef";
+    const displayId = `R-${raw}`;
+    lead.subagentTraces[raw] = {
+      trackingId: raw,
+      name: "R",
+      sessionId: "s-1",
+      parentSessionId: lead.sessionId,
+      status: "error",
+      task: "work",
+      turns: 1,
+      steps: [],
+      error: "boom",
+    };
+
+    mergeSubagentTraces(lead, [
+      {
+        name: "R",
+        task: "work",
+        model: "groq/w",
+        provider: "groq",
+        durationMs: 10,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        turns: 1,
+        text: "",
+        trackingId: displayId,
+        sessionId: "s-1",
+        parentSessionId: lead.sessionId,
+        isError: true,
+        error: "boom",
+      },
+    ]);
+    expect(trackSubAgent(lead, displayId)?.status).toBe("error");
+    expect(trackSubAgent(lead, displayId)?.error).toBe("boom");
+
+    // Merging a metadata record without isError must not overwrite an existing error status.
+    mergeSubagentTraces(lead, [
+      {
+        name: "R",
+        task: "work",
+        model: "groq/w",
+        provider: "groq",
+        durationMs: 10,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        turns: 1,
+        text: "",
+        trackingId: displayId,
+        sessionId: "s-1",
+        parentSessionId: lead.sessionId,
+      },
+    ]);
+    expect(trackSubAgent(lead, displayId)?.status).toBe("error");
+  });
+
+  it("marks failed standalone agentToTool and failed subagents launch results as errors", async () => {
+    const failing = new Agent({
+      model: "groq/w",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      fetch: (async () => new Response("nope", { status: 500 })) as unknown as typeof fetch,
+    });
+    const standalone = agentToTool(failing);
+    const out = await standalone.execute(
+      { task: "hi" },
+      { toolCallId: "c1", sessionId: "s1", log: () => {}, stop: (r) => { throw new Error(r); } }
+    );
+    expect(isSubagentResult(out) && out.isError).toBe(true);
+
+    const lead = parent();
+    const spawnSpy = (lead.workers as unknown as { spawn: () => Promise<unknown> }).spawn;
+    (lead.workers as unknown as { spawn: () => Promise<unknown> }).spawn = async () => ({
+      id: "R-1234",
+      name: "R",
+      taskId: "t-1",
+      status: "failed",
+      text: "",
+      error: "crashed",
+    });
+    try {
+      const subTool = createSubagentsTool(lead);
+      const launchOut = await subTool.execute(
+        { command: "spawn", name: "R", task: "hi" },
+        { toolCallId: "c2", sessionId: "s1", log: () => {}, stop: (r) => { throw new Error(r); } }
+      );
+      expect(isSubagentResult(launchOut) && launchOut.isError).toBe(true);
+    } finally {
+      (lead.workers as unknown as { spawn: () => Promise<unknown> }).spawn = spawnSpy;
+    }
   });
 });

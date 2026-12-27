@@ -476,17 +476,32 @@ function inlineBinaryMedia(messages: Message[]): Message[] {
 }
 
 /** Builds a storable snapshot from a live agent + optional telemetry. */
-export function buildSessionData(
-  agent: SessionAgentLike,
-  telemetry?: SessionTelemetry | SessionTotals | null
-): PersistedAgentSession {
+/** Builds the lightweight non-message/non-run metadata fields of a session snapshot; in: `buildSessionData` and `SessionJournal.metaOf`, out: metadata object. */
+export function buildSessionMeta(agent: SessionAgentLike): Record<string, unknown> {
   const rawModel = agent.modelStringOrSpec as string | { id?: string } | null | undefined;
   const model = typeof rawModel === "string" ? rawModel : (rawModel?.id ?? String(rawModel ?? ""));
   const rawSub = agent.subagentModel as string | { model?: string; id?: string } | null | undefined;
   const subagentModel = typeof rawSub === "string" ? rawSub : (rawSub?.model ?? rawSub?.id ?? undefined);
-  const totals = telemetry instanceof SessionTelemetry ? telemetry.toJSON() : (telemetry ?? undefined);
   const parentSessionId = typeof agent.parentSessionId === "string" ? agent.parentSessionId : undefined;
   const subagents = snapshotSubagents(agent.subagentTraces);
+  return {
+    model,
+    ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
+    ...(agent.thinkingConfig?.level ? { thinking: agent.thinkingConfig.level as string } : {}),
+    ...(agent.cache ? { cache: agent.cache } : {}),
+    ...(agent.context.systemPrompt ? { systemPrompt: agent.context.systemPrompt } : {}),
+    ...(parentSessionId ? { parentSessionId } : {}),
+    ...(subagents ? { subagents } : {}),
+  };
+}
+
+/** Builds a full serializable session snapshot from a live agent; in: `saveSessionDir` and `SessionJournal.snapshot`, out: `PersistedAgentSession`. */
+export function buildSessionData(
+  agent: SessionAgentLike,
+  telemetry?: SessionTelemetry | SessionTotals | null
+): PersistedAgentSession {
+  const meta = buildSessionMeta(agent);
+  const totals = telemetry instanceof SessionTelemetry ? telemetry.toJSON() : (telemetry ?? undefined);
   const messages = inlineBinaryMedia(stripRedundantRawArguments(agent.context.messages));
   const fixedUsage = readFixedUsage(agent.fixedUsage?.() ?? []); // a validated deep copy: the live nodes keep changing
   // Field order is the on-disk layout contract: identity → config →
@@ -496,15 +511,15 @@ export function buildSessionData(
   return {
     version: 1,
     sessionId: agent.sessionId,
-    model,
-    ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
-    ...(agent.thinkingConfig?.level ? { thinking: agent.thinkingConfig.level as string } : {}),
-    ...(agent.cache ? { cache: agent.cache } : {}),
-    ...(agent.context.systemPrompt ? { systemPrompt: agent.context.systemPrompt } : {}),
+    model: meta["model"] as string,
+    ...(meta["subagentModel"] ? { subagentModel: meta["subagentModel"] as string } : {}),
+    ...(meta["thinking"] ? { thinking: meta["thinking"] as string } : {}),
+    ...(meta["cache"] ? { cache: meta["cache"] as PersistedAgentSession["cache"] } : {}),
+    ...(meta["systemPrompt"] ? { systemPrompt: meta["systemPrompt"] as string } : {}),
     ...(totals ? { totals } : {}),
     messages,
-    ...(parentSessionId ? { parentSessionId } : {}),
-    ...(subagents ? { subagents } : {}),
+    ...(meta["parentSessionId"] ? { parentSessionId: meta["parentSessionId"] as string } : {}),
+    ...(meta["subagents"] ? { subagents: meta["subagents"] as PersistedAgentSession["subagents"] } : {}),
     ...(agent.runMarks && agent.runMarks.length > 0
       ? { runs: agent.runMarks.map((r) => ({ ...r, ...(r.timing ? { timing: structuredClone(r.timing) } : {}) })) }
       : {}),
@@ -1514,6 +1529,30 @@ function resolveEffectivePricing(
   };
 }
 
+// True when `spec` declares at least one finite price field (including explicit 0 for free/local models); in: priceUsage, out: boolean.
+function hasCatalogPrice(spec: ModelSpec, inputTokens: number): boolean {
+  const isNum = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
+  const p = spec.pricing;
+  const c = spec.cost;
+  const long = longContextPrice(spec, inputTokens)?.prices;
+  return (
+    isNum(p?.inputPerMillion) ||
+    isNum(p?.outputPerMillion) ||
+    isNum(p?.cacheReadPerMillion) ||
+    isNum(p?.cacheWritePerMillion) ||
+    isNum(p?.inputAudioPerMillion) ||
+    isNum(c?.input) ||
+    isNum(c?.output) ||
+    isNum(c?.cache_read) ||
+    isNum(c?.cache_write) ||
+    isNum((c as { input_audio?: unknown } | undefined)?.input_audio) ||
+    isNum(long?.input) ||
+    isNum(long?.output) ||
+    isNum(long?.cache_read) ||
+    isNum(long?.cache_write)
+  );
+}
+
 /**
  * Prices one usage snapshot with integer micro-USD accumulation.
  *
@@ -1574,10 +1613,8 @@ export function priceUsage(
     0;
   const audioCount =
     typeof audioTokens === "number" && Number.isFinite(audioTokens) && audioTokens > 0 ? Math.round(audioTokens) : 0;
+  if (!hasCatalogPrice(spec, inputTokens)) return undefined;
   const pricing = resolveEffectivePricing(spec, inputTokens);
-  if (!pricing.input && !pricing.output && !pricing.cacheRead && !pricing.cacheWrite && !pricing.audio) {
-    return undefined;
-  }
   const { multiplier, tier: serviceTier } = serviceTierMultiplier(opts?.serviceTier, opts?.modelId ?? spec?.id);
   // Cache reads and writes are both a SUBSET of the input tokens (OpenRouter `prompt_tokens` includes them), so the
   // plain input rate applies only to what is neither read from nor written to the cache.

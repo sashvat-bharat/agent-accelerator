@@ -961,4 +961,72 @@ describe("OpenAI: a file that is not a web link", () => {
     expect(sent).toEqual({ type: "input_file", filename: "file.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" });
     expect((await block({ type: "file", file: bytes, mimeType: "text/plain", filename: "notes.txt" })).filename).toBe("notes.txt");
   });
+
+  it("rebuilds assistant text and tool_call parts in stored order", async () => {
+    let sent: any;
+    const fetch = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return Response.json(TEXT_RESPONSE);
+    }) as unknown as typeof globalThis.fetch;
+    await new OpenAIResponsesProvider().generate(
+      "gpt-5.5",
+      {
+        messages: [
+          { role: "user", content: "go" },
+          {
+            role: "assistant",
+            content: [
+              { type: "text", text: "Before call." },
+              { type: "tool_call", id: "fc_1", callId: "call_1", name: "lookup", arguments: {} },
+              { type: "text", text: "After call." },
+            ],
+          },
+          { role: "tool", name: "lookup", content: "ok" },
+        ],
+      },
+      { apiKey: "k", fetch }
+    );
+    expect(sent.input.map((i: { type: string }) => i.type)).toEqual([
+      "message",
+      "message",
+      "function_call",
+      "message",
+      "function_call_output",
+    ]);
+  });
+
+  it("reports length for truncated tool calls in generate()", async () => {
+    const fetch = (async () =>
+      Response.json({
+        id: "resp_cut",
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [{ type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup", arguments: '{"q":"unfin' }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      })) as unknown as typeof globalThis.fetch;
+    const res = await new OpenAIResponsesProvider().generate(
+      "gpt-5.5",
+      { messages: [{ role: "user", content: "go" }] },
+      { apiKey: "k", fetch }
+    );
+    expect(res.finishReason).toBe("length");
+  });
+
+  it("emits thinking_delta for reasoning that arrives only in response.completed", async () => {
+    const sse =
+      "event: response.completed\n" +
+      'data: {"type":"response.completed","response":{"id":"resp_th","status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Final summary."}]},{"type":"message","content":[{"type":"output_text","text":"Done."}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}\n\n';
+    const fetch = (async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })) as unknown as typeof globalThis.fetch;
+    const deltas: string[] = [];
+    const s = new OpenAIResponsesProvider().stream(
+      "gpt-5.5",
+      { messages: [{ role: "user", content: "hi" }] },
+      { apiKey: "k", fetch }
+    );
+    s.on("thinking_delta", (ev) => deltas.push(ev.thinkingDelta ?? ""));
+    const res = await s.result();
+    expect(deltas).toEqual(["Final summary."]);
+    expect(res.thinking).toBe("Final summary.");
+  });
 });

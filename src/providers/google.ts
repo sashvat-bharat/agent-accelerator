@@ -47,7 +47,7 @@ import { SSEParser } from "../streaming/sse-parser.ts";
 import { AgentResponse } from "../types/response.ts";
 import { normalizeMediaInput, inferMimeType } from "../utils/media.ts";
 import type { MediaDownload } from "../utils/media.ts";
-import { ConfigError, ValidationError, isAbortError, abortError } from "../types/errors.ts";
+import { ConfigError, ProviderError, ValidationError, isAbortError, abortError } from "../types/errors.ts";
 import { safeStringify } from "../utils/serialization.ts";
 import { stripSchemaForGoogle } from "../tools/schema.ts";
 import { toConciseProviderError, markRetryable } from "../utils/errors.ts";
@@ -57,6 +57,7 @@ import { withRetries, sleep, isRetryableRun } from "../utils/retry.ts";
 import { shouldEchoSignature } from "../utils/headers.ts";
 import {
   newToolCallId,
+  callIdsByName,
   parseArguments,
   redactedHeaders,
   readErrorPayload,
@@ -76,6 +77,8 @@ import {
   parseRetryAfterMs,
   linkStreamAbort,
   withAbortTimer,
+  failStream,
+  isTimeoutError,
   resolveProviderApiKey,
   resolveProviderBaseUrl,
   stripModelScope,
@@ -683,6 +686,20 @@ async function functionResultStep(part: ToolResultPart, download?: MediaDownload
   };
 }
 
+// Converts a plain-string tool message to a Google function_result step using queued call ids; in: latestTurnInput and fullHistorySteps, out: InteractionInputStep.
+function stringToolStep(
+  name: string | undefined,
+  content: string,
+  idsByName: Map<string, string[]>
+): InteractionInputStep {
+  const queue = (name && idsByName.get(name)) || [];
+  return {
+    type: "function_result",
+    call_id: queue.shift() || newToolCallId(),
+    result: [{ type: "text", text: content }],
+  };
+}
+
 /**
  * Latest-turn input for stateful chaining (the server already holds history):
  * everything AFTER the last assistant message, in order. That is normally one
@@ -717,9 +734,21 @@ async function latestTurnInput(
     return blocks;
   }
 
+  const idsByName = callIdsByName(messages);
+  for (let i = 0; i <= lastAssistant; i++) {
+    const earlier = messages[i];
+    if (earlier && earlier.role === "tool" && typeof earlier.content === "string" && earlier.name) {
+      idsByName.get(earlier.name)?.shift();
+    }
+  }
+
   const steps: InteractionInputStep[] = [];
   for (const m of tail) {
     if (m.role === "tool") {
+      if (typeof m.content === "string") {
+        steps.push(stringToolStep(m.name, m.content, idsByName));
+        continue;
+      }
       if (!Array.isArray(m.content)) continue;
       for (const part of m.content) {
         if (part.type === "tool_result") {
@@ -740,6 +769,7 @@ async function latestTurnInput(
 
 // Rebuilds the whole conversation as Interactions steps; Google turns replay their stored raw steps verbatim, others are reconstructed; in: AgentContext messages, out: request `input` on reseed/switch turns.
 async function fullHistorySteps(context: ProviderContext, download?: MediaDownload): Promise<InteractionInputStep[]> {
+  const idsByName = callIdsByName(context.messages);
   const steps: InteractionInputStep[] = [];
   for (const m of context.messages) {
     if (m.role === "system") continue;
@@ -765,18 +795,24 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
         }
         continue;
       }
-      const texts: string[] = [];
+      let texts: string[] = [];
+      const flushTexts = (): void => {
+        if (texts.length === 0) return;
+        steps.push({
+          type: "model_output",
+          content: texts.map((t) => ({ type: "text", text: t })),
+        } as InteractionInputStep);
+        texts = [];
+      };
       const turnStart = steps.length;
       for (const part of m.content) {
         if (part.type === "thinking" && part.thinking) {
-          // Preserve namespaced signatures only — foreign-provider
-          // signatures never echo here; one with no provider recorded (a hand-built history) does.
-          // Absent signatures are omitted (never sent as empty strings).
+          // Skip thinking from other providers; keep Google or untagged thinking (signatures echoed only when allowed).
           const partProvider = (part as { thoughtSignatureProvider?: unknown }).thoughtSignatureProvider;
           const msgProvider = (m as { thoughtSignatureProvider?: unknown }).thoughtSignatureProvider;
-          const sig = shouldEchoSignature(partProvider ?? msgProvider, "google")
-            ? part.thoughtSignature || m.thoughtSignature || ""
-            : "";
+          if (!shouldEchoSignature(partProvider ?? msgProvider, "google")) continue;
+          flushTexts();
+          const sig = part.thoughtSignature || m.thoughtSignature || "";
           const thoughtStep: { type: "thought"; signature?: string; summary: Array<{ type: string; text?: string }> } =
             {
               type: "thought",
@@ -785,6 +821,7 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
           if (sig) thoughtStep.signature = sig;
           steps.push(thoughtStep);
         } else if (part.type === "tool_call") {
+          flushTexts();
           steps.push({
             type: "function_call",
             id: part.id,
@@ -795,12 +832,8 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
           texts.push(part.text);
         }
       }
-      if (texts.length > 0) {
-        steps.push({
-          type: "model_output",
-          content: texts.map((t) => ({ type: "text", text: t })),
-        } as InteractionInputStep);
-      } else if (m.thoughtSignature && !steps.slice(turnStart).some((s) => s.type === "thought")) {
+      flushTexts();
+      if (m.thoughtSignature && !steps.slice(turnStart).some((s) => s.type === "thought")) {
         // Preserve a signature-only thought so stateless chaining keeps
         // reasoning continuity even when no summary text was retained.
         // Only for google/untagged signatures.
@@ -810,6 +843,10 @@ async function fullHistorySteps(context: ProviderContext, download?: MediaDownlo
         }
       }
     } else if (m.role === "tool") {
+      if (typeof m.content === "string") {
+        steps.push(stringToolStep(m.name, m.content, idsByName));
+        continue;
+      }
       if (!Array.isArray(m.content)) continue;
       for (const part of m.content) {
         if (part.type === "tool_result") {
@@ -973,13 +1010,14 @@ function parseInteraction(
     }
   }
 
+  const baseFinish = mapFinishReason(interaction.status);
   return {
     text,
     thinking: thinkingParts.length > 0 ? thinkingParts.join("\n") : undefined,
     thoughtSignature,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     usage: mapUsage(interaction.usage),
-    finishReason: mapFinishReason(interaction.status),
+    finishReason: toolCalls.length > 0 ? toolTurnFinishReason(baseFinish, toolCalls) : baseFinish,
     responseId: interaction.id,
     model: modelId,
     provider: "google",
@@ -1415,20 +1453,19 @@ export class GoogleInteractionsProvider implements Provider {
         const sessionId = options?.sessionId;
         const stateKey = options?.stateKey ?? sessionId;
         const tools = options?.tools as StandardToolDeclaration[] | undefined;
-        const body = await this.buildBody(clean, context, options, stateKey, tools, true);
+        let body = await this.buildBody(clean, context, options, stateKey, tools, true);
         // Size limits are implemented but switched off for now (the owner is unsure about Files API handling yet):
         // assertGoogleInlineSizes(body.input, clean);
         evictSessionId = stateKey;
         usedChain = body.previous_interaction_id !== undefined;
 
-        // Audit trail mirrors generate (the headers actually sent, key hidden); the Interactions API gets no
-        // session-affinity headers (implicit caching + chaining instead), so none are recorded here either.
-        const rawRequest = {
+        const makeRawRequest = (b: InteractionRequestBody) => ({
           url: beforeFirst(url, "?"),
           method: "POST",
           headers: redactedHeaders(googleHeaders(options, "[REDACTED]")),
-          body,
-        };
+          body: b,
+        });
+        let rawRequest = makeRawRequest(body);
 
         const streamTimeoutMs = timeoutFor(options);
         // Opens one SSE connection (the create POST, or a background resume GET). Transient failures
@@ -1454,20 +1491,46 @@ export class GoogleInteractionsProvider implements Provider {
             signal: linked.signal,
             label: { providerId: "google", modelId: clean },
           });
-        // A stream request answered in one piece is read like generate's reply; one still running cannot be used.
-        const opened = await open(url, "POST", (r, text) => {
-          const whole = readWholeInteraction(
-            { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
-            rawRequest.url,
-            clean
-          );
-          if (isRunning(whole.interaction.status)) {
-            const id = whole.interaction.id;
-            if (body.background && id) this.cancelInteraction(baseUrl, id, options, apiKey); // it cannot be followed
-            throw badReplyError("google", clean, rawRequest.url, "the interaction has not finished", text);
+        const openCreate = () =>
+          open(url, "POST", (r, text) => {
+            const whole = readWholeInteraction(
+              { status: r.status, statusText: r.statusText, headers: headersToRecord(r.headers), text },
+              rawRequest.url,
+              clean
+            );
+            if (isRunning(whole.interaction.status)) {
+              const id = whole.interaction.id;
+              if (body.background && id) this.cancelInteraction(baseUrl, id, options, apiKey); // it cannot be followed
+              throw badReplyError("google", clean, rawRequest.url, "the interaction has not finished", text);
+            }
+            return whole;
+          });
+        // A 404 before any `start` event was emitted can reseed from full history once, matching generate().
+        let opened: Awaited<ReturnType<typeof openCreate>>;
+        try {
+          opened = await openCreate();
+        } catch (err) {
+          if (
+            !linked.signal.aborted &&
+            !isTimeoutError(err) &&
+            evictSessionId &&
+            usedChain &&
+            isNotFoundChainError(err)
+          ) {
+            reportChainAnomaly({
+              type: "interaction_chain_evicted",
+              sessionId: sessionOfKey(evictSessionId),
+              model: clean,
+            });
+            clearInteractionChains(evictSessionId);
+            body = await this.buildBody(clean, context, options, stateKey, tools, true);
+            usedChain = false;
+            rawRequest = makeRawRequest(body);
+            opened = await openCreate();
+          } else {
+            throw err;
           }
-          return whole;
-        });
+        }
         if ("plain" in opened) {
           eventStream.push({ type: "start", raw: { request: rawRequest } } as never);
           endWithPlainReply(
@@ -1492,7 +1555,15 @@ export class GoogleInteractionsProvider implements Provider {
         let lastEventId: string | undefined;
         let text = "";
         let thinking = "";
+        let lastThoughtIndex: number | undefined;
         let signature: string | undefined;
+        const appendThinking = (index: number, chunk: string): void => {
+          const sep = thinking && lastThoughtIndex !== undefined && lastThoughtIndex !== index ? "\n" : "";
+          const out = sep + chunk;
+          thinking += out;
+          lastThoughtIndex = index;
+          eventStream.push({ type: "thinking_delta", thinkingDelta: out, partialThinking: thinking });
+        };
         const calls = new Map<number, { id: string; name: string; startArgs: string; deltaArgs: string }>();
         // Every step as the server would return it (start + deltas), for exact history replay.
         const steps = new Map<number, Record<string, unknown>>();
@@ -1564,8 +1635,7 @@ export class GoogleInteractionsProvider implements Provider {
               const t = content?.text ?? (typeof delta["text"] === "string" ? (delta["text"] as string) : "");
               if (t) {
                 appendBlockText(steps.get(index), "summary", t);
-                thinking += t;
-                eventStream.push({ type: "thinking_delta", thinkingDelta: t, partialThinking: thinking });
+                appendThinking(index, t);
               }
             } else if (dType === "thought_signature" && typeof delta["signature"] === "string") {
               const s = steps.get(index);
@@ -1592,10 +1662,7 @@ export class GoogleInteractionsProvider implements Provider {
               }
             } else if (step["type"] === "thought") {
               const t = blockText(step["summary"]);
-              if (t) {
-                thinking += t;
-                eventStream.push({ type: "thinking_delta", thinkingDelta: t, partialThinking: thinking });
-              }
+              if (t) appendThinking(index, t);
               if (!signature && typeof step["signature"] === "string" && step["signature"])
                 signature = step["signature"];
             } else if (step["type"] === "function_call") {
@@ -1632,14 +1699,10 @@ export class GoogleInteractionsProvider implements Provider {
           const parser = new SSEParser();
           const decoder = new TextDecoder();
           const current = (reader = response.body.getReader());
+          let finished = false;
           try {
             while (true) {
               if (linked.signal.aborted || eventStream.isCancelled()) {
-                try {
-                  await current.cancel();
-                } catch {
-                  // why: cancelling or releasing something that is already closed is harmless.
-                }
                 throw abortError("Stream aborted");
               }
               let chunk: { done: boolean; value?: Uint8Array };
@@ -1652,13 +1715,23 @@ export class GoogleInteractionsProvider implements Provider {
               if (chunk.done) break;
               for (const m of parser.feed(decoder.decode(chunk.value, { stream: true })))
                 handleMessage(m.event, m.data);
+              if (parser.pendingLength() > CHAT_REPLY_LIMIT)
+                throw new ProviderError(
+                  `[Agent Accelerator] One event of the provider's stream is larger than ${CHAT_REPLY_LIMIT / 1024 / 1024} MB, so the stream was stopped.`,
+                  { retryable: false }
+                );
             }
             for (const m of parser.flush()) handleMessage(m.event, m.data);
+            finished = true;
           } finally {
-            try {
-              current.releaseLock();
-            } catch {
-              // why: cancelling or releasing something that is already closed is harmless.
+            if (finished) {
+              try {
+                current.releaseLock();
+              } catch {
+                // why: cancelling or releasing something that is already closed is harmless.
+              }
+            } else {
+              await current.cancel().catch(noop); // close the connection immediately on abort, error, or oversize event
             }
           }
         };
@@ -1761,11 +1834,13 @@ export class GoogleInteractionsProvider implements Provider {
         eventStream.end(finalResponse);
       } catch (err: unknown) {
         const raw = err instanceof Error ? err : new Error(String(err));
+        const timedOut = linked.signal.aborted && isTimeoutError(linked.signal.reason);
         const isAbort =
-          linked.signal.aborted || eventStream.isCancelled() || (raw as { name?: string }).name === "AbortError";
+          !timedOut &&
+          (linked.signal.aborted || eventStream.isCancelled() || (raw as { name?: string }).name === "AbortError");
         cancelBackground(); // aborted, or reconnects and retries ran out
-        if (isAbort) {
-          eventStream.fail(abortError("Stream aborted"));
+        if (isAbort || timedOut) {
+          failStream(eventStream, linked, raw);
         } else if (evictSessionId && usedChain && isNotFoundChainError(raw)) {
           // Reactive self-heal, fail-clean variant (Rule 2): the `start`
           // event is already delivered, so a transparent in-stream retry
@@ -1782,7 +1857,7 @@ export class GoogleInteractionsProvider implements Provider {
           markRetryable(retryable);
           eventStream.fail(retryable);
         } else {
-          eventStream.fail(raw);
+          failStream(eventStream, linked, raw);
         }
       } finally {
         release();

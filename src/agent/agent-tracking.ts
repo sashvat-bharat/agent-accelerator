@@ -16,7 +16,8 @@ function rawTrackingId(id: string): string {
 export function trackSubAgent(agent: Agent, trackingId: string): SubAgentTrace | undefined {
   if (!trackingId) return undefined;
   try {
-    const hit = agent.subagentTraces[trackingId];
+    const raw = rawTrackingId(trackingId);
+    const hit = agent.subagentTraces[raw] ?? agent.subagentTraces[trackingId];
     if (hit) return { ...hit, steps: hit.steps.map((s) => ({ ...s })) };
   } catch {
     // why: bookkeeping must never fail a run; the run result is what counts.
@@ -50,9 +51,15 @@ export function mergeSubagentTraces(agent: Agent, subagents: SubAgentExecutionMe
     for (const s of subagents) {
       const raw = s.trackingId ? rawTrackingId(s.trackingId) : undefined;
       const key = raw || s.name;
+      const failed = Boolean(s.isError || s.error);
       const existing = registry[key] ?? (raw ? registry[s.trackingId ?? ""] : undefined);
       if (existing) {
-        existing.status = "done";
+        if (failed) {
+          existing.status = "error";
+          if (s.error && !existing.error) existing.error = s.error;
+        } else if (existing.status !== "error") {
+          existing.status = "done";
+        }
         if (s.steps && s.steps.length > 0 && existing.steps.length === 0) {
           existing.steps = s.steps.map((x) => ({ ...x }));
         }
@@ -63,10 +70,11 @@ export function mergeSubagentTraces(agent: Agent, subagents: SubAgentExecutionMe
           name: s.name,
           sessionId: s.sessionId || "",
           parentSessionId: s.parentSessionId || agent.sessionId,
-          status: "done",
+          status: failed ? "error" : "done",
           task: s.task,
           turns: 0,
           steps: (s.steps ?? []).map((x) => ({ ...x })),
+          ...(s.error ? { error: s.error } : {}),
         };
       }
     }

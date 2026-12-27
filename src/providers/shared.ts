@@ -41,15 +41,22 @@ export function parseArguments(raw: unknown): Record<string, unknown> {
   }
 }
 
-/** Which streamed tool call a Chat Completions tool-call piece belongs to: its `index` when it has one; without one, a new call when it carries an id other than the current call's (some servers send parallel calls with ids but no index), else the current call `last` (an arguments piece). */
+/** Which streamed tool call a Chat Completions tool-call piece belongs to: its `index` when it has one (starting a new call if that index already holds a different non-empty id); without one, a new call when it carries an id other than the current call's, else the current call `last`. */
 export function streamedCallIndex(
   piece: { index?: unknown; id?: unknown },
   calls: ReadonlyMap<number, { id: string }>,
   last: number
 ): number {
-  if (typeof piece.index === "number") return piece.index;
+  const newId = typeof piece.id === "string" && piece.id ? piece.id : undefined;
+  if (typeof piece.index === "number") {
+    const existing = calls.get(piece.index)?.id;
+    if (newId && existing && existing !== newId) {
+      return Math.max(-1, ...calls.keys()) + 1;
+    }
+    return piece.index;
+  }
   const current = calls.get(last)?.id;
-  if (typeof piece.id === "string" && piece.id && current && current !== piece.id) {
+  if (newId && current && current !== newId) {
     return Math.max(-1, ...calls.keys()) + 1;
   }
   return last;
@@ -288,15 +295,31 @@ export function bareMime(mime: string | undefined): string | undefined {
   return mime ? beforeFirst(mime, ";").trim().toLowerCase() || undefined : undefined;
 }
 
-/** The assistant tool-call ids of a history, queued per tool name in order: a tool message whose content is a plain string (an imported or hand-built history) has no part id, so it takes the next id of its tool's queue; in: the Chat Completions history builders, out: the queues they `shift()`. */
+/** The assistant tool-call ids of a history not already answered by a structured `tool_result`, queued per tool name in order: a tool message whose content is a plain string takes the next unanswered id of its tool's queue; in: the history builders, out: the queues they `shift()`. */
 export function callIdsByName(messages: Message[]): Map<string, string[]> {
+  const pairing = new Map<string, string>();
+  for (const m of messages) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type === "tool_call") pairing.set(part.id, part.callId || part.id);
+    }
+  }
+  const answered = new Set<string>();
+  for (const m of messages) {
+    if (m.role !== "tool" || !Array.isArray(m.content)) continue;
+    for (const part of m.content) {
+      if (part.type === "tool_result") answered.add(pairing.get(part.id) || part.id);
+    }
+  }
   const queues = new Map<string, string[]>();
   for (const m of messages) {
     if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
     for (const part of m.content) {
       if (part.type !== "tool_call") continue;
+      const resolved = part.callId || part.id;
+      if (answered.has(resolved)) continue;
       const queue = queues.get(part.name) ?? [];
-      queue.push(part.callId || part.id);
+      queue.push(resolved);
       queues.set(part.name, queue);
     }
   }
@@ -509,12 +532,40 @@ export function openStreamResponse<T>(args: {
   );
 }
 
-/** Ends a stream with a reply that came in one piece: its thinking and text as one delta each, each tool call and the end event, then the response. */
+const PLAIN_REPLY_CHUNK = 512 * 1024;
+
+/** Splits a whole reply text into chunks under the stream event size cap without splitting surrogate pairs; in: endWithPlainReply and plainReplyAsStream, out: chunks. */
+export function splitEventText(text: string): string[] {
+  if (text.length <= PLAIN_REPLY_CHUNK) return [text];
+  const chunks: string[] = [];
+  for (let i = 0; i < text.length; ) {
+    let end = Math.min(text.length, i + PLAIN_REPLY_CHUNK);
+    if (end < text.length) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end--; // never split a UTF-16 surrogate pair
+    }
+    chunks.push(text.slice(i, end));
+    i = end;
+  }
+  return chunks;
+}
+
+/** Ends a stream with a reply that came in one piece: its thinking and text as delta chunks, each tool call and the end event, then the response. */
 export function endWithPlainReply(eventStream: AssistantMessageEventStream, result: ProviderGenerateResult): void {
   if (result.thinking) {
-    eventStream.push({ type: "thinking_delta", thinkingDelta: result.thinking, partialThinking: result.thinking });
+    let partialThinking = "";
+    for (const chunk of splitEventText(result.thinking)) {
+      partialThinking += chunk;
+      eventStream.push({ type: "thinking_delta", thinkingDelta: chunk, partialThinking });
+    }
   }
-  if (result.text) eventStream.push({ type: "text_delta", delta: result.text, partialText: result.text });
+  if (result.text) {
+    let partialText = "";
+    for (const chunk of splitEventText(result.text)) {
+      partialText += chunk;
+      eventStream.push({ type: "text_delta", delta: chunk, partialText });
+    }
+  }
   for (const toolCall of result.toolCalls ?? []) eventStream.push({ type: "tool_call_complete", toolCall });
   const { usage, finishReason, responseId } = result;
   eventStream.push({ type: "done", delta: "", usage, finishReason, responseId });
