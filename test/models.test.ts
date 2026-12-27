@@ -163,4 +163,27 @@ describe("a ModelSpec names each limit once", () => {
       clearCustomModels();
     }
   });
+
+  it("supports Object.keys / spread / Object.assign on lazy model lists and deep-freezes built-in generator tables", async () => {
+    const { GOOGLE_MODELS } = await import("../src/models/catalog.ts");
+    const { listImageModels } = await import("../src/models/image-models.ts");
+    const { listEmbeddingModels } = await import("../src/models/embedding-models.ts");
+    const { listVideoModels } = await import("../src/models/video-models.ts");
+    const { listDecisionModels } = await import("../src/models/decision-models.ts");
+
+    expect(() => Object.keys(GOOGLE_MODELS)).not.toThrow();
+    expect(() => ({ ...GOOGLE_MODELS })).not.toThrow();
+    expect(() => Object.assign({}, GOOGLE_MODELS)).not.toThrow();
+
+    const img = listImageModels("google")[0];
+    expect(img && Object.isFrozen(img)).toBe(true);
+    expect(img && Object.isFrozen(img.prices)).toBe(true);
+    const emb = listEmbeddingModels("google")[0];
+    expect(emb && Object.isFrozen(emb)).toBe(true);
+    expect(emb?.prices && Object.isFrozen(emb.prices)).toBe(true);
+    const vid = listVideoModels("google")[0];
+    expect(vid && Object.isFrozen(vid)).toBe(true);
+    const dec = listDecisionModels("google")[0];
+    expect(dec && Object.isFrozen(dec)).toBe(true);
+  });
 });

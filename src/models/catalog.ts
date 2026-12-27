@@ -598,7 +598,9 @@ function lazyModelList(provider: string): ModelSpec[] {
     ownKeys: () => Reflect.ownKeys(list()),
     getOwnPropertyDescriptor: (_t, key) => {
       const d = Reflect.getOwnPropertyDescriptor(list(), key);
-      return d ? { ...d, configurable: true } : undefined;
+      if (!d) return undefined;
+      // Keep `length` non-configurable to satisfy the Array Proxy invariant for Object.keys / spread / Object.assign.
+      return key === "length" ? d : { ...d, configurable: true };
     },
     getPrototypeOf: () => Array.prototype,
   });

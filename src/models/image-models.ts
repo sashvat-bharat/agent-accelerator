@@ -9,6 +9,7 @@
  */
 import type { ThinkingLevel } from "../types/core.ts";
 import { canonicalProvider } from "../utils/provider-name.ts";
+import { deepFreeze } from "../utils/guards.ts";
 
 /** Prices in USD per 1M tokens. Image output is what makes an image cost money; the rest bills the prompt and any reference images. */
 export interface ImageTokenPrices {
@@ -268,7 +269,11 @@ function viaOpenRouter(m: ImageModelInfo): ImageModelInfo {
   };
 }
 
-const TABLE: readonly ImageModelInfo[] = [...GOOGLE_MODELS, ...OPENAI_MODELS, ...OPENAI_MODELS.map(viaOpenRouter)];
+const TABLE: readonly ImageModelInfo[] = deepFreeze([
+  ...GOOGLE_MODELS,
+  ...OPENAI_MODELS,
+  ...OPENAI_MODELS.map(viaOpenRouter),
+]);
 
 /** Models that used to be supported or that people still ask for, and what to use instead. Only OpenAI has any. */
 const RETIRED: Readonly<Record<string, string>> = {

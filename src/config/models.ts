@@ -11,7 +11,7 @@
  * into `provider/model`. The two defaults are full `provider/model` strings and must be in the list.
  */
 import { ConfigError, ModelNotAllowedError } from "../types/errors.ts";
-import { isRecord } from "../utils/guards.ts";
+import { deepFreeze, isRecord } from "../utils/guards.ts";
 import { canonicalModelId, canonicalProvider } from "../utils/provider-name.ts";
 import { currentUserFile, saveUserFile, warnOnce } from "./user-file.ts";
 
@@ -36,15 +36,6 @@ function unknownKeys(where: string, obj: Record<string, unknown>, allowed: strin
   return Object.keys(obj)
     .filter((k) => !allowed.includes(k))
     .map((k) => `${where}: unknown key "${k}" (allowed: ${allowed.join(", ")}).`);
-}
-
-// Recursively freezes a value; in: parseModels, out: the same value, read-only.
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const v of Object.values(value)) deepFreeze(v);
-  }
-  return value;
 }
 
 /**
