@@ -143,4 +143,24 @@ describe("a ModelSpec names each limit once", () => {
       expect(getModelFromCatalog("openrouter", "other-vendor/gpt-5.5")).toBeUndefined();
     }
   });
+
+  it("canonicalizes provider aliases like gemini and Gemini when registering and listing models", async () => {
+    const { clearCustomModels, getModelsForProvider, registerModel } = await import("../src/models/catalog.ts");
+    try {
+      registerModel({
+        id: "gemini-custom-test",
+        provider: "Gemini" as never,
+        name: "Custom Gemini",
+        contextWindow: 1000,
+        maxOutputTokens: 100,
+        capabilities: {} as never,
+        pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+      });
+      expect(getModelFromCatalog("google", "gemini-custom-test")?.pricing?.inputPerMillion).toBe(1);
+      expect(getModelsForProvider("google").some((m) => m.id === "gemini-custom-test")).toBe(true);
+      expect(getModelsForProvider("gemini").some((m) => m.id === "gemini-custom-test")).toBe(true);
+    } finally {
+      clearCustomModels();
+    }
+  });
 });

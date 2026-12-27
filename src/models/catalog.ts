@@ -7,6 +7,7 @@
 
 import { getShardModels as getRawShardModels, registerCatalogUpdateListener } from "./catalog-cache.ts";
 import { allowedIds, onModelsChange } from "../config/models.ts";
+import { canonicalProvider } from "../utils/provider-name.ts";
 import { CATALOG_PROVIDERS } from "./catalog-shards.ts";
 import type {
   ModelSpec,
@@ -110,9 +111,9 @@ function setLookupCache(key: string, value: ModelSpec | undefined): void {
 // Custom-registered models: checked first in getModelFromCatalog.
 const customModelRegistry = new Map<string, ModelSpec>();
 
-// Case-insensitive key of a registered custom model; in: registerModel and lookups, out: a string.
+// Case-insensitive, canonical-provider key of a registered custom model (`gemini` -> `google`); in: registerModel and lookups, out: a string.
 function customRegistryKey(provider: string, modelId: string): string {
-  return `${provider.toLowerCase()}::${modelId.toLowerCase()}`;
+  return `${canonicalProvider(provider)}::${modelId.toLowerCase()}`;
 }
 
 /**
@@ -548,13 +549,15 @@ export function validateModelThinking(
  * @example `const googleModels = getModelsForProvider("google");`
  */
 export function getModelsForProvider(provider: string): ModelSpec[] {
-  if (providerModelsCache.has(provider)) return [...providerModelsCache.get(provider)!];
-  const aliases = PROVIDER_ALIASES[provider] || [provider];
+  const canon = canonicalProvider(provider);
+  if (providerModelsCache.has(canon)) return [...providerModelsCache.get(canon)!];
+  const aliases = PROVIDER_ALIASES[canon] || [canon];
   const seen = new Set<string>();
   const out: ModelSpec[] = [];
   // Custom-registered models first: a `registerModel` override of a catalog model is what lookups return, so it is what the list shows.
   for (const spec of customModelRegistry.values()) {
-    if (aliases.includes(String(spec.provider)) || String(spec.provider) === provider) {
+    const specCanon = canonicalProvider(String(spec.provider));
+    if (aliases.includes(specCanon) || specCanon === canon) {
       if (!seen.has(spec.id)) {
         seen.add(spec.id);
         out.push({ ...spec });
@@ -572,7 +575,7 @@ export function getModelsForProvider(provider: string): ModelSpec[] {
   }
   // Also include our internal provider id mapping
   // Return copies — cache the canonical array, hand out a fresh copy.
-  providerModelsCache.set(provider, out);
+  providerModelsCache.set(canon, out);
   return [...out];
 }
 
