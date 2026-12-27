@@ -52,7 +52,7 @@ export function warnOnce(code: string, message: string, data: Record<string, unk
 function parse(text: string): UserFile | "invalid" | "version" {
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     return "invalid";
   }

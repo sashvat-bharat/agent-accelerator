@@ -313,4 +313,18 @@ describe("crash safety", () => {
     expect(written().catalog_refresh).toBe("on");
     expect(getConfigs().concurrency).toBeDefined();
   });
+
+  test("ignores prototype keys in settings and parses configs.json with a leading UTF-8 BOM", () => {
+    setConfigs({ values: { catalog_refresh: "off" }, editable: ["openrouter", "usage_limit", "catalog_refresh"] });
+    fs.mkdirSync(path.dirname(file()), { recursive: true });
+    fs.writeFileSync(
+      file(),
+      `\uFEFF{"version":1,"catalog_refresh":"on","openrouter":{"__proto__":1},"usage_limit":{"hasOwnProperty":"x"}}`
+    );
+    restart();
+    expect(getConfigs().catalog_refresh).toBe("on");
+    expect(() => getConfigs().openrouter).not.toThrow();
+    expect(getConfigs().openrouter).toBeNull();
+    expect(getConfigs().usage_limit).toBeNull();
+  });
 });
