@@ -363,4 +363,20 @@ describe("generateEmbedding", () => {
     await generateEmbedding({ model: "openrouter/openrouter/own", input: "n1", fetch: fetchList });
     expect(seen).toEqual(["openrouter/openrouter/own"]);
   });
+
+  it("rejects chunked embedding replies whose vector lengths disagree", async () => {
+    let chunkIndex = 0;
+    fake("google", async (_m, req) => {
+      const dims = chunkIndex++ === 0 ? 3 : 1;
+      return {
+        vectors: req.items.map(() => new Array(dims).fill(1)),
+        usage: { inputTokens: req.items.length, outputTokens: 0, totalTokens: req.items.length },
+        raw: { request: { url: "https://example.test", method: "POST", headers: {} } },
+      } as never;
+    });
+    const input = Array.from({ length: 101 }, (_, i) => `item-${i}`);
+    await expect(generateEmbedding({ model: "google/gemini-embedding-2", input })).rejects.toThrow(
+      /inconsistent lengths across chunks/i
+    );
+  });
 });

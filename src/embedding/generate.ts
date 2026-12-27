@@ -204,6 +204,17 @@ export async function generateEmbedding(opts: EmbeddingOptions): Promise<Embeddi
 
   const vectors = results.flatMap((r) => r.vectors.map(finish));
   const length = vectors[0]!.length;
+  const mismatchIndex = vectors.findIndex((v) => v.length !== length);
+  if (mismatchIndex !== -1) {
+    const usage = sumUsage(results);
+    throw Object.assign(
+      new ProviderError(
+        `[${def.model}] returned embeddings with inconsistent lengths across chunks (vector 0 has ${length}, vector ${mismatchIndex} has ${vectors[mismatchIndex]?.length}).`,
+        { provider: def.provider, model: def.id, retryable: false }
+      ),
+      { partial: { vectors, usage } }
+    );
+  }
   if (request.dimensions !== undefined && length !== request.dimensions)
     emitProviderWarning({
       provider: def.provider,
