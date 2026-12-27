@@ -102,7 +102,7 @@ export function normalizeFinishReason(raw?: string): {
     cancelled: "error",
     canceled: "error",
   };
-  const mapped = map[lower] ?? map[r];
+  const mapped = Object.hasOwn(map, lower) ? map[lower] : Object.hasOwn(map, r) ? map[r] : undefined;
   if (mapped) return r === mapped ? { finishReason: mapped } : { finishReason: mapped, rawFinishReason: r };
   return { finishReason: "error", rawFinishReason: r };
 }
