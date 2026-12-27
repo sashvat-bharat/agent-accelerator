@@ -9,6 +9,7 @@ import { getVideoModel, unsupportedVideoModelReason } from "../models/video-mode
 import { ensureOpenRouterVideoModels } from "../models/openrouter-videos.ts";
 import { assertModelAllowed } from "../config/models.ts";
 import { getProvider } from "../providers/registry.ts";
+import { resolveTimeoutOption } from "../utils/timer.ts";
 import { emitProviderWarning } from "../providers.ts";
 import { withProviderSlot } from "../agent/governor.ts";
 import { assertPathAllowed, isLocalPathInput } from "../utils/safe-io.ts";
@@ -123,11 +124,7 @@ export async function generateVideo(opts: VideoOptions): Promise<VideoResult> {
       );
   }
 
-  const timeoutOpt = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (!(typeof timeoutOpt === "number" && timeoutOpt >= 0))
-    throw new ValidationError(
-      "[Agent Accelerator] timeoutMs must be a number of milliseconds (0 or Infinity = no limit)."
-    );
+  const timeoutOpt = resolveTimeoutOption(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
   const pollMs = opts.pollIntervalMs ?? DEFAULT_POLL_MS;
   if (!(typeof pollMs === "number" && Number.isFinite(pollMs) && pollMs > 0))
     throw new ValidationError("[Agent Accelerator] pollIntervalMs must be a number of milliseconds above 0.");

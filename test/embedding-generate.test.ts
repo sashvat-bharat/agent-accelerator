@@ -379,4 +379,25 @@ describe("generateEmbedding", () => {
       /inconsistent lengths across chunks/i
     );
   });
+
+  it("rejects negative and NaN timeoutMs across image, embedding, and decision generators", async () => {
+    const { generateImage } = await import("../src/image/generate.ts");
+    const { generateDecision } = await import("../src/decision/generate.ts");
+    for (const bad of [-1, Number.NaN]) {
+      await expect(generateEmbedding({ model: "google/gemini-embedding-2", input: "x", timeoutMs: bad })).rejects.toThrow(
+        /timeoutMs/i
+      );
+      await expect(generateImage({ model: "google/gemini-nano-banana-2.1", prompt: "x", timeoutMs: bad })).rejects.toThrow(
+        /timeoutMs/i
+      );
+      await expect(
+        generateDecision({
+          model: "google/gemini-decision-1",
+          input: "x",
+          questions: { ok: { type: "noul", instructions: "ok?" } },
+          timeoutMs: bad,
+        })
+      ).rejects.toThrow(/timeoutMs/i);
+    }
+  });
 });
