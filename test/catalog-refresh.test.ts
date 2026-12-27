@@ -159,7 +159,7 @@ console.log(JSON.stringify({ loaded: s.loaded, providers: s.providerCount, model
       expect(res).toEqual({ loaded: true, providers: 4, models: 4 });
       const read = (p: string) => JSON.parse(fs.readFileSync(path.join(dir, p), "utf8"));
       expect(Object.keys(read("google/models.json").models)).toEqual(["gemini-3.5-flash"]);
-      expect(read("google/models.json").models["gemini-3.5-flash"].description).toBeUndefined();
+      expect(read("google/models.json").models["gemini-3.5-flash"].description).toBe("big text");
       expect(Object.keys(read("openai/models.json").models)).toEqual(["gpt-5"]);
       expect(Object.keys(read("anthropic/models.json").models)).toEqual(["claude-opus-5"]);
       expect(Object.keys(read("openrouter/models.json").models)).toEqual(["x/y"]);

@@ -2,6 +2,42 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.5
+
+1.8.5 finishes the 7-day SDK review: strict `--ttl` parsing in `update-models`, exporting `AgentHooks` and `HookContext`, consistent tool result names, safe `normalizeFinishReason` lookup, surrogate-safe result truncation, OpenRouter model list caching/validation, canonical custom model provider keys, deep-frozen built-in model tables, catalog shard fields, safe settings parsing with BOM stripping, flexible data URLs and long slash-path checks, pre-network video edit budget estimation, multimodal embedding warnings and chunk dimension checks, generator `timeoutMs` validation, documentation updates, removing `.npmignore`, running offline examples in tests, and allowing `repeatEvery: null` in `agent.scheduled.update`. No public name is removed or renamed.
+
+A few changes show in a running program. Check these before you upgrade:
+
+- **New exports:** `AgentHooks` and `HookContext` are now exported from `agent-accelerator`.
+- `update-models --ttl=...` now accepts only positive numbers with an optional `ms`, `s`, `m`, `h`, or `d` suffix and throws `ConfigError` on anything else.
+- Built-in image, embedding, video, and decision model tables are now deep-frozen; mutating returned entries throws in strict mode.
+- `generateImage()`, `generateEmbedding()`, and `generateDecision()` now reject negative or `NaN` `timeoutMs` values with `ValidationError`, matching `generateVideo()`.
+- `generateEmbedding()` now throws a non-retryable `ProviderError` (with partial vectors and usage) when chunked requests return inconsistent vector lengths.
+- `generateVideo()` and `video.edit()` now estimate cost from the source clip's `durationSeconds` or the model's maximum duration when `durationSeconds` is unset, stopping over-budget requests pre-network.
+- `agent.scheduled.update` now accepts `repeatEvery: null` to convert a repeating action into a one-shot without deleting and recreating it.
+
+All the changes:
+
+- Validated `--ttl` strictly in `src/update-models.ts` (positive number with optional `ms`/`s`/`m`/`h`/`d` suffix, else `ConfigError`).
+- Exported `AgentHooks` and `HookContext` from `src/index.ts` (`MAX_NAMES`: 250 -> 252).
+- Used `resolved.name` on Zod schema errors, JSON Schema errors, and thrown execution errors in `src/tools/executor.ts`.
+- Used `Object.hasOwn()` in `normalizeFinishReason()` so `"constructor"`, `"toString"`, and `"__proto__"` map safely to `"error"` with `rawFinishReason`.
+- Stepped back one UTF-16 code unit in `truncateResultString()` when cutting at a high surrogate so truncated emoji strings stay valid.
+- Hardened `createOpenRouterList()` to prefer a newer in-memory fallback over a stale disk copy when disk writes fail, treat it as fresh within its TTL, key failure backoff by cache path and URL, filter malformed entries missing required strings or arrays on load, and validate `ttlMs` as positive and finite.
+- Used `canonicalProvider()` in `customRegistryKey()` and `getModelsForProvider()` so models registered under aliases like `"gemini"` or `"Gemini"` resolve and list under `"google"`.
+- Kept `length` non-configurable in `lazyModelList()` Proxies so `Object.keys()`, spread, and `Object.assign()` work without throwing, and shared `deepFreeze()` from `src/utils/guards.ts` to deep-freeze the built-in image, embedding, video, and decision tables.
+- Kept `description`, `api`, and `provider.api` in catalog shards so `mapModelSpec()` populates them when present.
+- Switched `shape()` in `src/config/settings.ts` to `Object.hasOwn()` to reject prototype keys, and stripped a leading UTF-8 BOM (`U+FEFF`) before parsing `configs.json`.
+- Parsed `data:` URLs up to the first comma in `normalizeMediaInput()` (supporting extra parameters, empty MIME types, line-wrapped base64, and non-base64 payloads), and checked disk existence before treating long `/` or `./` strings as raw base64.
+- Estimated video edit and auto-duration costs from `continueFrom.durationSeconds` or the model's maximum duration before calling the provider.
+- Emitted a `provider_warning` when Google drops `task` or `title` on a multimodal `gemini-embedding-2` item, and clarified `docs/guides/embeddings.md`.
+- Checked that all chunked embedding vectors share the same length before returning `EmbeddingResult`.
+- Extracted `resolveTimeoutOption()` in `src/utils/timer.ts` and validated `timeoutMs` across image, embedding, decision, and video generators.
+- Added Anthropic to the provider comparison table in `docs/guides/models-and-providers.md`, changed the 3 Dec 2026 video reroute note to past tense in `docs/guides/videos.md`, listed example `16` as offline in `README.md` and `docs/README.md`, and listed operational defaults in `docs/how-it-works.md`.
+- Removed the unused `.npmignore` file (`package.json` uses a `files` allowlist).
+- Added `test/offline-examples.test.ts` to run offline examples `16`–`20` in isolated temp directories, and passed the offline `apiKey`/`fetch` on the OpenRouter edit call in `examples/17-image-generation.ts`.
+- Accepted `repeatEvery: null` in `ScheduledActionPatch`, `updateScheduledAction()`, and the `scheduled_actions` tool to remove repetition from an existing scheduled action.
+
 ## Upgrading to 1.8.3
 
 1.8.3 fixes worker trace status/lookup and error flags, steering scoping and persistence, governor wake rescheduling, Google/OpenAI/OpenAI-compatible/OpenRouter parity and safety fixes, stream error delivery and buffering, session journal metadata building, scheduler delivery ordering, zero-price catalog handling, `ToolError.expose`, and `fauxProvider` finish reasons. No public name is removed or renamed.
