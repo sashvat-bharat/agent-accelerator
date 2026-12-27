@@ -89,4 +89,28 @@ describe("an afterTool hook", () => {
     expect(visible.isError).toBe(true);
     expect(String(visible.result)).toContain("bad city");
   });
+
+  it("uses resolved.name on schema errors and thrown errors when called with different casing", async () => {
+    const getStatus = tool({
+      name: "get_status",
+      description: "d",
+      input: z.object({ id: z.string() }),
+      execute: () => {
+        throw new Error("boom");
+      },
+    });
+    const schemaErr = await executeToolCalls({
+      tools: { get_status: getStatus },
+      toolCalls: [{ id: "c1", name: "GetStatus", arguments: {} }],
+    });
+    expect(schemaErr[0]?.name).toBe("get_status");
+    expect(String(schemaErr[0]?.result)).toContain("get_status");
+
+    const thrownErr = await executeToolCalls({
+      tools: { get_status: getStatus },
+      toolCalls: [{ id: "c2", name: "GetStatus", arguments: { id: "a" } }],
+    });
+    expect(thrownErr[0]?.name).toBe("get_status");
+    expect(String(thrownErr[0]?.result)).toContain("Error executing get_status:");
+  });
 });

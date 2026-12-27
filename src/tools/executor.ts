@@ -912,8 +912,8 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
           trace("call_blocked", "warn", { reason: "schema_validation", detail: detail });
           return {
             id: call.id,
-            name: call.name,
-            result: fillPrompt(prompts.toolSchemaError, { tool: call.name, detail, keys: receivedKeys, expected }),
+            name: resolved.name,
+            result: fillPrompt(prompts.toolSchemaError, { tool: resolved.name, detail, keys: receivedKeys, expected }),
             isError: true,
             durationMs: elapsedMs(startTime),
             timing: buildTiming("blocked"),
@@ -940,8 +940,13 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
             trace("call_blocked", "warn", { reason: "schema_validation", detail });
             return {
               id: call.id,
-              name: call.name,
-              result: fillPrompt(prompts.toolSchemaError, { tool: call.name, detail, keys: receivedKeys, expected }),
+              name: resolved.name,
+              result: fillPrompt(prompts.toolSchemaError, {
+                tool: resolved.name,
+                detail,
+                keys: receivedKeys,
+                expected,
+              }),
               isError: true,
               durationMs: elapsedMs(startTime),
               timing: buildTiming("blocked"),
@@ -1165,8 +1170,8 @@ export async function executeToolCalls(options: ExecuteToolsOptions): Promise<To
       };
       return {
         id: call.id,
-        name: call.name,
-        result: `Error executing ${call.name}: ${message}\n${JSON.stringify(details)}`,
+        name: resolved.name,
+        result: `Error executing ${resolved.name}: ${message}\n${JSON.stringify(details)}`,
         isError: true,
         durationMs: elapsedMs(executionStartTime),
         timing: buildTiming(aborted ? "aborted" : timedOut ? "timed_out" : "failed"),
