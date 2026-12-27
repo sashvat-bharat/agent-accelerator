@@ -36,6 +36,8 @@ interface OpenRouterListSpec<T> {
   needsKey?: boolean;
   /** Turns the downloaded JSON into entries (unusable ones skipped); throws when the body is not the list. */
   parse(body: unknown, now: number): T[];
+  /** Optional extra check for entries loaded from a saved cache file (required arrays, etc.). */
+  validateEntry?(entry: Record<string, unknown>): boolean;
 }
 
 /** Options of a refresh. */
@@ -89,10 +91,21 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
         raw["version"] === 1 &&
         typeof raw["fetchedAt"] === "number" &&
         typeof raw["ttlMs"] === "number" &&
+        Number.isFinite(raw["ttlMs"]) &&
+        raw["ttlMs"] > 0 &&
         Array.isArray(raw["models"])
-      )
-        // why: `raw` is the saved list; its envelope was just checked, and each model is checked when the list is used.
-        return raw as unknown as Saved<T>;
+      ) {
+        const models = raw["models"].filter(
+          (m) =>
+            isRecord(m) &&
+            typeof m["model"] === "string" &&
+            typeof m["provider"] === "string" &&
+            typeof m["id"] === "string" &&
+            (!spec.validateEntry || spec.validateEntry(m))
+        );
+        // why: envelope and required entry fields were just validated above.
+        return { ...(raw as Record<string, unknown>), models } as unknown as Saved<T>;
+      }
     } catch {
       // why: no file or a damaged one: the list is simply not known yet.
     }
@@ -101,8 +114,8 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
 
   // Remembers the parsed file so neither a lookup nor `ensure` parses it again; keyed by path and modification time, so another process's refresh is seen.
   let memo: { file: string; mtimeMs: number; saved: Saved<T> | undefined } | undefined;
-  // A list that could not be written to disk (read-only folder): kept for this process only.
-  let memoryOnly: readonly T[] | undefined;
+  // A list that could not be written to disk (read-only folder): kept for this process only, keyed by cache path.
+  let memoryOnly: { file: string; saved: Saved<T> } | undefined;
 
   // The saved file, parsed once per version of it (one stat per call); undefined when it is missing or not the list; in: read, refresh and ensure, out: Saved.
   const loadSaved = (): Saved<T> | undefined => {
@@ -119,8 +132,17 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
     return saved;
   };
 
-  // The models from the saved list, read from disk without any network call (empty until the list was downloaded once); in: lookups, out: the entries.
-  const read = (): readonly T[] => loadSaved()?.models ?? memoryOnly ?? [];
+  // Returns the newer copy between disk and in-memory fallback for the current cache file; in: read, refresh and ensure, out: Saved.
+  const currentSaved = (): Saved<T> | undefined => {
+    const disk = loadSaved();
+    if (memoryOnly && memoryOnly.file === filePath() && (!disk || memoryOnly.saved.fetchedAt >= disk.fetchedAt)) {
+      return memoryOnly.saved;
+    }
+    return disk;
+  };
+
+  // The models from the saved list (or newer in-memory fallback) without any network call; in: lookups, out: the entries.
+  const read = (): readonly T[] => currentSaved()?.models ?? [];
 
   // True while the saved copy is within its own TTL; in: refresh and ensure, out: a boolean.
   const isFresh = (saved: Saved<T> | undefined): boolean => {
@@ -131,7 +153,15 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
 
   // Downloads the list and saves it (unless the saved copy is still fresh and `force` is not set); a list that needs a key and has none is a ConfigError before any request; a failed download or a reply that is not the list is a ProviderError (retryable only for a network error or a passing HTTP status), leaving the saved copy as it was; in: ensure and callers, out: the models.
   const refresh = async (options: RefreshOpenRouterListOptions = {}): Promise<readonly T[]> => {
-    if (!options.force && isFresh(loadSaved())) return read();
+    if (
+      options.ttlMs !== undefined &&
+      (typeof options.ttlMs !== "number" || !Number.isFinite(options.ttlMs) || options.ttlMs <= 0)
+    ) {
+      throw new ConfigError(
+        `[Agent Accelerator] ttlMs must be a positive finite number of milliseconds (got ${String(options.ttlMs)}).`
+      );
+    }
+    if (!options.force && isFresh(currentSaved())) return read();
     const base = (options.baseUrl || baseUrlSetting("openrouter") || DEFAULT_BASE_URLS.openrouter).replace(/\/+$/, "");
     const url = options.apiUrl ?? `${base}${spec.path}`;
     const key = spec.needsKey ? getApiKey("openrouter", options.apiKey, options.env) : undefined;
@@ -162,15 +192,16 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
         source: url,
         models,
       };
+      const file = filePath();
       try {
-        writeFileDurable(filePath(), JSON.stringify(saved), { backup: false });
+        writeFileDurable(file, JSON.stringify(saved), { backup: false });
       } catch (err) {
         telemetryBus.emitWarning(
           spec.codes.writeFailed,
           `[Agent Accelerator] Could not save the OpenRouter ${spec.what} (${err instanceof Error ? err.message : String(err)}). Using it from memory for this process.`,
-          { path: filePath() }
+          { path: file }
         );
-        memoryOnly = models;
+        memoryOnly = { file, saved };
         return models;
       }
       memoryOnly = undefined;
@@ -187,22 +218,26 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
     }
   };
 
-  /** The last failed download (wall-clock and error): for 10 minutes no other download is tried; the old copy is used, or without one this error is thrown again. */
-  let lastFailure: { at: number; error: unknown } | undefined;
+  /** Last failed download per cache path and URL: for 10 minutes no other download is tried for that target. */
+  const lastFailures = new Map<string, { at: number; error: unknown }>();
   let inFlight: Promise<readonly T[]> | undefined;
 
   // The models, downloading the list only when needed: a fresh copy is returned at once; a missing or stale one is refreshed (one download at a time); a failed refresh falls back to a stale copy (with a warning), and without any copy the failure is thrown, again for 10 minutes without another download; `catalog_refresh: "off"` never downloads; in: the one-call functions, out: the models.
   const ensure = async (options: RefreshOpenRouterListOptions = {}): Promise<readonly T[]> => {
-    const saved = loadSaved();
+    const saved = currentSaved();
     if (!options.force && isFresh(saved)) return read();
     if (getSetting("catalog_refresh") === "off") return read();
+    const base = (options.baseUrl || baseUrlSetting("openrouter") || DEFAULT_BASE_URLS.openrouter).replace(/\/+$/, "");
+    const url = options.apiUrl ?? `${base}${spec.path}`;
+    const failKey = `${filePath()}::${url}`;
+    const lastFailure = lastFailures.get(failKey);
     if (!options.force && lastFailure && Date.now() - lastFailure.at < REFRESH_FAILURE_BACKOFF_MS) {
       if (saved) return read();
       throw lastFailure.error;
     }
     inFlight ??= refresh({ ...options, force: true })
       .then((models) => {
-        lastFailure = undefined;
+        lastFailures.delete(failKey);
         return models;
       })
       .finally(() => {
@@ -211,7 +246,7 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
     try {
       return await inFlight;
     } catch (err) {
-      if (!(err instanceof ConfigError)) lastFailure = { at: Date.now(), error: err }; // a missing key costs no request: it is checked again on every call
+      if (!(err instanceof ConfigError)) lastFailures.set(failKey, { at: Date.now(), error: err }); // a missing key costs no request: it is checked again on every call
       if (!saved) throw err;
       telemetryBus.emitWarning(
         spec.codes.refreshFailed,
@@ -226,7 +261,7 @@ export function createOpenRouterList<T>(spec: OpenRouterListSpec<T>): OpenRouter
   const reset = (): void => {
     memo = undefined;
     memoryOnly = undefined;
-    lastFailure = undefined;
+    lastFailures.clear();
     inFlight = undefined;
   };
 

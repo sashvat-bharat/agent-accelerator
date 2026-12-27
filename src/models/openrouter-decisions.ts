@@ -88,6 +88,7 @@ const list = createOpenRouterList<DecisionModelInfo>({
   codes: { writeFailed: "decision_models_cache_write_failed", refreshFailed: "decision_models_refresh_failed" },
   needsKey: true,
   parse: parseList,
+  validateEntry: (m) => Array.isArray(m["inputs"]),
 });
 
 /** The OpenRouter decision models from the saved list, read from disk without any network call (empty until the list was downloaded once). */
