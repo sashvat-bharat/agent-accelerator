@@ -15,23 +15,39 @@ const args = process.argv.slice(2);
 // Force is true only with an explicit --force.
 const force = args.includes("--force");
 
+// Parses a strict positive `--ttl` duration with optional ms/s/m/h/d suffix; in: CLI args, out: milliseconds or throws ConfigError.
+function parseTtlArg(val: string): number {
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(val);
+  if (!match) {
+    throw new ConfigError(
+      `Invalid --ttl value "${val}": expected a positive number with optional ms/s/m/h/d suffix (e.g. --ttl=24h).`
+    );
+  }
+  const amount = Number(match[1]);
+  const unit = match[2] ?? "ms";
+  const mult =
+    unit === "d"
+      ? 24 * 60 * 60 * 1000
+      : unit === "h"
+        ? 60 * 60 * 1000
+        : unit === "m"
+          ? 60 * 1000
+          : unit === "s"
+            ? 1000
+            : 1;
+  const ms = amount * mult;
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new ConfigError(
+      `Invalid --ttl value "${val}": expected a positive number with optional ms/s/m/h/d suffix (e.g. --ttl=24h).`
+    );
+  }
+  return ms;
+}
+
 let customTtlMs: number | undefined;
 for (const arg of args) {
   if (arg.startsWith("--ttl=")) {
-    const val = arg.slice(6);
-    if (val.endsWith("h")) {
-      customTtlMs = parseFloat(val) * 60 * 60 * 1000;
-    } else if (val.endsWith("m")) {
-      customTtlMs = parseFloat(val) * 60 * 1000;
-    } else {
-      customTtlMs = parseFloat(val);
-    }
-    // Reject non-numeric TTLs (e.g. --ttl=abc) instead of silently caching NaN.
-    if (!Number.isFinite(customTtlMs)) {
-      throw new ConfigError(
-        `Invalid --ttl value "${val}": expected a number with optional h/m suffix (e.g. --ttl=24h).`
-      );
-    }
+    customTtlMs = parseTtlArg(arg.slice(6));
   }
 }
 

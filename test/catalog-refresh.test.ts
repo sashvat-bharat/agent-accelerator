@@ -380,4 +380,13 @@ console.log(JSON.stringify({ codes }));
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("update-models CLI rejects invalid --ttl suffixes and negative values before any download", () => {
+    const cli = path.resolve(import.meta.dir, "../src/update-models.ts");
+    for (const bad of ["--ttl=24x", "--ttl=-5h", "--ttl=0m", "--ttl=12hfoo", "--ttl=abc"]) {
+      const r = Bun.spawnSync(["bun", cli, bad], { stderr: "pipe", stdout: "pipe" });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stderr.toString()).toContain("Invalid --ttl");
+    }
+  });
 });
