@@ -112,10 +112,14 @@ export async function generateVideo(opts: VideoOptions): Promise<VideoResult> {
   if (maxCost !== undefined) {
     if (!(typeof maxCost === "number" && Number.isFinite(maxCost) && maxCost > 0))
       throw new ValidationError("[Agent Accelerator] budget.maxCostUsd must be a number greater than 0.");
-    const estimate = estimateVideoCostUsd(def, request.durationSeconds, request.resolution);
+    const estimateSeconds =
+      request.durationSeconds ??
+      (opts.continueFrom instanceof GeneratedVideo ? opts.continueFrom.durationSeconds : undefined) ??
+      (def.durations.length > 0 ? Math.max(...def.durations) : undefined);
+    const estimate = estimateVideoCostUsd(def, estimateSeconds, request.resolution);
     if (estimate !== undefined && estimate > maxCost)
       throw new BudgetExceededError(
-        `[Agent Accelerator] Estimated cost $${estimate.toFixed(4)} for ${request.durationSeconds} s on ${def.model} is above budget.maxCostUsd $${maxCost}.`
+        `[Agent Accelerator] Estimated cost $${estimate.toFixed(4)} for ${estimateSeconds} s on ${def.model} is above budget.maxCostUsd $${maxCost}.`
       );
   }
 
