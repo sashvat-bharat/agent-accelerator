@@ -234,4 +234,29 @@ describe("Google embedding adapter: a reply that is not an object", () => {
     expect(s.calls).toHaveLength(2);
     expect(r.vectors).toHaveLength(1);
   });
+
+  it("emits a provider_warning when task or title is dropped for a multimodal gemini-embedding-2 item", async () => {
+    const { telemetryBus } = await import("../src/index.ts");
+    const { clearEmittedWarnings } = await import("../src/providers.ts");
+    clearEmittedWarnings();
+    const warnings: Array<{ code: string; capability?: unknown }> = [];
+    const off = telemetryBus.onEvent((ev) => {
+      if (ev.code === "provider_warning")
+        warnings.push({ code: ev.code, capability: (ev.data as Record<string, unknown> | undefined)?.["capability"] });
+    });
+    try {
+      const s = stub((_n, b) => ok(b));
+      await generateEmbedding({
+        model: "google/gemini-embedding-2",
+        input: [{ parts: [{ type: "text", text: "photo caption" }, { type: "image", image: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), mimeType: "image/png" }] }],
+        task: "search_document",
+        title: "Sample",
+        apiKey: KEY,
+        fetch: s.fn,
+      });
+      expect(warnings.some((w) => w.capability === "embedding_task_on_media")).toBe(true);
+    } finally {
+      off();
+    }
+  });
 });

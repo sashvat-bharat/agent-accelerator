@@ -85,7 +85,7 @@ Vectors of different models are **not comparable**, and neither are two lengths 
 The same `task` works everywhere. The SDK turns it into what each model needs:
 
 - `gemini-embedding-001`: a `taskType` field.
-- `gemini-embedding-2`: the documented words in front of the text. For a query: `task: search result | query: ...`. For a document: `title: <title or none> | text: ...`. Media in the same item is never prefixed.
+- `gemini-embedding-2`: the documented words in front of the text. For a query: `task: search result | query: ...`. For a document: `title: <title or none> | text: ...`. Items containing media are never prefixed (not even their text parts); the SDK emits a single `provider_warning` when `task` or `title` is dropped for a multimodal item.
 - OpenRouter: `input_type`.
 - A model with no such control (OpenAI) gets a single `provider_warning`, and the option is dropped.
 

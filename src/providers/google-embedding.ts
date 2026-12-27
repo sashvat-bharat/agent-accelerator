@@ -15,7 +15,7 @@ import { getEmbeddingModel } from "../models/embedding-models.ts";
 import { toConciseProviderError } from "../utils/errors.ts";
 import { withRetries } from "../utils/retry.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
-import { googleEmbeddingText, mapEmbeddingTaskToGoogleTaskType } from "../providers.ts";
+import { emitProviderWarning, googleEmbeddingText, mapEmbeddingTaskToGoogleTaskType } from "../providers.ts";
 import {
   combinedSignal,
   headersToRecord,
@@ -76,6 +76,15 @@ function toWireParts(
   modelId: string
 ): WirePart[] {
   const textOnly = item.every((p) => p.kind === "text");
+  if (prefixTask && !textOnly && (request.task || request.title)) {
+    emitProviderWarning({
+      provider: "google",
+      capability: "embedding_task_on_media",
+      requested: `task/title on multimodal item (google/${modelId})`,
+      reason: "items containing images, audio, or video are never prefixed with task instructions or a title.",
+      fallback: "text parts in that item are sent as given",
+    });
+  }
   return item.map((p): WirePart => {
     if (p.kind === "text")
       return { text: prefixTask && textOnly ? googleEmbeddingText(request.task, request.title, p.text) : p.text };
