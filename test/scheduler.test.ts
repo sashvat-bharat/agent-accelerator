@@ -2243,4 +2243,15 @@ describe("several processes on one home", () => {
     expect(readTasks(h.home)[0]?.lastRun?.file).toBe(runFile);
     expect(readTasks(h.home)[0]?.lastRun?.status).toBe("ok");
   });
+
+  it("removes repeatEvery when update receives repeatEvery: null", () => {
+    const h = harness();
+    const agent = h.agent(mockFetch(() => chatReply()).fn);
+    const rec = createScheduledAction(agent, input({ repeatEvery: "01:00:00" }));
+    expect(rec.schedule.repeatEvery).toBe("01:00:00");
+    const updated = agent.scheduled.update(rec.id, { scheduled_action: { repeatEvery: null } });
+    expect(updated.schedule.repeatEvery).toBeUndefined();
+    expect("repeatEvery" in updated.schedule).toBe(false);
+    expect(readTasks(h.home)[0]?.schedule.repeatEvery).toBeUndefined();
+  });
 });

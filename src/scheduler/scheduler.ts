@@ -1105,8 +1105,13 @@ export function updateScheduledAction(
     }
     const deliveryChanged = scheduleChange.timeToDeliver !== undefined || scheduleChange.meridiem !== undefined;
     const merged = { ...t.schedule };
-    for (const [key, value] of Object.entries(scheduleChange))
-      if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
+    for (const [key, value] of Object.entries(scheduleChange)) {
+      if (key === "repeatEvery" && value === null) {
+        delete merged.repeatEvery;
+      } else if (value !== undefined) {
+        (merged as Record<string, unknown>)[key] = value;
+      }
+    }
 
     const problems: string[] = [];
     const pool = s.agents.get(t.agent)?.deref()?.dynamicSubagents?.tools;
