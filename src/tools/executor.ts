@@ -219,10 +219,15 @@ function expectedParameters(toolDef: ToolDefinition): string | undefined {
   return text || undefined;
 }
 
-// Cuts a string to the limit and appends a `[Truncated: ...]` note; in: runSingle, out: the capped result.
+// Cuts a string to the limit (never splitting a UTF-16 surrogate pair) and appends a `[Truncated: ...]` note; in: runSingle, out: the capped result.
 function truncateResultString(value: string, limit: number): string {
   if (value.length <= limit) return value;
-  return value.slice(0, limit) + `\n[Truncated: showing ${limit} of ${value.length} chars]`;
+  let end = limit;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--; // keep emoji surrogate pairs whole
+  }
+  return value.slice(0, end) + `\n[Truncated: showing ${end} of ${value.length} chars]`;
 }
 
 /**
