@@ -2,6 +2,10 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.8.6
+
+Identical to `1.8.5` with no code changes: republished as `1.8.6` because `1.8.5` was accidentally published and unpublished on npm (npm permanently retires unpublished version numbers).
+
 ## Upgrading to 1.8.5
 
 1.8.5 finishes the 7-day SDK review: strict `--ttl` parsing in `update-models`, exporting `AgentHooks` and `HookContext`, consistent tool result names, safe `normalizeFinishReason` lookup, surrogate-safe result truncation, OpenRouter model list caching/validation, canonical custom model provider keys, deep-frozen built-in model tables, catalog shard fields, safe settings parsing with BOM stripping, flexible data URLs and long slash-path checks, pre-network video edit budget estimation, multimodal embedding warnings and chunk dimension checks, generator `timeoutMs` validation, documentation updates, removing `.npmignore`, running offline examples in tests, and allowing `repeatEvery: null` in `agent.scheduled.update`. No public name is removed or renamed.
