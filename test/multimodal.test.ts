@@ -231,4 +231,29 @@ describe("audio and video detection (OpenRouter inputs)", () => {
     await provider.generate("m", { messages: [{ role: "user", content: [{ type: "video", video: bytes(0, 0, 0, 0x14, ...ascii("ftypqt  ")) } as any] }] }, { apiKey: "k" });
     expect(bodies.at(-1).messages[0].content[0].video_url.url.startsWith("data:video/mov;base64,")).toBe(true);
   });
+
+  it("accepts data URLs with parameters, line breaks, or plain text, and reads real long dotless file paths", async () => {
+    const { normalizeMediaInput } = await import("../src/utils/media.ts");
+    const wrapped = await normalizeMediaInput("data:text/plain;charset=utf-8;base64,SGVs\nbG8=");
+    expect(wrapped.mimeType).toBe("text/plain");
+    expect(wrapped.base64Data).toBe("SGVsbG8=");
+
+    const plain = await normalizeMediaInput("data:,hello%20world");
+    expect(plain.mimeType).toBe("text/plain");
+    expect(Buffer.from(plain.base64Data, "base64").toString("utf8")).toBe("hello world");
+
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "aa"));
+    try {
+      let filePath = path.join(root, "a".repeat(100));
+      while (filePath.length % 4 !== 0) filePath += "a";
+      fs.writeFileSync(filePath, "FILEBYTES");
+      const out = await normalizeMediaInput(filePath, "text/plain");
+      expect(Buffer.from(out.base64Data, "base64").toString("utf8")).toBe("FILEBYTES");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
