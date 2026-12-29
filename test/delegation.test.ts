@@ -50,7 +50,7 @@ describe("Multi-Agent Dynamic Delegation & Metadata", () => {
     expect(parentAgent.tools["spawn_subagents"]).toBeUndefined();
     expect(toolDef.name).toBe("subagents");
     const shape = (toolDef.input as any).shape;
-    expect(Object.keys(shape).sort()).toEqual(["command", "history", "id", "instructions", "name", "role", "task", "tools"]);
+    expect(Object.keys(shape).sort()).toEqual(["command", "id", "instructions", "name", "role", "task", "tools"]);
     expect(shape.model).toBeUndefined();
     expect(shape.timeoutMs).toBeUndefined();
   });

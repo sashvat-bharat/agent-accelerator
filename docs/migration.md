@@ -2,6 +2,18 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.9.0
+
+1.9.0 makes sub-agents always start with a clean blank context (system prompt + task only) and fixes crash recovery for nested dynamic workers.
+
+Breaking changes:
+
+- Removed `WorkerSpec.history`, `agent.workers.turns()`, and the `history` argument from the `subagents` tool (`spawn`). The `list` command no longer returns a numbered list of finished parent turns. Always pass everything a worker needs in its `instructions` and `task`.
+
+Bug fixes:
+
+- When a persistent dynamic worker recovers after a crash before persisting its first run mark, it now calls `recoverBackgroundWork()` so any active or undelivered child sub-agents saved under its folder are still re-attached.
+
 ## Upgrading to 1.8.6
 
 Identical to `1.8.5` with no code changes: republished as `1.8.6` because `1.8.5` was accidentally published and unpublished on npm (npm permanently retires unpublished version numbers).

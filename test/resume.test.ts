@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { z } from "zod";
 import { Agent, tool, ConfigError, telemetryBus } from "../src/index.ts";
 import { loadSessionDir, sessionDirFor, JOURNAL_FILE } from "../src/session/store.ts";
-import { finishedTurns } from "../src/agent/turns.ts";
 
 const roots: string[] = [];
 const children: Array<{ kill: (signal?: NodeJS.Signals | number) => void }> = [];
@@ -391,7 +390,11 @@ describe("resume after a cut-off run", () => {
     expect(savedA.result).toBe("sent email #1");
     expect(saved.runs!.map((r) => r.end)).toEqual(["abandoned", "done"]);
     // The new run starts after the recovered results: its turn begins with its own prompt.
-    expect(finishedTurns(agent.context.messages, agent.runMarks).map((t) => t.prompt)).toEqual(["what happened?"]);
+    expect(
+      agent.runMarks
+        .filter((m) => m.end === "done" || m.end === "stopped")
+        .map((m) => agent.context.messages[m.i]?.content)
+    ).toEqual(["what happened?"]);
   });
 
   it("a complete answer whose ending note was lost is closed without calling the model", async () => {

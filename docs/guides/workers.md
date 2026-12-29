@@ -14,7 +14,7 @@ A sub-agent is a helper agent that a parent hands a task to. While one runs, the
    - If the main agent is idle, the SDK automatically coalesces completed deliveries and wakes it with `onWake` / `agent.onWake(...)`.
    - Call `await agent.waitForIdle()` to wait for active runs, background sub-agents, and automatic wake turns to finish.
    - A result only goes to the session that started the worker (the `sessionId` run option). The wake turn runs in that session and `info.sessionId` names it, so show the reply there. While another session's run is active the result waits for it to end. A named session lives in memory, so its pending results are dropped after a restart.
-   - A worker belongs to the session that started it. In other sessions the model cannot list, message, steer or close it, and only the Agent's own session can copy `history` into a worker. A named session's worker traces are not saved in the session file. Your own code (`agent.workers`) still sees every worker.
+   - A worker belongs to the session that started it. In other sessions the model cannot list, message, steer or close it. A named session's worker traces are not saved in the session file. Your own code (`agent.workers`) still sees every worker.
 4. **Prompt-cache preservation:** System prompts and tool lists never mutate per turn, earlier `tool_call` / `started in background` messages stay append-only, and Google Interactions `previous_interaction_id` chains stay intact.
 5. **How long it took:** the run that writes the final answer is short, so `res.timing.durationMs` under it would hide the minutes the sub-agents worked. `res.timing.work.durationMs` is the whole time from the first prompt (see [Worked for](usage-and-cost.md#worked-for-the-whole-time-of-a-task)).
 
@@ -139,11 +139,11 @@ await lead.waitForIdle();
 for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.status);
 ```
 
-**The tool.** The commands are `spawn` (`name`, `task`, and optionally `instructions`, `role`, `tools`, `history`), `message` (`id`, `task` for idle workers), `steer` (`id`, `task` to redirect a running worker mid-turn), `close` (`id`) and `list` (shows active/open workers and busy state). The manual is the tool's description, and the system prompt stays unchanged so the prompt cache stays warm.
+**The tool.** The commands are `spawn` (`name`, `task`, and optionally `instructions`, `role`, `tools`), `message` (`id`, `task` for idle workers), `steer` (`id`, `task` to redirect a running worker mid-turn), `close` (`id`) and `list` (shows active/open workers and busy state). The manual is the tool's description, and the system prompt stays unchanged so the prompt cache stays warm.
 
 **Results** settle asynchronously and deliver `[worker researcher-1a2b3c4d] replied:` and the worker's text, or `[worker ...] failed: <reason>`. A failed worker stays open. A bad request returns an `Error: ...` line immediately (`isError: true`). Usage, cost, and timing (`RunTimingTrace` / `SubagentTimingRef`) roll back into the parent automatically.
 
-**Conversation.** Workers keep their conversation and have their own instructions and session. `history: N` starts a worker from a copy of the first N finished turns of the main conversation.
+**Conversation.** Workers always start blank with only their own instructions and task, and then keep their own conversation and session.
 
 **Depth.** `maxDepth` caps how many levels of workers can exist below the agent.
 - By default there is no cap. A worker can start workers that start workers.
@@ -193,7 +193,6 @@ const launch = await lead.workers.spawn({
   instructions: "You research databases and cite sources.", // the worker's OWN prompt
   task: "Compare SQLite and Postgres for a small SaaS.",
   tools: ["recent_news"], // a subset of dynamicSubagents.tools. Unknown names throw.
-  history: 1, // optional: start from the parent's first finished turn
 });
 console.log(launch.id, launch.taskId, launch.status); // status: "running"
 
