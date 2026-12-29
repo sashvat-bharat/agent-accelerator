@@ -366,16 +366,15 @@ describe("a helper belongs to the session that started it", () => {
     await again.close();
   });
 
-  it("a named session cannot copy the Agent's own conversation into a helper", async () => {
+  it("a worker spawned from a named session starts blank and never sees the Agent's own conversation", async () => {
     const faux = commandModel();
     const agent = boss(faux, tempDir());
     await agent.run("ALICE-SECRET plan");
-    await command(agent, { ...SPAWN, history: 1 }, "bob");
+    await command(agent, SPAWN, "bob");
     await agent.waitForIdle();
-    expect(results(agent.session("bob").context.messages)).toContain("history");
     const helperCalls = faux.calls.filter((c) => JSON.stringify(c.body).includes("HELPER") && !JSON.stringify(c.body).includes('"do '));
+    expect(helperCalls.length).toBeGreaterThan(0);
     expect(JSON.stringify(helperCalls)).not.toContain("ALICE-SECRET");
-    expect(agent.workers.list()).toEqual([]);
     await agent.close();
   });
 });

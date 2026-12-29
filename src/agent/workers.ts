@@ -9,7 +9,6 @@ import * as path from "node:path";
 import type { Agent } from "./agent.ts";
 import type { BackgroundTaskRecord } from "../types/background.ts";
 import type { SubAgentExecutionMetadata } from "../types/response.ts";
-import type { Message } from "../types/message.ts";
 import { ConfigError, ValidationError } from "../types/errors.ts";
 import { writeFileDurable } from "../utils/durable.ts";
 import { noop } from "../utils/noop.ts";
@@ -28,7 +27,6 @@ import {
   workerMetadata,
   type WorkerRunResult,
 } from "./delegation.ts";
-import { finishedTurns, historyUpTo, type Turn } from "./turns.ts";
 import { mergeUsage, modelName, readFixedUsage, readUsage, type UsageNode } from "../session/usage.ts";
 
 /** What `spawn` needs to start a worker. */
@@ -42,8 +40,6 @@ export interface WorkerSpec {
   task: string;
   /** Names from the developer's `dynamicSubagents.tools` pool to grant this worker. Unknown names throw. */
   tools?: string[];
-  /** `"none"` (default) or a number N: start from a copy of the parent's first N finished turns (see `workers.turns()`). */
-  history?: "none" | number;
 }
 
 /** One worker as `list()` shows it. */
@@ -845,11 +841,6 @@ export class WorkerRegistry {
       .map((e) => this.info(e));
   }
 
-  /** The parent's finished turns, the numbers `spawn` accepts for `history`. */
-  turns(): Turn[] {
-    return finishedTurns(this.parent.context.messages, this.parent.runMarks);
-  }
-
   /** Every dynamic worker (open and closed) as a usage tree (fixed workers live on `fixedWorkerNodes`, never here). */
   usageNodes(): UsageNode[] {
     return [...this.entries.values()]
@@ -967,29 +958,23 @@ export class WorkerRegistry {
           (names.length > 0 ? `the pool is [${names.join(", ")}].` : "no worker tools are available, omit tools.")
       );
     }
-    const history = spec.history ?? "none";
     const owner = this.namedSession(session);
-    if (owner && history !== "none" && history !== 0) {
-      throw new ValidationError("history: only the Agent's own conversation can be copied into a worker; omit it.");
-    }
-    const messages = history === "none" ? [] : historyUpTo(parent.context.messages, parent.runMarks, history);
     const budget = reserveSpawn(parent, 1);
     try {
-      return await this.make(id, name, task, key, spec, messages, owner);
+      return await this.make(id, name, task, key, spec, owner);
     } catch (err) {
       budget.spawned = Math.max(0, budget.spawned - 1); // a worker that was never made does not count
       throw err;
     }
   }
 
-  // Makes the new worker: its meta, its Agent (seeded with the copied history) and `worker.json`; in: create, out: the open entry (none on failure).
+  // Makes the new worker: its meta, its blank Agent and `worker.json`; in: create, out: the open entry (none on failure).
   private async make(
     id: string,
     name: string,
     task: string,
     key: string | undefined,
     spec: WorkerSpec,
-    messages: Message[],
     owner: string | undefined
   ): Promise<Entry> {
     const pool = this.parent.dynamicSubagents?.tools ?? {};
@@ -1012,7 +997,6 @@ export class WorkerRegistry {
     this.entries.set(id, entry);
     try {
       entry.agent = await this.build(entry);
-      if (messages.length > 0) entry.agent.context.messages = messages;
       this.save(entry);
     } catch (err) {
       this.entries.delete(id);
@@ -1299,6 +1283,8 @@ export class WorkerRegistry {
         const stream = agent.stream(text, { onTurn: live.onWorkerTurn });
         streamDetach = live.attachToStream(stream);
         run.add(stream.result());
+        // Always re-attach any child sub-agents saved before this worker persisted its first turn.
+        if (params.existingTaskId) agent.recoverBackgroundWork();
         for (const steer of recovered) run.steer(steer);
       } catch (error) {
         startError = { error };

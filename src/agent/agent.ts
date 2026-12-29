@@ -2063,8 +2063,8 @@ export class Agent {
     };
   }
 
-  // Resumes active background tasks and delivers finished-but-undelivered task records after restart/SIGKILL; in: resume(), out: wake/worker recovery.
-  private recoverBackgroundWork(): void {
+  /** Resumes active background tasks and delivers finished-but-undelivered task records after restart/SIGKILL. @internal */
+  recoverBackgroundWork(): void {
     if (this.closed || (this.parentSessionId !== undefined && !this.collectingResults)) return;
     const store = this.backgroundTaskStore();
     if (!store) return;

@@ -64,14 +64,6 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
         .array(z.string())
         .optional()
         .describe(`Worker tools to grant, from: ${poolNames.join(", ") || "none"} (spawn).`),
-      history: z
-        .number()
-        .int()
-        .min(0)
-        .optional()
-        .describe(
-          "How many of the first finished turns of this conversation to copy into the worker; 0 or omitted = none (spawn)."
-        ),
     }),
     execute: async (a, ctx) => {
       if (ctx.signal?.aborted) throw abortErrorFor(ctx.signal, "Subagent call aborted");
@@ -104,7 +96,6 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
                   instructions: a.instructions,
                   task: need("task"),
                   tools: a.tools,
-                  history: a.history,
                 },
                 opts
               ),
@@ -140,10 +131,9 @@ export function createSubagentsTool(agent: Agent): ToolDefinition {
   });
 }
 
-// The `list` answer: the calling session's open workers and the conversation turns `history` can copy (the Agent's own conversation only); in: the agent's registry, out: plain text for the model.
+// The `list` answer: the calling session's open workers; in: the agent's registry, out: plain text for the model.
 function describeWorkers(agent: Agent, sessionId: string | undefined): string {
   const workers = agent.workers.list().filter((w) => agent.workers.startedBy(w.id, sessionId));
-  const turns = !sessionId || sessionId === agent.sessionId ? agent.workers.turns() : [];
   const open =
     workers.length === 0
       ? "none"
@@ -153,6 +143,5 @@ function describeWorkers(agent: Agent, sessionId: string | undefined): string {
             return `- ${w.id} (${w.name}${w.role ? `, ${w.role}` : ""}) tools: ${w.tools.join(", ") || "none"}${state}`;
           })
           .join("\n");
-  const copyable = turns.length === 0 ? "none yet" : turns.map((t) => `${t.n}. ${t.prompt}`).join("\n");
-  return `Open workers:\n${open}\n\nFinished turns of this conversation (history: N copies turns 1 to N):\n${copyable}`;
+  return `Open workers:\n${open}`;
 }

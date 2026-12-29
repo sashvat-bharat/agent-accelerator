@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { Agent, getModelFromCatalog, type AgentConfig, type Message } from "../src/index.ts";
 import type { HookContext } from "../src/types/agent.ts";
 import { loadSessionDir, sessionDirFor } from "../src/session/store.ts";
-import { finishedTurns } from "../src/agent/turns.ts";
 import { clearInteractionChains } from "../src/providers/google.ts";
 import { sseFrame } from "./helpers.ts";
 
@@ -130,7 +129,11 @@ for (const mode of ["run", "stream"] as const) {
       // Run one left nothing behind, so its turn is gone; run two starts at its prompt, now at index 1.
       expect(agent.runMarks.map((m) => [m.i, m.end])).toEqual([[1, "done"]]);
       expect(saved.runs!.map((m) => [m.i, m.end])).toEqual([[1, "done"]]);
-      expect(finishedTurns(agent.context.messages, agent.runMarks).map((t) => t.prompt)).toEqual(["two"]);
+      expect(
+        agent.runMarks
+          .filter((m) => m.end === "done" || m.end === "stopped")
+          .map((m) => textOf(agent.context.messages[m.i]!))
+      ).toEqual(["two"]);
     });
   });
 }

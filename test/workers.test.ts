@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { z } from "zod";
 import { Agent, tool, ValidationError, ConfigError, createGenericModelSpec } from "../src/index.ts";
 import { sessionDirFor } from "../src/session/store.ts";
+import { BackgroundTaskStore } from "../src/session/background.ts";
 import { buildDynamicWorkerConfig, buildSubAgentConfig } from "../src/agent/worker.ts";
 import { reserveSpawn } from "../src/agent/delegation.ts";
 import { executeToolCalls } from "../src/tools/executor.ts";
@@ -116,24 +117,15 @@ describe("worker registry: spawn, message, close, list", () => {
     }
   });
 
-  it("copies the first N finished parent turns into the worker, and nothing for history none", async () => {
+  it("always starts workers with a blank conversation containing only their task", async () => {
     const seen: any[] = [];
     const parent = mk(tmp(), (body) => (seen.push(body), reply(body.model === "p" ? "hi there" : "ok", body)));
     await parent.run("hello");
-    expect(parent.workers.turns().map((t) => t.prompt)).toEqual(["hello"]);
 
-    seen.length = 0;
-    await parent.workers.spawn({ ...spec, name: "with", history: 1 });
+    await parent.workers.spawn({ ...spec, name: "blank" });
     await parent.workers.waitAll();
-    expect(users(seen[0])).toEqual(["hello", "find x"]);
-    expect(seen[0].messages.some((m: any) => m.role === "assistant" && m.content === "hi there")).toBe(true);
-
-    seen.length = 0;
-    await parent.workers.spawn({ ...spec, name: "without", history: "none" });
-    await parent.workers.waitAll();
-    expect(users(seen[0])).toEqual(["find x"]);
-
-    await expect(parent.workers.spawn({ ...spec, history: 2 })).rejects.toThrow("from 1 to 1");
+    expect(users(seen.at(-1))).toEqual(["find x"]);
+    expect(seen.at(-1).messages.some((m: any) => m.content === "hi there")).toBe(false);
   });
 
   it("closes a worker: it leaves the list, cannot be messaged, and stays on disk", async () => {
@@ -425,23 +417,21 @@ describe("the subagents tool", () => {
     const parent = mk(tmp(), (body) => reply(body.model === "p" ? "parent answer" : `w:${lastUser(body)}`, body));
     const run = (args: Record<string, unknown>) => parent.tools["subagents"]!.execute(args, ctx) as Promise<unknown>;
 
-    expect(await run({ command: "list" })).toBe("Open workers:\nnone\n\nFinished turns of this conversation (history: N copies turns 1 to N):\nnone yet");
+    expect(await run({ command: "list" })).toBe("Open workers:\nnone");
     expect(String(await run({ command: "spawn", task: "x" }))).toContain('Error: spawn needs "name"');
     expect(String(await run({ command: "message", id: "ghost-1", task: "x" }))).toContain('Error: No worker with id "ghost-1"');
 
     await parent.run("first question");
-    const spawned = String(await run({ command: "spawn", name: "r", task: "hello", tools: ["lookup"], history: 1 }));
+    const spawned = String(await run({ command: "spawn", name: "r", task: "hello", tools: ["lookup"] }));
     const id = /^\[worker (\S+)\] started in background/.exec(spawned)![1]!;
     expect((await parent.workers.wait(id)).text).toBe("w:hello");
     const messaged = String(await run({ command: "message", id, task: "again" }));
     expect(messaged).toMatch(new RegExp(`^\\[worker ${id}\\] started in background`));
     await parent.waitForIdle();
     expect((await parent.workers.wait(id)).text).toBe("w:again");
-    expect(String(await run({ command: "spawn", name: "bad", task: "x", history: 99 }))).toContain('use "none" or a whole number from 1 to');
 
     const listing = String(await run({ command: "list" }));
-    expect(listing).toContain(`- ${id} (r) tools: lookup`);
-    expect(listing).toContain("1. first question");
+    expect(listing).toBe(`Open workers:\n- ${id} (r) tools: lookup`);
     expect(String(await run({ command: "steer", id, task: "idle steer" }))).toContain("not currently running");
     expect(await run({ command: "close", id })).toBe(`Worker ${id} closed.`);
     expect(String(await run({ command: "message", id, task: "x" }))).toContain("is closed");
@@ -737,5 +727,60 @@ describe("a worker gets the parent's key, address and headers only for the same 
     const data = { name: "helper", description: "Helps.", instructions: "Help." };
     expect(sent(buildSubAgentConfig(parent, { ...data, model: spec("openrouter", "openai/gpt-5.5") }, 0))).toEqual(none);
     expect(sent(buildSubAgentConfig(parent, { ...data, model: "openai/gpt-5.5-mini" }, 0))).toEqual([conn.apiKey, conn.baseUrl, undefined]);
+  });
+});
+
+describe("nested dynamic worker crash recovery", () => {
+  it("re-attaches a worker's saved child sub-agent even when the worker crashed before saving its first turn", async () => {
+    const root = tmp();
+    const workersDir = path.join(sessionDirFor(root, "p1"), "workers");
+    const orchSessionId = "p1-sub-orch-11111111";
+    const childSessionId = `${orchSessionId}-sub-kid-22222222`;
+    // Simulate a running child saved under the orchestrator's background store while the orchestrator itself has no run marks yet.
+    const childStore = BackgroundTaskStore.forSession(workersDir, orchSessionId);
+    childStore.create({
+      id: "kid-task-1",
+      kind: "dynamic",
+      workerId: "kid-22222222",
+      workerName: "kid",
+      workerSessionId: childSessionId,
+      priorRunId: "",
+      task: "finish child job",
+      instructions: "You are child.",
+      tools: [],
+      wake: true,
+      startedAt: Date.now(),
+    });
+    // Simulate an active orchestrator task saved under the parent's background store.
+    const parentStore = BackgroundTaskStore.forSession(root, "p1");
+    parentStore.create({
+      id: "orch-task-1",
+      kind: "dynamic",
+      workerId: "orch-11111111",
+      workerName: "orch",
+      workerSessionId: orchSessionId,
+      priorRunId: "",
+      task: "coordinate",
+      instructions: "You are orchestrator.",
+      tools: [],
+      wake: true,
+      startedAt: Date.now(),
+    });
+
+    const seen: string[] = [];
+    const restarted = mk(root, (body) => {
+      const sys = systemText(body);
+      if (sys.includes("You are child.")) {
+        seen.push("child");
+        return reply("child-done", body);
+      }
+      seen.push(`orch:${lastUser(body)}`);
+      return reply("orch-done", body);
+    });
+    await restarted.resume();
+    await restarted.workers.waitAll();
+    expect(seen).toContain("child");
+    expect(childStore.get("kid-task-1")?.status).not.toBe("running");
+    await restarted.close();
   });
 });
