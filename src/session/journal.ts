@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Message, ContentPart } from "../types/message.ts";
 import { writeFileDurable } from "../utils/durable.ts";
+import { saveSubAgentTracesToDir } from "./subagents.ts";
 import {
   JOURNAL_FILE,
   buildSessionData,
@@ -189,9 +190,11 @@ export class SessionJournal {
     }
     const pending = this.pendingOf(agent);
     const tools = agent.toolRecords ?? [];
+    saveSubAgentTracesToDir(this.dir, agent.subagentTraces);
     const data = buildSessionData(
       { ...agent, context: { ...agent.context, messages: messages.map((m) => this.toDisk(m)) } },
-      null
+      null,
+      { includeSubagents: false }
     );
     const text =
       serializeSession({
@@ -297,9 +300,10 @@ export class SessionJournal {
     return nodes.length > 0 ? JSON.stringify(nodes) : "null";
   }
 
-  // JSON of everything in the snapshot that is not a message, identity, totals, runs, usage or fixedUsage; in: the live agent, out: change detection + the `meta` record.
+  // JSON of everything in the snapshot that is not a message, identity, totals, runs, usage, fixedUsage or per-file subagent traces; in: the live agent, out: change detection + the `meta` record.
   private metaOf(agent: SessionAgentLike): string {
-    return JSON.stringify(buildSessionMeta(agent));
+    saveSubAgentTracesToDir(this.dir, agent.subagentTraces);
+    return JSON.stringify(buildSessionMeta(agent, { includeSubagents: false }));
   }
 
   // The form of a message that goes to disk: embedded media written once as `media/<kind>-h<hash>.<ext>` (content-addressed, never renumbered; unreferenced files are removed by snapshot cleanup), redundant raw arguments dropped; in: a live message, out: journal lines and snapshots.

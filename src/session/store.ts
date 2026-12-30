@@ -33,6 +33,7 @@ import type { SubAgentStep } from "../types/response.ts";
 import { SecurityPolicyError, SessionLoadError, ValidationError } from "../types/errors.ts";
 import { createSessionId } from "../utils/session.ts";
 import { writeFileDurable, readWithBackup } from "../utils/durable.ts";
+import { loadSubAgentTraces, saveSubAgentTracesToDir } from "./subagents.ts";
 import { readFixedUsage, type UsageNode, type UsageTotals } from "./usage.ts";
 import { readRunTiming, readTurnTiming, readWorkTiming, summarizeRunTiming } from "./timing.ts";
 import type { RunTimingTrace } from "../types/timing.ts";
@@ -477,13 +478,16 @@ function inlineBinaryMedia(messages: Message[]): Message[] {
 
 /** Builds a storable snapshot from a live agent + optional telemetry. */
 /** Builds the lightweight non-message/non-run metadata fields of a session snapshot; in: `buildSessionData` and `SessionJournal.metaOf`, out: metadata object. */
-export function buildSessionMeta(agent: SessionAgentLike): Record<string, unknown> {
+export function buildSessionMeta(
+  agent: SessionAgentLike,
+  opts?: { includeSubagents?: boolean }
+): Record<string, unknown> {
   const rawModel = agent.modelStringOrSpec as string | { id?: string } | null | undefined;
   const model = typeof rawModel === "string" ? rawModel : (rawModel?.id ?? String(rawModel ?? ""));
   const rawSub = agent.subagentModel as string | { model?: string; id?: string } | null | undefined;
   const subagentModel = typeof rawSub === "string" ? rawSub : (rawSub?.model ?? rawSub?.id ?? undefined);
   const parentSessionId = typeof agent.parentSessionId === "string" ? agent.parentSessionId : undefined;
-  const subagents = snapshotSubagents(agent.subagentTraces);
+  const subagents = opts?.includeSubagents === false ? undefined : snapshotSubagents(agent.subagentTraces);
   return {
     model,
     ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
@@ -498,9 +502,10 @@ export function buildSessionMeta(agent: SessionAgentLike): Record<string, unknow
 /** Builds a full serializable session snapshot from a live agent; in: `saveSessionDir` and `SessionJournal.snapshot`, out: `PersistedAgentSession`. */
 export function buildSessionData(
   agent: SessionAgentLike,
-  telemetry?: SessionTelemetry | SessionTotals | null
+  telemetry?: SessionTelemetry | SessionTotals | null,
+  opts?: { includeSubagents?: boolean }
 ): PersistedAgentSession {
-  const meta = buildSessionMeta(agent);
+  const meta = buildSessionMeta(agent, opts);
   const totals = telemetry instanceof SessionTelemetry ? telemetry.toJSON() : (telemetry ?? undefined);
   const messages = inlineBinaryMedia(stripRedundantRawArguments(agent.context.messages));
   const fixedUsage = readFixedUsage(agent.fixedUsage?.() ?? []); // a validated deep copy: the live nodes keep changing
@@ -1042,7 +1047,10 @@ export function saveSessionDir(
   const sessionDir = sessionDirFor(rootDir, agent.sessionId);
   fs.mkdirSync(sessionDir, { recursive: true });
   const messages = extractMediaToDir(agent.context.messages, sessionDir);
-  const data = buildSessionData({ ...agent, context: { ...agent.context, messages } }, telemetry);
+  saveSubAgentTracesToDir(sessionDir, agent.subagentTraces);
+  const data = buildSessionData({ ...agent, context: { ...agent.context, messages } }, telemetry, {
+    includeSubagents: false,
+  });
   const target = path.join(sessionDir, "session.json");
   quarantineIfCorrupt(target);
   const snapshot = serializeSession(data) + "\n";
@@ -1255,6 +1263,10 @@ export function loadSessionDir(sessionPath: string, limits?: SessionLimits): Loa
     }
     const data = journal ? replayJournal(snapshot, journal, path.join(dir, JOURNAL_FILE)) : snapshot;
     if (data.messages.length > (limits?.maxMessages ?? Number.POSITIVE_INFINITY)) throw overLimitError(file, limits); // the journal's messages count too
+    const fileTraces = loadSubAgentTraces(dir);
+    if (Object.keys(fileTraces).length > 0) {
+      data.subagents = { ...(data.subagents ?? {}), ...fileTraces };
+    }
     data.messages = resolveMediaPaths(data.messages, dir);
     if (data.pending) data.pending = resolvePendingMedia(data.pending, dir);
     return { session: data, dir };

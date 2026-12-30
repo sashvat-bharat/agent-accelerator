@@ -10,7 +10,8 @@ import {
   subagentTraceFileName,
   writeSubAgentTrace,
 } from "../src/session/subagents.ts";
-import type { PersistedSubAgentTrace } from "../src/session/store.ts";
+import { loadSessionDir, saveSessionDir, sessionDirFor, type PersistedSubAgentTrace } from "../src/session/store.ts";
+import { Agent } from "../src/index.ts";
 
 const roots: string[] = [];
 const tmp = (): string => {
@@ -57,5 +58,18 @@ describe("per-subagent trace files", () => {
   it("sanitizes unsafe worker names and rejects empty tracking ids", () => {
     expect(subagentTraceFileName({ name: "../../evil name!", trackingId: "abcdef123456" })).toBe("evil-name-abcdef123456.json");
     expect(() => subagentTraceFileName({ name: "ok", trackingId: "../" })).toThrow();
+  });
+
+  it("saveSessionDir stores traces in subagents/ and keeps session.json clean while loadSessionDir merges them back", () => {
+    const root = tmp();
+    const agent = new Agent({ model: "groq/x", apiKey: "k", baseUrl: "https://example.test/v1", sessionId: "clean-1" });
+    const trace = sampleTrace({ parentSessionId: "clean-1" });
+    agent.subagentTraces[trace.trackingId] = trace;
+    const dir = saveSessionDir(root, agent);
+    const rawSnapshot = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8")) as Record<string, unknown>;
+    expect(rawSnapshot.subagents).toBeUndefined();
+    expect(readSubAgentTrace(dir, trace.trackingId)).toEqual(trace);
+    const reloaded = loadSessionDir(sessionDirFor(root, "clean-1"));
+    expect(reloaded?.session.subagents?.[trace.trackingId]).toEqual(trace);
   });
 });
