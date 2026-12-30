@@ -473,23 +473,9 @@ export function workerMetadata(a: {
 }
 
 // ---------------------------------------------------------------------------
-// Budgets: counters + guards. The loop charges usage per turn; the
-// worker registry enforces `maxTotalSubagents` through `reserveSpawn`. Durations use the monotonic `nowMs()`
+// Budgets: pure check helper kept for stateless callers. Durations use the monotonic `nowMs()`
 // clock; TTL timestamps above use wall-clock `Date.now()`.
 // ---------------------------------------------------------------------------
-
-// Reads the agent's configured budget; in: budget helpers, out: Budget or undefined.
-function readBudget(parentAgent: Agent): Budget | undefined {
-  return parentAgent.budget;
-}
-
-// Returns the agent's per-run budget counters, creating them on first use; in: charge and reserve helpers, out: BudgetState.
-function ensureBudgetState(parentAgent: Agent): BudgetState {
-  if (!parentAgent.budgetState) {
-    parentAgent.budgetState = { spawned: 0, totalTokens: 0, totalCostUsd: 0, startedAtMs: nowMs() };
-  }
-  return parentAgent.budgetState;
-}
 
 // Total tokens of a usage value, defensively (total, else input + output); in: budget helpers, out: a non-negative integer.
 function usageTokens(usage: unknown): number {
@@ -552,46 +538,6 @@ export function checkBudget(
       { context: { partial } }
     );
   }
-}
-
-/**
- * Adds worker usage to the parent's budget counters. Never throws;
- * call {@link checkBudget} afterwards to enforce.
- */
-export function chargeBudgetUsage(parentAgent: Agent, usage: unknown): BudgetState {
-  const state = ensureBudgetState(parentAgent);
-  state.totalTokens += usageTokens(usage);
-  state.totalCostUsd += usageCostUsd(usage);
-  return state;
-}
-
-/**
- * Reserves `count` spawns against `maxTotalSubagents`. Increments the
- * parent's `budgetState.spawned` and throws {@link BudgetExceededError} when
- * the reservation would exceed the budget. Call before spawning.
- */
-export function reserveSpawn(parentAgent: Agent, count = 1): BudgetState {
-  const state = ensureBudgetState(parentAgent);
-  // From code, outside any run and with nothing left out, an earlier run's time limit does not apply.
-  if (!parentAgent.isBusy && !parentAgent.awaitsSubagents()) state.startedAtMs = nowMs();
-  const budget = readBudget(parentAgent);
-  const next = state.spawned + Math.max(0, Math.floor(count));
-  if (budget?.maxTotalSubagents !== undefined && next > budget.maxTotalSubagents) {
-    throw new BudgetExceededError(
-      `Sub-agent budget exceeded: spawning ${count} would reach ${next} > maxTotalSubagents ${budget.maxTotalSubagents}.`,
-      {
-        context: {
-          partial: {
-            usage: { inputTokens: 0, outputTokens: 0, totalTokens: state.totalTokens },
-            turns: 0,
-          },
-        },
-      }
-    );
-  }
-  checkBudget(budget, { ...state, spawned: next }); // a spawn refused for another budget is not counted
-  state.spawned = next;
-  return state;
 }
 
 /** Optional name/description wrapper for converting an Agent into a tool. */

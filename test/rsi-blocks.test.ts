@@ -12,7 +12,7 @@ const base = (extra: Record<string, unknown> = {}) => ({
   instructions: "v1",
   tools: POOL,
   maxTurns: 7,
-  budget: { maxCostUsd: 1 },
+  sessionBudget: { maxCostUsd: 1 },
   cache: "1h" as const,
   ...extra,
 });
@@ -61,7 +61,7 @@ describe("Agent.fromConfig(editable, base)", () => {
     expect(agent.instructions).toBe("v2");
     expect(Object.keys(agent.tools)).toEqual(["search"]);
     expect(agent.maxTurns).toBe(7);
-    expect(agent.budget).toEqual({ maxCostUsd: 1 });
+    expect(agent.sessionBudget).toEqual({ maxCostUsd: 1 });
     expect(agent.cache).toBe("1h");
   });
 
@@ -86,12 +86,12 @@ describe("Agent.fromConfig(editable, base)", () => {
   it("other fields are ignored with ONE warning that names them; they cannot raise a limit", async () => {
     let agent!: Agent;
     const seen = await warnings(() => {
-      agent = Agent.fromConfig({ instructions: "v2", maxTurns: 999, budget: { maxCostUsd: 1e6 }, limits: { maxTotalTokens: 1e9 }, cache: "12h" } as never, base());
+      agent = Agent.fromConfig({ instructions: "v2", maxTurns: 999, sessionBudget: { maxCostUsd: 1e6 }, limits: { maxTotalTokens: 1e9 }, cache: "12h" } as never, base());
     });
     expect(seen).toHaveLength(1);
-    expect(seen[0]!.data.fields).toEqual(["maxTurns", "budget", "limits", "cache"]);
+    expect(seen[0]!.data.fields).toEqual(["maxTurns", "sessionBudget", "limits", "cache"]);
     expect(agent.maxTurns).toBe(7);
-    expect(agent.budget).toEqual({ maxCostUsd: 1 });
+    expect(agent.sessionBudget).toEqual({ maxCostUsd: 1 });
     expect(agent.cache).toBe("1h");
     expect(agent.instructions).toBe("v2");
   });

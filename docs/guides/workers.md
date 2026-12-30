@@ -125,7 +125,7 @@ const recent_news = tool({
 
 const lead = new Agent({
   model: "google/gemini-4-hydrogen",
-  budget: { maxTotalSubagents: 8, maxCostUsd: 0.5 }, // per run, workers included
+  sessionBudget: { maxCostUsd: 0.5 }, // for the whole session, workers included
   dynamicSubagents: {
     model: "google/gemini-4-hydrogen",
     maxSpawn: 3, // workers open at once. No limit by default.
@@ -152,11 +152,7 @@ for (const id of lead.listTrackedSubAgents()) console.log(id, lead.track(id)?.st
 - Each level is saved inside the one above it, so a restart rebuilds the whole tree.
 - A worker's task ends only after the workers it started have answered and it has read their answers, so the answer you get is its last one. This holds for dynamic workers, fixed sub-agents and `agentToTool`. Until then the worker counts as busy: `steer` reaches it, and cancelling it cancels the workers it started.
 
-**Spending.** `workerBudget: { maxCostUsd?, maxTotalTokens? }` caps each worker's own run.
-- A spawn or a message is one run. The usage of the worker's own workers counts toward it.
-- Going over fails that call and delivers `[worker <id>] failed: Token budget exceeded…`. The worker stays open and the parent is left alone.
-- Scheduled runs have their own cap, `scheduledActionBudget`.
-- An unknown price counts as $0 toward `maxCostUsd`.
+**Spending.** Workers share the parent's `sessionBudget` (no separate per-worker or scheduled budget).
 
 **Other limits.**
 - `maxSpawn` caps the open dynamic workers at once (active fixed calls do not consume `maxSpawn`). Close one to open another.

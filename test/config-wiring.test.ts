@@ -232,19 +232,18 @@ describe("budgets, limits and worker inheritance are enforced", () => {
   });
   const lookup = tool({ description: "lookup", input: z.object({ n: z.number().optional() }), execute: async () => "found" });
 
-  it("budget.maxTotalTokens stops the run mid-way and carries partial usage; counters reset per run", async () => {
+  it("sessionBudget.maxTotalTokens stops the session mid-way and resumes after raising it", async () => {
     let n = 0;
     const { fn, calls } = recorder(() => {
       n++;
       // The first run keeps calling the tool (3 tokens/turn); later runs just answer.
       return new Response(JSON.stringify(n <= 2 ? callTurn(`v1_${n}`, { n }) : textInteraction(`v1_${n}`)), { status: 200 });
     });
-    const agent = new Agent({ model: GOOGLE_MODEL, apiKey: "k", fetch: fn, tools: { lookup }, budget: { maxTotalTokens: 5 } });
+    const agent = new Agent({ model: GOOGLE_MODEL, apiKey: "k", fetch: fn, tools: { lookup }, sessionBudget: { maxTotalTokens: 5 } });
     const err: any = await agent.run("go").then(() => null, (e) => e);
     expect(err?.code).toBe("budget_exceeded");
-    expect(calls).toHaveLength(2); // turn 2 pushed usage to 6 > 5 -> no third request
-    expect(err.partial.turns).toBe(2);
-    // A fresh run starts from zero again.
+    expect(calls).toHaveLength(2); // turn 2 pushed usage to 6 >= 5 -> no third request
+    agent.setSessionBudget({ maxTotalTokens: 100 });
     clearInteractionChains();
     const ok = await agent.run("simple");
     expect(ok.text).toBe("ok");
@@ -288,13 +287,13 @@ describe("budgets, limits and worker inheritance are enforced", () => {
         if (n === 2) return workerSse(); // the worker streams (SSE); 3 tokens
         return new Response(JSON.stringify(textInteraction(`v1_${n}`)), { status: 200 }); // parent turn 2: 3 tokens
       });
-      const make = (budget?: { maxTotalTokens: number }) =>
+      const make = (sessionBudget?: { maxTotalTokens: number }) =>
         new Agent({
           model: GOOGLE_MODEL,
           apiKey: "k",
           fetch: fn,
           dynamicSubagents: { model: GOOGLE_MODEL },
-          ...(budget ? { budget } : {}),
+          ...(sessionBudget ? { sessionBudget } : {}),
         });
       // 3 (parent turn 1) + 3 (parent turn 2) + 3 (worker) + 3 (completion wake/steer turn) = 12 total.
       const agent = make({ maxTotalTokens: 100 });
@@ -364,7 +363,7 @@ describe("network timeouts: defaults, changing them, turning them off", () => {
   it("the defaults: three finite network timeouts, and no run limit or budget at all", () => {
     const a = agentWith(slow(0));
     expect(a.runLimits).toEqual({ requestTimeoutMs: 300_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
-    expect(a.budget).toBeUndefined();
+    expect(a.sessionBudget).toBeUndefined();
     expect(a.maxTurns).toBe(Infinity);
   });
 

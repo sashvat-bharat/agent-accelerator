@@ -17,7 +17,7 @@
 - [Sessions](guides/sessions.md): `persist`, `<session>/background/`, `agent.timings()`, crash resume, the per-session lock, what is saved
 - [Media input](guides/media-input.md): images, audio, video and files in a prompt, per-provider rules
 - [Usage and cost](guides/usage-and-cost.md): `res.usage`, cost rules, `SessionTelemetry`, `agent.usageReport()`, `res.timing` / `agent.timings()`
-- [Limits and retries](guides/limits-and-retries.md): `maxTurns`, `limits`, `budget`, `usageLimit`, network timeouts, `retry`, `runRetries`, the `concurrency` setting
+- [Limits and retries](guides/limits-and-retries.md): `maxTurns`, `limits`, `budget`, `sessionBudget`, network timeouts, `retry`, `runRetries`, the `concurrency` setting
 - [Settings](guides/settings.md): `setConfigs`, `getConfigs`, `setConfig`, `editable`, the user's `configs.json`
 - [Errors and telemetry](guides/errors-and-telemetry.md): the error classes, `telemetryBus`, `telemetry: { persist: true }`
 - [Security](guides/security.md): what the SDK protects, a hardening checklist, known limitations

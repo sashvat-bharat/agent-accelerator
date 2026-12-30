@@ -7,7 +7,6 @@ import { Agent, tool, ValidationError, ConfigError, createGenericModelSpec } fro
 import { sessionDirFor } from "../src/session/store.ts";
 import { BackgroundTaskStore } from "../src/session/background.ts";
 import { buildDynamicWorkerConfig, buildSubAgentConfig } from "../src/agent/worker.ts";
-import { reserveSpawn } from "../src/agent/delegation.ts";
 import { executeToolCalls } from "../src/tools/executor.ts";
 import { sseFrame } from "./helpers.ts";
 
@@ -239,9 +238,9 @@ describe("worker registry: spawn, message, close, list", () => {
   });
 });
 
-describe("worker registry: maxTotalSubagents", () => {
-  it("does not count a spawn whose worker could not be made", async () => {
-    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 1 } });
+describe("worker registry: spawn failure handling", () => {
+  it("does not leave a dangling entry when building the worker fails", async () => {
+    const parent = mk(undefined, echo);
     const build = spyOn(Object.getPrototypeOf(parent.workers), "build").mockImplementationOnce(async () => {
       throw new Error("no worker today");
     });
@@ -253,15 +252,6 @@ describe("worker registry: maxTotalSubagents", () => {
     } finally {
       build.mockRestore();
     }
-  });
-
-  it("does not count a spawn refused for another budget", async () => {
-    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 2, maxTotalTokens: 10 } });
-    const state = reserveSpawn(parent, 0); // the parent's budget counters
-    state.totalTokens = 20;
-    const refused = await parent.workers.spawn(spec).then(() => undefined, (e: Error) => e);
-    expect(refused?.name).toBe("BudgetExceededError");
-    expect(state.spawned).toBe(0);
   });
 });
 
@@ -621,78 +611,13 @@ describe("workers that start workers (maxDepth)", () => {
   });
 });
 
-describe("workerBudget: each worker's own spending cap", () => {
-  const capped = (workerBudget: Record<string, unknown>, handler: Handler = echo) => mk(tmp(), handler, { dynamicSubagents: { model: "groq/w", workerBudget } });
-
-  it("fails the call that goes over, keeps the worker open, and does not touch the parent", async () => {
-    const parent = capped({ maxTotalTokens: 3 }); // every model turn costs 4 tokens in these tests
-    const launch = await parent.workers.spawn(spec);
-    const r = await parent.workers.wait(launch.id);
-    expect(r.error).toContain("Token budget exceeded");
-    expect(r.text).toContain("Error in worker");
-    expect(r.metadata.isError).toBe(true);
-    expect(parent.workers.list()).toHaveLength(1);
-    expect((await parent.run("hello")).text).toBe("echo:hello"); // the parent has no budget of its own
-  });
-
-  it("counts per run: a spawn and every later message each get the full cap", async () => {
-    const parent = capped({ maxTotalTokens: 5 });
-    const launch = await parent.workers.spawn(spec);
-    const first = await parent.workers.wait(launch.id);
-    expect(first.error).toBeUndefined();
-    await parent.workers.message(first.id, "one");
-    expect((await parent.workers.wait(first.id)).error).toBeUndefined();
-    await parent.workers.message(first.id, "two");
-    expect((await parent.workers.wait(first.id)).error).toBeUndefined();
-  });
-
-  it("records failure on background task when over workerBudget, and workers have no cap unless one is set", async () => {
-    const cappedParent = capped({ maxTotalTokens: 3 });
-    const text = String(await cappedParent.tools["subagents"]!.execute({ command: "spawn", name: "r", task: "x" }, ctx));
-    const id = /^\[worker (\S+)\] started in background/.exec(text)![1]!;
-    const reply = await cappedParent.workers.wait(id);
-    expect(reply.error).toContain("Token budget exceeded");
-    const open = mk(undefined, echo);
-    const openLaunch = await open.workers.spawn(spec);
-    expect((await open.workers.wait(openLaunch.id)).error).toBeUndefined();
-  });
-
-  it("a chat worker is not capped by scheduledActionBudget (that cap is for scheduled runs only)", async () => {
-    const parent = mk(tmp(), echo, { dynamicSubagents: { model: "groq/w", scheduledActionBudget: { maxTotalTokens: 1 } } });
-    const launch = await parent.workers.spawn({ name: "r", task: "go" });
-    const r = await parent.workers.wait(launch.id);
-    expect(r.error).toBeUndefined();
-    expect(parent.dynamicSubagents?.workerBudget).toBeUndefined();
-  });
-
-  it("a worker never borrows the agent's own budget: no workerBudget means no cap at all", async () => {
-    const parent = mk(undefined, echo, { budget: { maxTotalTokens: 1, maxCostUsd: 0.0000001 }, dynamicSubagents: { model: "groq/w" } });
+describe("dynamic workers share sessionBudget only", () => {
+  it("workers inherit the parent's sessionBudget and carry no per-worker budget", async () => {
+    const parent = mk(undefined, echo, { sessionBudget: { maxTotalTokens: 100 }, dynamicSubagents: { model: "groq/w" } });
     const common = { name: "w", instructions: "", sessionId: "p1-sub-w", tools: {} };
-    expect(buildDynamicWorkerConfig(parent, common).budget).toBeUndefined();
-    expect(buildDynamicWorkerConfig(parent, { ...common, persistent: {} }).budget).toBeUndefined();
-    expect(buildDynamicWorkerConfig(mk(undefined, echo), common).budget).toBeUndefined(); // nothing set anywhere
+    expect(buildDynamicWorkerConfig(parent, common).sessionBudget).toBeUndefined();
     const launch = await parent.workers.spawn(spec);
-    expect((await parent.workers.wait(launch.id)).error).toBeUndefined(); // 4 tokens per turn would break the agent's own cap of 1
-  });
-
-  it("is each chat worker's own budget and is passed down to its workers; one-shot workers take scheduledActionBudget instead", () => {
-    const parent = capped({ maxTotalTokens: 7, maxCostUsd: 0.5 });
-    const common = { name: "w", instructions: "", sessionId: "p1-sub-w", tools: {} };
-    const persistent = buildDynamicWorkerConfig(parent, { ...common, persistent: {} });
-    expect(persistent.budget).toEqual({ maxTotalTokens: 7, maxCostUsd: 0.5 });
-    expect(persistent.dynamicSubagents?.workerBudget).toEqual({ maxTotalTokens: 7, maxCostUsd: 0.5 });
-    expect(buildDynamicWorkerConfig(parent, common).budget).toBeUndefined(); // a one-shot (scheduled) worker is not capped by workerBudget
-    expect(buildDynamicWorkerConfig(mk(undefined, echo), common).budget).toBeUndefined();
-    const both = mk(undefined, echo, { dynamicSubagents: { model: "groq/w", workerBudget: { maxTotalTokens: 7 }, scheduledActionBudget: { maxCostUsd: 2 } } });
-    expect(buildDynamicWorkerConfig(both, common).budget).toEqual({ maxCostUsd: 2 });
-    expect(buildDynamicWorkerConfig(both, { ...common, persistent: {} }).budget).toEqual({ maxTotalTokens: 7 });
-  });
-
-  it("rejects a cap that is not a number above 0", () => {
-    for (const bad of [0, -1, "5", Number.NaN]) {
-      expect(() => capped({ maxCostUsd: bad })).toThrow("dynamicSubagents.workerBudget.maxCostUsd");
-      expect(() => capped({ maxTotalTokens: bad })).toThrow("dynamicSubagents.workerBudget.maxTotalTokens");
-    }
+    expect((await parent.workers.wait(launch.id)).error).toBeUndefined();
   });
 });
 

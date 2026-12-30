@@ -7,7 +7,6 @@ import type {
   ToolChoiceOption,
   RetryPolicyConfig,
   Budget,
-  BudgetState,
   InterruptedRun,
   BackgroundWakeHandler,
   BackgroundWakeInfo,
@@ -91,8 +90,8 @@ import {
   type SteerEntry,
 } from "./loop.ts";
 import { isRetryableRun, readRetryAfterMs, sleep } from "../utils/retry.ts";
-import { createSessionId, nowMs, newRunId, previewPrompt, createTrackingId } from "../utils/session.ts";
-import { chargeBudgetUsage, checkBudget, subscribeToSubAgentForSessions, type SubAgentTrace } from "./delegation.ts";
+import { createSessionId, newRunId, previewPrompt, createTrackingId } from "../utils/session.ts";
+import { subscribeToSubAgentForSessions, type SubAgentTrace } from "./delegation.ts";
 import { reportImageCallsTo, type ImagePriceSource } from "../image/spend.ts";
 import {
   addImageCall,
@@ -215,10 +214,6 @@ export class Agent {
     allowScheduledActions: boolean;
     /** Levels of workers allowed below this agent; `Infinity` (the default) = no limit. */
     maxDepth: number;
-    /** Per-run spending cap of each worker (unset = unlimited). */
-    workerBudget?: { maxCostUsd?: number; maxTotalTokens?: number };
-    /** Per-run spending cap of each scheduled-action run (unset = unlimited). */
-    scheduledActionBudget?: { maxCostUsd?: number; maxTotalTokens?: number };
   };
   /** Home folder for everything written to disk (`sessions/`, `scheduled/`, `telemetry/`). */
   readonly home: string;
@@ -249,12 +244,6 @@ export class Agent {
   private fixedList: Array<{ name: string; worker: Agent }> = [];
   /** The hooks of this agent (`AgentConfig.hooks`), checked at construction; workers inherit them. */
   readonly hooks?: AgentHooks;
-  /** Opt-in per-run budget (tokens / cost / duration / sub-agent count), enforced by the loop. */
-  readonly budget?: Budget;
-  /** The agent whose sub-agent this is: every turn here is also charged to and checked against its `budget`. @internal */
-  budgetParent?: Agent;
-  /** Live counters behind {@link Agent.budget}; reset at the start of every run. */
-  budgetState?: BudgetState;
   /** Google chain-TTL tier (`free` 23h default / `paid` 54d). */
   readonly googleTier?: "free" | "paid";
   /** Per-call defaults forwarded to providers; per-run options override them. */
@@ -370,10 +359,12 @@ export class Agent {
   private readonly imageUsage = new Map<string, UsageNode>();
   /** The spending of this agent's fixed workers as a usage tree, for the snapshot and the journal; an own property so a `{ ...agent }` copy keeps it. @internal */
   readonly fixedUsage: () => UsageNode[] = () => this.fixedUsageNodes();
-  /** The chat-wide spending cap this agent counts into and checks against: its own (`usageLimit`) or the root's, handed down to workers. @internal */
+  /** The session-wide spending cap this agent counts into and checks against: its own (`sessionBudget`) or the root's, handed down to workers. @internal */
   chat?: UsageLimit;
-  /** True for the agent that created `chat` from its own `usageLimit` (the root of the chat). */
+  /** True for the agent that created `chat` from its own `sessionBudget` (the root of the session). */
   private ownsChat = false;
+  /** Models for which `model.pricing_missing` has already been warned on this agent. */
+  private readonly warnedMissingPricing = new Set<string>();
   private scheduledActions?: ScheduledActions;
   /** Submissions by `requestId` (insertion order, oldest dropped past the cap): the first call's promise and a preview of its prompt. */
   private readonly submissions = new Map<string, { promise: Promise<AgentResponse>; prompt: string }>();
@@ -404,11 +395,11 @@ export class Agent {
     this.prompts = resolvePrompts(config.prompts);
     // Workers and scheduled runs the SDK builds never take developer defaults (the spending-cap settings).
     const takesDefaults = !isWorkerConfig(config);
-    if (config.usageLimit !== undefined) {
-      const problem = checkUsageLimitConfig(config.usageLimit);
-      if (problem) throw new ConfigError(`[Agent Accelerator] Invalid usageLimit: ${problem}.`);
+    if (config.sessionBudget !== undefined) {
+      const problem = checkUsageLimitConfig(config.sessionBudget);
+      if (problem) throw new ConfigError(`[Agent Accelerator] Invalid sessionBudget: ${problem}.`);
     }
-    const chatCap = mergeCap("usageLimit", config.usageLimit, takesDefaults);
+    const chatCap = mergeCap("sessionBudget", config.sessionBudget, takesDefaults);
     if (chatCap) {
       this.chat = new UsageLimit(chatCap);
       this.ownsChat = true;
@@ -451,25 +442,6 @@ export class Agent {
           `[Agent Accelerator] Invalid dynamicSubagents.maxDepth ${JSON.stringify(rawDepth)}: expected a whole number >= 1, or omit it for no limit; set dynamicSubagents.enabled: false to turn workers off.`
         );
       }
-      type RawBudget = { maxCostUsd?: unknown; maxTotalTokens?: unknown } | undefined;
-      const checkBudgetKeys = (name: "workerBudget" | "scheduledActionBudget"): RawBudget => {
-        const raw = (dynRaw as Record<string, RawBudget>)[name];
-        for (const key of ["maxCostUsd", "maxTotalTokens"] as const) {
-          const v = raw?.[key];
-          if (v !== undefined && !(typeof v === "number" && Number.isFinite(v) && v > 0)) {
-            throw new ConfigError(
-              `[Agent Accelerator] Invalid dynamicSubagents.${name}.${key} ${JSON.stringify(v)}: expected a number greater than 0, or omit it for no limit.`
-            );
-          }
-        }
-        return raw;
-      };
-      const rawBudget = checkBudgetKeys("workerBudget");
-      const rawScheduledBudget = mergeCap(
-        "scheduledActionBudget",
-        checkBudgetKeys("scheduledActionBudget") as { maxCostUsd?: number; maxTotalTokens?: number } | undefined,
-        takesDefaults
-      );
       // Open workers are unlimited unless the developer sets a cap (a number >= 1; Infinity also means unlimited).
       const rawMax = (dynRaw as { maxSpawn?: unknown }).maxSpawn;
       if (rawMax !== undefined && (typeof rawMax !== "number" || Number.isNaN(rawMax))) {
@@ -495,10 +467,6 @@ export class Agent {
         workerTimeoutMs,
         allowScheduledActions: dynRaw.allowScheduledActions === true,
         maxDepth: (rawDepth as number | undefined) ?? DEFAULT_MAX_DEPTH,
-        ...(rawBudget ? { workerBudget: { ...(rawBudget as { maxCostUsd?: number; maxTotalTokens?: number }) } } : {}),
-        ...(rawScheduledBudget
-          ? { scheduledActionBudget: { ...(rawScheduledBudget as { maxCostUsd?: number; maxTotalTokens?: number }) } }
-          : {}),
       };
     }
     this.customHeaders = config.headers;
@@ -613,7 +581,6 @@ export class Agent {
     this.onFailure = config.onFailure === "rollback" || config.onFailure === "keep" ? config.onFailure : "auto";
     this.forkConfig = { ...config };
     this.captureRaw = config.captureRaw;
-    this.budget = config.budget ? { ...config.budget } : undefined;
     this.hooks = resolveHooks(config.hooks);
     if (config.telemetry?.persist) persistTelemetry(this.home);
     this.googleTier = config.googleTier === "paid" || config.googleTier === "free" ? config.googleTier : undefined;
@@ -916,9 +883,38 @@ export class Agent {
     if (this.ownsChat) this.chat?.restart(); // a restored session changes the starting point of the chat total
   }
 
+  /** Current session-wide spending cap, if any. */
+  get sessionBudget(): Pick<Budget, "maxCostUsd" | "maxTotalTokens"> | undefined {
+    return this.chat?.limit;
+  }
+
+  /** Sets or updates the live session budget immediately for this agent and all workers sharing it. */
+  setSessionBudget(limit: Pick<Budget, "maxCostUsd" | "maxTotalTokens">): void {
+    const problem = checkUsageLimitConfig(limit);
+    if (problem) throw new ConfigError(`[Agent Accelerator] Invalid sessionBudget: ${problem}.`);
+    if (this.chat) {
+      this.chat.setLimit(limit);
+      return;
+    }
+    this.chat = new UsageLimit(limit);
+    this.ownsChat = true;
+    this.beginChat();
+  }
+
   // Records one model call of THIS agent (priced per turn, with the service tier); in: the loop's onTurnUsage, out: this.usageTotals (saved by the next persist).
   private recordTurnUsage(usage: TokenUsage, spec: Parameters<typeof priceUsage>[1]): void {
     const priced = priceUsage(usage, spec, this.serviceTier ? { serviceTier: this.serviceTier } : undefined);
+    if (!priced) {
+      const key = modelName(this.modelStringOrSpec);
+      if (!this.warnedMissingPricing.has(key)) {
+        this.warnedMissingPricing.add(key);
+        telemetryBus.emitWarning(
+          "model.pricing_missing",
+          `[Agent Accelerator] No pricing found for model "${key}"; cost cannot be calculated for this turn (tokens are still counted).`,
+          { model: key, sessionId: this.sessionId }
+        );
+      }
+    }
     addTurn(this.usageTotals, usage, priced);
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), priced?.breakdown.totalMicroUSD ?? 0);
   }
@@ -945,7 +941,7 @@ export class Agent {
     foldOldNodes(this.copiedWorkers, MAX_COPIED_WORKER_NODES);
   }
 
-  // This agent's copy of an `imageTool`: it refuses a picture once `usageLimit` or `budget` is spent, and registers where the call reports what it spent (the shared tool object is never changed); in: the constructor, out: this.tools.
+  // This agent's copy of an `imageTool`: it refuses a picture once `sessionBudget` or `budget` is spent, and registers where the call reports what it spent (the shared tool object is never changed); in: the constructor, out: this.tools.
   private countedImageTool(name: string, def: ToolDefinition): ToolDefinition {
     const model = def.imageSpend?.model ?? "unknown";
     return {
@@ -968,12 +964,11 @@ export class Agent {
     return node;
   }
 
-  // Records one picture call of THIS agent: into its image totals, the chat-wide cap and the run budget (saved by the next persist); in: the image tool's report, out: imageUsage, chat, budgetState.
+  // Records one picture call of THIS agent: into its image totals and the session budget (saved by the next persist); in: the image tool's report, out: imageUsage, chat.
   private recordImageCall(name: string, model: string, usage: TokenUsage, source: ImagePriceSource | undefined): void {
     addImageCall(this.imageNode(name, model).totals, usage, source);
     const microUSD = Math.round((usage.cost?.totalCost ?? 0) * 1_000_000);
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), microUSD);
-    this.chargeBudgets(usage);
   }
 
   /** What this agent's `imageTool`s spent, one usage node per tool (status "fixed", role "image"), unused tools included. @internal */
@@ -1801,36 +1796,21 @@ export class Agent {
     });
   }
 
-  /** Budgets are per run: counters restart whenever a new run begins. */
+  // Initializes the session budget starting point before a run begins.
   private resetBudgetState(): void {
-    // A wake turn reads answers of work already counted, and sub-agents still out keep what was spent so far counted:
-    // the budget covers one piece of work. A new prompt sent meanwhile restarts only the clock.
-    const counted = this.budgetState;
-    if (counted && (this.startingWakeRun || this.awaitsSubagents())) {
-      if (!this.startingWakeRun) counted.startedAtMs = nowMs();
-      return;
-    }
     this.beginChat();
-    if (this.budget) this.budgetState = { spawned: 0, totalTokens: 0, totalCostUsd: 0, startedAtMs: nowMs() };
   }
 
-  /** Loop hook: charge `usage` (when given) and throw `BudgetExceededError` once any cap is passed. */
-  private enforceBudget(usage?: TokenUsage): void {
-    this.chat?.check(); // the chat-wide cap: before every turn and right after each one
-    if (usage) this.chargeBudgets(usage);
-    this.checkBudgets();
-  }
-
-  // Charges this agent's `budget` and that of every agent above it; in: its own turns, pictures and sub-agents' results, out: budgetState.
-  private chargeBudgets(usage: TokenUsage): void {
-    if (this.budget) chargeBudgetUsage(this, usage);
-    this.budgetParent?.chargeBudgets(usage);
-  }
-
-  // Throws when the `budget` of this agent, or of one above it, is spent; in: enforceBudget, out: nothing or a BudgetExceededError.
-  private checkBudgets(): void {
-    this.budgetParent?.checkBudgets();
-    if (this.budget) checkBudget(this.budget, this.budgetState);
+  /** Loop hook: throw `BudgetExceededError` once `sessionBudget` is reached, stopping active session workers immediately. */
+  private enforceBudget(_usage?: TokenUsage): void {
+    if (!this.chat) return;
+    try {
+      this.chat.check();
+    } catch (err) {
+      // Stop any running background workers in this session immediately so nothing keeps spending past the cap.
+      this.cancelSubagents();
+      throw err;
+    }
   }
 
   // The settings `buildProviderOptions` reads, as one object; in: both run starters, out: options.ts.
@@ -1919,9 +1899,7 @@ export class Agent {
         ...this.backgroundLauncher(runOptions?.sessionId || this.sessionId),
         onFailure: this.onFailure,
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
-        ...(this.budget || this.chat || this.budgetParent
-          ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) }
-          : {}),
+        ...(this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
         onProgress: () => this.persistNow(),
         onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
         workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
@@ -2231,9 +2209,7 @@ export class Agent {
       ...this.backgroundLauncher(options?.sessionId || this.sessionId),
       onFailure: this.onFailure,
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
-      ...(this.budget || this.chat || this.budgetParent
-        ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) }
-        : {}),
+      ...(this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
       onProgress: () => this.persistNow(),
       onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
       workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),

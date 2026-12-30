@@ -22,8 +22,6 @@ import {
   createChildSessionId,
   createFixedChildSessionId,
   openWorkerTrace,
-  chargeBudgetUsage,
-  reserveSpawn,
   workerMetadata,
   type WorkerRunResult,
 } from "./delegation.ts";
@@ -460,7 +458,6 @@ export class WorkerRegistry {
       };
     }
 
-    reserveSpawn(this.parent, 1); // a fixed sub-agent counts toward `maxTotalSubagents` too
     const subSessionId = createChildSessionId(this.parent.sessionId, slug);
     const worker: Agent =
       typeof req.template.fork === "function"
@@ -959,13 +956,7 @@ export class WorkerRegistry {
       );
     }
     const owner = this.namedSession(session);
-    const budget = reserveSpawn(parent, 1);
-    try {
-      return await this.make(id, name, task, key, spec, owner);
-    } catch (err) {
-      budget.spawned = Math.max(0, budget.spawned - 1); // a worker that was never made does not count
-      throw err;
-    }
+    return this.make(id, name, task, key, spec, owner);
   }
 
   // Makes the new worker: its meta, its blank Agent and `worker.json`; in: create, out: the open entry (none on failure).
@@ -1232,9 +1223,6 @@ export class WorkerRegistry {
     });
     const lineage = { ...lineageBase, displayId: live.displayId };
     agent.workerLineage = { runId: lineage.runId, rootRunId: runIds.rootRunId }; // for the workers it starts
-    // A sub-agent a run started is part of that run's work: every turn counts against the parent's `budget`, which can stop it. One started from code outside a run is only counted, when it settles.
-    const ofRun = this.parent.isBusy;
-    agent.budgetParent = ofRun ? this.parent : undefined;
 
     const abortController = new AbortController();
     const run = new WorkerRun(agent);
@@ -1327,7 +1315,6 @@ export class WorkerRegistry {
           result: finalResult,
           steps: live.steps(),
         });
-        if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
         // Cancelled after its run had ended, while the result was not yet recorded: it is still a cancelled task.
         cancelled = Boolean(active.cancelled) || abortController.signal.aborted;
         if (cancelled) {
@@ -1374,7 +1361,6 @@ export class WorkerRegistry {
           steps: live.steps(),
           ...(partialTiming ? { timing: partialTiming } : {}),
         });
-        if (!ofRun && this.parent.budget) chargeBudgetUsage(this.parent, metadata.usage);
         record = this.writeRecord(taskId, () =>
           cancelled
             ? store?.markCancelled(taskId, { error: message, ...(partialTiming ? { timing: partialTiming } : {}) })

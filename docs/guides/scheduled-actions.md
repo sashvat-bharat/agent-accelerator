@@ -93,7 +93,7 @@ telemetryBus.onEvent((e) => {
 - Several processes can share one home. The process that registered an action's `Agent` starts, delivers and recovers it. A process that does not own the `Agent` leaves the action alone. See [Scheduled action files](../scheduled-action-files.md).
 - `run(id)` is delivered when it finishes, and counts as late only when it replaces a missed run.
 - `update` cannot remove `repeatEvery`.
-- The only spending cap is `dynamicSubagents.scheduledActionBudget`, the cap of each run. The parent's `budget` is not inherited.
+- Scheduled runs are detached from the parent session and have no per-run scheduled budget cap.
 
 ## Tips
 

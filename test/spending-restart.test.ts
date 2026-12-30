@@ -66,8 +66,8 @@ describe("the chat cap after a restart", () => {
     await first.run("again");
     await first.close();
     const requests: string[] = [];
-    const after = lead(dir, model({ requests }), { ...dynamic, usageLimit: { maxTotalTokens: 2000 } });
-    await expect(after.workers.spawn({ name: "r", instructions: "Work.", task: "t" })).rejects.toThrow(/Usage limit reached/);
+    const after = lead(dir, model({ requests }), { ...dynamic, sessionBudget: { maxTotalTokens: 2000 } });
+    await expect(after.workers.spawn({ name: "r", instructions: "Work.", task: "t" })).rejects.toThrow(/Session budget reached/);
     expect(requests).toEqual([]);
   });
 
@@ -77,7 +77,7 @@ describe("the chat cap after a restart", () => {
     await before.run("delegate"); // two turns of the lead are spent; the helper never answers: the process 'dies'
     await sleep(20);
     const requests: string[] = [];
-    const after = lead(dir, model({ requests }), { subagents: [helper(model({ requests }))], usageLimit: { maxTotalTokens: 2000 } });
+    const after = lead(dir, model({ requests }), { subagents: [helper(model({ requests }))], sessionBudget: { maxTotalTokens: 2000 } });
     await after.waitForIdle();
     expect(requests).toEqual([]);
   });
@@ -88,7 +88,7 @@ describe("the chat cap after a restart", () => {
     const before = lead(dir, model(), { subagents: [helper(dies)] }, false);
     await before.run("delegate"); // the lead spends 2000, the helper 1000 on its first turn and then hangs
     await sleep(30);
-    const after = lead(dir, model(), { ...dynamic, usageLimit: { maxTotalTokens: 2500 }, resume: "explicit" });
+    const after = lead(dir, model(), { ...dynamic, sessionBudget: { maxTotalTokens: 2500 }, resume: "explicit" });
     await expect(after.workers.spawn({ name: "r", instructions: "Work.", task: "t" })).rejects.toThrow(/3000 of 2500 tokens/);
   });
 });

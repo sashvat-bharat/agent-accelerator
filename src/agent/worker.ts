@@ -262,8 +262,7 @@ export const DEFAULT_MAX_DEPTH: number = Infinity;
  * `persistent` makes a multi-turn worker that keeps its history (saved under `persistent.dir` when given, and
  * continued by `resume()` after a crash, never automatically). A persistent worker with levels left below it
  * (`maxDepth` of the parent, minus one for itself) gets its own `subagents` tool; its children can only be granted
- * the tools it was granted. One-shot workers never spawn. `dynamicSubagents.workerBudget` becomes each chat worker's own
- * per-run `budget` (and is passed to its children).
+ * the tools it was granted. One-shot workers never spawn.
  */
 export function buildDynamicWorkerConfig(
   parent: Agent,
@@ -292,11 +291,6 @@ export function buildDynamicWorkerConfig(
     thinking: parent.dynamicSubagents?.thinking ?? connection.level ?? parent.thinkingConfig?.level,
     sessionId: worker.sessionId,
     tools: worker.tools,
-    // A chat worker (persistent) is capped by `workerBudget`; a one-shot scheduled run only by `scheduledActionBudget`.
-    ...(() => {
-      const cap = worker.persistent ? dyn?.workerBudget : dyn?.scheduledActionBudget;
-      return cap ? { budget: { ...cap } } : {};
-    })(),
     stateless: !worker.persistent,
     ...(worker.persistent?.dir
       ? {
@@ -315,7 +309,6 @@ export function buildDynamicWorkerConfig(
             ...(dyn?.maxSpawn !== undefined ? { maxSpawn: dyn.maxSpawn } : {}),
             ...(dyn?.thinking ? { thinking: dyn.thinking } : {}),
             tools: worker.tools,
-            ...(dyn?.workerBudget ? { workerBudget: dyn.workerBudget } : {}),
             maxDepth: levelsBelow,
           },
         }
