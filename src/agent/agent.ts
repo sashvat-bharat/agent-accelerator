@@ -7,7 +7,6 @@ import type {
   ToolChoiceOption,
   RetryPolicyConfig,
   Budget,
-  BudgetState,
   InterruptedRun,
   BackgroundWakeHandler,
   BackgroundWakeInfo,
@@ -91,8 +90,8 @@ import {
   type SteerEntry,
 } from "./loop.ts";
 import { isRetryableRun, readRetryAfterMs, sleep } from "../utils/retry.ts";
-import { createSessionId, nowMs, newRunId, previewPrompt, createTrackingId } from "../utils/session.ts";
-import { chargeBudgetUsage, checkBudget, subscribeToSubAgentForSessions, type SubAgentTrace } from "./delegation.ts";
+import { createSessionId, newRunId, previewPrompt, createTrackingId } from "../utils/session.ts";
+import { subscribeToSubAgentForSessions, type SubAgentTrace } from "./delegation.ts";
 import { reportImageCallsTo, type ImagePriceSource } from "../image/spend.ts";
 import {
   addImageCall,
@@ -245,12 +244,6 @@ export class Agent {
   private fixedList: Array<{ name: string; worker: Agent }> = [];
   /** The hooks of this agent (`AgentConfig.hooks`), checked at construction; workers inherit them. */
   readonly hooks?: AgentHooks;
-  /** Opt-in per-run budget (tokens / cost / duration / sub-agent count), enforced by the loop. */
-  readonly budget?: Budget;
-  /** The agent whose sub-agent this is: every turn here is also charged to and checked against its `budget`. @internal */
-  budgetParent?: Agent;
-  /** Live counters behind {@link Agent.budget}; reset at the start of every run. */
-  budgetState?: BudgetState;
   /** Google chain-TTL tier (`free` 23h default / `paid` 54d). */
   readonly googleTier?: "free" | "paid";
   /** Per-call defaults forwarded to providers; per-run options override them. */
@@ -588,7 +581,6 @@ export class Agent {
     this.onFailure = config.onFailure === "rollback" || config.onFailure === "keep" ? config.onFailure : "auto";
     this.forkConfig = { ...config };
     this.captureRaw = config.captureRaw;
-    this.budget = config.budget ? { ...config.budget } : undefined;
     this.hooks = resolveHooks(config.hooks);
     if (config.telemetry?.persist) persistTelemetry(this.home);
     this.googleTier = config.googleTier === "paid" || config.googleTier === "free" ? config.googleTier : undefined;
@@ -972,12 +964,11 @@ export class Agent {
     return node;
   }
 
-  // Records one picture call of THIS agent: into its image totals, the chat-wide cap and the run budget (saved by the next persist); in: the image tool's report, out: imageUsage, chat, budgetState.
+  // Records one picture call of THIS agent: into its image totals and the session budget (saved by the next persist); in: the image tool's report, out: imageUsage, chat.
   private recordImageCall(name: string, model: string, usage: TokenUsage, source: ImagePriceSource | undefined): void {
     addImageCall(this.imageNode(name, model).totals, usage, source);
     const microUSD = Math.round((usage.cost?.totalCost ?? 0) * 1_000_000);
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), microUSD);
-    this.chargeBudgets(usage);
   }
 
   /** What this agent's `imageTool`s spent, one usage node per tool (status "fixed", role "image"), unused tools included. @internal */
@@ -1805,44 +1796,21 @@ export class Agent {
     });
   }
 
-  /** Budgets are per run: counters restart whenever a new run begins. */
+  // Initializes the session budget starting point before a run begins.
   private resetBudgetState(): void {
-    // A wake turn reads answers of work already counted, and sub-agents still out keep what was spent so far counted:
-    // the budget covers one piece of work. A new prompt sent meanwhile restarts only the clock.
-    const counted = this.budgetState;
-    if (counted && (this.startingWakeRun || this.awaitsSubagents())) {
-      if (!this.startingWakeRun) counted.startedAtMs = nowMs();
-      return;
-    }
     this.beginChat();
-    if (this.budget) this.budgetState = { spawned: 0, totalTokens: 0, totalCostUsd: 0, startedAtMs: nowMs() };
   }
 
-  /** Loop hook: charge `usage` (when given) and throw `BudgetExceededError` once any cap is passed (stopping active session workers immediately on sessionBudget). */
-  private enforceBudget(usage?: TokenUsage): void {
-    if (this.chat) {
-      try {
-        this.chat.check();
-      } catch (err) {
-        // Stop any running background workers in this session immediately so nothing keeps spending past the cap.
-        this.cancelSubagents();
-        throw err;
-      }
+  /** Loop hook: throw `BudgetExceededError` once `sessionBudget` is reached, stopping active session workers immediately. */
+  private enforceBudget(_usage?: TokenUsage): void {
+    if (!this.chat) return;
+    try {
+      this.chat.check();
+    } catch (err) {
+      // Stop any running background workers in this session immediately so nothing keeps spending past the cap.
+      this.cancelSubagents();
+      throw err;
     }
-    if (usage) this.chargeBudgets(usage);
-    this.checkBudgets();
-  }
-
-  // Charges this agent's `budget` and that of every agent above it; in: its own turns, pictures and sub-agents' results, out: budgetState.
-  private chargeBudgets(usage: TokenUsage): void {
-    if (this.budget) chargeBudgetUsage(this, usage);
-    this.budgetParent?.chargeBudgets(usage);
-  }
-
-  // Throws when the `budget` of this agent, or of one above it, is spent; in: enforceBudget, out: nothing or a BudgetExceededError.
-  private checkBudgets(): void {
-    this.budgetParent?.checkBudgets();
-    if (this.budget) checkBudget(this.budget, this.budgetState);
   }
 
   // The settings `buildProviderOptions` reads, as one object; in: both run starters, out: options.ts.
@@ -1931,9 +1899,7 @@ export class Agent {
         ...this.backgroundLauncher(runOptions?.sessionId || this.sessionId),
         onFailure: this.onFailure,
         ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
-        ...(this.budget || this.chat || this.budgetParent
-          ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) }
-          : {}),
+        ...(this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
         onProgress: () => this.persistNow(),
         onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
         workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),
@@ -2243,9 +2209,7 @@ export class Agent {
       ...this.backgroundLauncher(options?.sessionId || this.sessionId),
       onFailure: this.onFailure,
       ...(this.captureRaw !== undefined ? { captureRaw: this.captureRaw } : {}),
-      ...(this.budget || this.chat || this.budgetParent
-        ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) }
-        : {}),
+      ...(this.chat ? { enforceBudget: (u?: TokenUsage) => this.enforceBudget(u) } : {}),
       onProgress: () => this.persistNow(),
       onTurnTiming: (t: TurnTimingTrace) => this.recordTurnTiming(mark, t),
       workTiming: (run: RunTimingTrace) => this.workFor(mark, run, steerInbox),

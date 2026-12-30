@@ -168,13 +168,6 @@ describe("imageTool: the pictures are the agent's spending", () => {
     expect(agent.usageReport().workers[0]!.cost.totalUsd).toBeCloseTo(0.25, 6);
   });
 
-  it("counts toward the run budget the same way", async () => {
-    const calls: any[] = [];
-    const agent = twoInOneTurn(calls, { budget: { maxCostUsd: 0.2 } });
-    expect(await agent.run("draw two").catch((e: unknown) => e)).toBeInstanceOf(BudgetExceededError);
-    expect(calls).toHaveLength(1);
-  });
-
   it("reports paid usage even when generateImage throws after billing (defaults.budget)", async () => {
     const calls: any[] = [];
     const make = imageTool({

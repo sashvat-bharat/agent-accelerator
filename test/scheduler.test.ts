@@ -855,10 +855,9 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
   });
 
   // A parent whose scheduled runs use `extra` (budget / workerBudget / scheduledActionBudget); the pool and worker model are the harness defaults.
-  type Cap = { maxCostUsd?: number; maxTotalTokens?: number };
-  const withBudgets = (h: Harness, fn: typeof fetch, extra: { budget?: AgentConfig["budget"]; workerBudget?: Cap; scheduledActionBudget?: Cap }) =>
+  const withBudgets = (h: Harness, fn: typeof fetch, extra: { sessionBudget?: AgentConfig["sessionBudget"] }) =>
     h.agent(fn, {
-      ...(extra.budget ? { budget: extra.budget } : {}),
+      ...(extra.sessionBudget ? { sessionBudget: extra.sessionBudget } : {}),
       dynamicSubagents: {
         enabled: false,
         model: "groq/test-model",
@@ -873,9 +872,9 @@ describe("scheduler lifecycle (fake clock, manual ticks)", () => {
     return fs.readFileSync(path.join(h.home, "scheduled", readDeliveries(h.home)[0]!.file), "utf8");
   };
 
-  it("scheduled runs have no separate scheduledActionBudget and never borrow the agent's budget", async () => {
+  it("scheduled runs never borrow the parent's sessionBudget", async () => {
     const h = harness();
-    createScheduledAction(withBudgets(h, mockFetch(() => chatReply("fine")).fn, { budget: { maxTotalTokens: 1, maxCostUsd: 0.0000001 } }), input());
+    createScheduledAction(withBudgets(h, mockFetch(() => chatReply("fine")).fn, { sessionBudget: { maxTotalTokens: 1, maxCostUsd: 0.0000001 } }), input());
     const text = await runText(h);
     expect(text).toContain("status: ok");
     expect(text).toContain("fine");

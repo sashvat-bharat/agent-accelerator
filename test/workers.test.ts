@@ -7,7 +7,6 @@ import { Agent, tool, ValidationError, ConfigError, createGenericModelSpec } fro
 import { sessionDirFor } from "../src/session/store.ts";
 import { BackgroundTaskStore } from "../src/session/background.ts";
 import { buildDynamicWorkerConfig, buildSubAgentConfig } from "../src/agent/worker.ts";
-import { reserveSpawn } from "../src/agent/delegation.ts";
 import { executeToolCalls } from "../src/tools/executor.ts";
 import { sseFrame } from "./helpers.ts";
 
@@ -239,9 +238,9 @@ describe("worker registry: spawn, message, close, list", () => {
   });
 });
 
-describe("worker registry: maxTotalSubagents", () => {
-  it("does not count a spawn whose worker could not be made", async () => {
-    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 1 } });
+describe("worker registry: spawn failure handling", () => {
+  it("does not leave a dangling entry when building the worker fails", async () => {
+    const parent = mk(undefined, echo);
     const build = spyOn(Object.getPrototypeOf(parent.workers), "build").mockImplementationOnce(async () => {
       throw new Error("no worker today");
     });
@@ -253,15 +252,6 @@ describe("worker registry: maxTotalSubagents", () => {
     } finally {
       build.mockRestore();
     }
-  });
-
-  it("does not count a spawn refused for another budget", async () => {
-    const parent = mk(undefined, echo, { budget: { maxTotalSubagents: 2, maxTotalTokens: 10 } });
-    const state = reserveSpawn(parent, 0); // the parent's budget counters
-    state.totalTokens = 20;
-    const refused = await parent.workers.spawn(spec).then(() => undefined, (e: Error) => e);
-    expect(refused?.name).toBe("BudgetExceededError");
-    expect(state.spawned).toBe(0);
   });
 });
 
@@ -621,12 +611,11 @@ describe("workers that start workers (maxDepth)", () => {
   });
 });
 
-describe("dynamic workers do not carry per-worker budgets", () => {
-  it("workers do not borrow a parent run budget or carry separate workerBudget/scheduledActionBudget caps", async () => {
-    const parent = mk(undefined, echo, { budget: { maxTotalTokens: 1, maxCostUsd: 0.0000001 }, dynamicSubagents: { model: "groq/w" } });
+describe("dynamic workers share sessionBudget only", () => {
+  it("workers inherit the parent's sessionBudget and carry no per-worker budget", async () => {
+    const parent = mk(undefined, echo, { sessionBudget: { maxTotalTokens: 100 }, dynamicSubagents: { model: "groq/w" } });
     const common = { name: "w", instructions: "", sessionId: "p1-sub-w", tools: {} };
-    expect(buildDynamicWorkerConfig(parent, common).budget).toBeUndefined();
-    expect(buildDynamicWorkerConfig(parent, { ...common, persistent: {} }).budget).toBeUndefined();
+    expect(buildDynamicWorkerConfig(parent, common).sessionBudget).toBeUndefined();
     const launch = await parent.workers.spawn(spec);
     expect((await parent.workers.wait(launch.id)).error).toBeUndefined();
   });

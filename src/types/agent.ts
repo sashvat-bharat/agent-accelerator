@@ -260,13 +260,6 @@ export interface AgentConfig {
    * URL, method and status only.
    */
   captureRaw?: false | "redacted" | true;
-  /**
-   * Opt-in budgets, enforced PER RUN (counters restart with every `run`/`stream`)
-   * and including sub-agent usage. Exceeding a cap throws `BudgetExceededError`
-   * with the partial usage attached. `maxCostUsd` counts only priced usage:
-   * models with unknown pricing contribute $0, never a guess.
-   */
-  budget?: Budget;
   /** Run + network limits. Turn/budget caps unlimited by default; network timeouts finite. */
   limits?: AgentRunLimits;
   /**

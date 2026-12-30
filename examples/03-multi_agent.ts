@@ -11,7 +11,7 @@ const agent = new Agent({
     "synthesize their findings once delivered.",
   model: MODEL,
   dynamicSubagents: { model: SUB_AGENT_MODEL, maxSpawn: 3 },
-  budget: { maxCostUsd: 5 },
+  sessionBudget: { maxCostUsd: 5 },
   onWake: (stream, info) => {
     console.log(`\n\n[wake: ${info.workerName} (${info.status})]`);
     void (async () => {
