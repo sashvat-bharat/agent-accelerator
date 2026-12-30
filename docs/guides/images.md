@@ -124,7 +124,7 @@ const designer = new Agent({
 - The spend belongs to the agent that ran the tool, even when one tool object is given to several agents. It is a worker line (`role: "image"`) in `agent.usageReport()` and in its total, and it is saved with the session.
 - Pictures count toward the agent's `sessionBudget` and `budget`. Once a cap is reached, the next picture is refused before it is requested, and the run ends with `BudgetExceededError` before its next model turn.
 - `maxImages` counts the pictures of this tool object in this process and starts again after a restart. For a cap that survives a restart, use `sessionBudget`.
-- A worker's pictures count toward its own `budget` (for example `workerBudget`) and the shared `sessionBudget`, not toward the parent's per-run `budget`.
+- A worker's pictures count toward the shared `sessionBudget`.
 
 ## Cost
 

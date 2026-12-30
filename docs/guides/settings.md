@@ -39,7 +39,7 @@ All are optional, written in snake_case. A whole object is replaced, never merge
 
 | Key | Value |
 |---|---|
-| `usage_limit`, `scheduled_action_budget` | `{ max_cost_usd?, max_total_tokens? }`. Numbers above 0, at least one. The same caps as the Agent options `sessionBudget` and `dynamicSubagents.scheduledActionBudget`. |
+| `usage_limit`, `scheduled_action_budget` | `{ max_cost_usd?, max_total_tokens? }`. Numbers above 0, at least one. `usage_limit` sets the default for `sessionBudget` (`scheduled_action_budget` is kept for config-file compatibility). |
 | `concurrency` | `{ max_requests?, per_provider?: { google: 4 } }`. Whole numbers of 1 or more. Provider names are read in any case, and `gemini` as `google`. See [Limits and retries](limits-and-retries.md#limit-calls-that-run-at-once). |
 | `catalog_refresh` | `"on"` or `"off"`. Whether the model catalog refreshes itself. |
 | `catalog_cache_dir`, `models_dev_sha256` | The catalog cache folder, and a 64-character hex checksum that pins the download. |

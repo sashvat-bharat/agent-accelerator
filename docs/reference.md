@@ -54,8 +54,8 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 | `model` | The worker model. |
 | `maxSpawn` | Workers open at once. No limit by default. A number of 1 or more is a cap. |
 | `maxDepth` | Levels of workers below the agent. No limit by default. A whole number of 1 or more is a cap. |
-| `workerBudget` | `{ maxCostUsd?, maxTotalTokens? }`. The cap of each chat worker's run. None by default. |
-| `scheduledActionBudget` | The same shape. The cap of each scheduled run. None by default. |
+| `workerBudget` | *(Removed in 1.9.1; use `sessionBudget`.)* |
+| `scheduledActionBudget` | *(Removed in 1.9.1.)* |
 | `thinking` | The workers' reasoning level. Without it, the agent's own level. |
 | `tools` | The pool of tools workers may be granted. |
 | `workerTimeoutMs` | Scheduled actions only: the longest a run may take. No limit by default. `0` and `Infinity` mean none. |

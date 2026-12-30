@@ -9,11 +9,11 @@ const settings = (values: Record<string, unknown> = {}) =>
 
 const mk = (extra: Record<string, unknown> = {}) =>
   new Agent({ model: "groq/p", apiKey: "k", baseUrl: "https://x/v1", ...extra });
-const withSched = (sched?: object, extra: Record<string, unknown> = {}) =>
-  mk({ dynamicSubagents: { model: "groq/w", ...(sched ? { scheduledActionBudget: sched } : {}) }, ...extra });
+const withDyn = (extra: Record<string, unknown> = {}) =>
+  mk({ dynamicSubagents: { model: "groq/w" }, ...extra });
 
 describe("sessionBudget from the settings", () => {
-  it("no cap anywhere: no chat total", () => {
+  it("no cap anywhere: no session total", () => {
     expect(mk().chat).toBeUndefined();
   });
 
@@ -31,31 +31,20 @@ describe("sessionBudget from the settings", () => {
   it("a new setConfigs replaces the earlier one", () => {
     settings({ usage_limit: { max_cost_usd: 2 } });
     expect(mk().chat?.limit).toEqual({ maxCostUsd: 2 });
-    settings({ scheduled_action_budget: { max_cost_usd: 1 } });
+    settings({});
     expect(mk().chat).toBeUndefined();
   });
 });
 
-describe("scheduledActionBudget from the settings", () => {
-  it("follows the same precedence and only exists for an agent that has dynamicSubagents", () => {
-    expect(withSched().dynamicSubagents?.scheduledActionBudget).toBeUndefined();
-    settings({ scheduled_action_budget: { max_cost_usd: 0.5, max_total_tokens: 9000 } });
-    expect(withSched().dynamicSubagents?.scheduledActionBudget).toEqual({ maxCostUsd: 0.5, maxTotalTokens: 9000 });
-    expect(withSched({ maxCostUsd: 3 }).dynamicSubagents?.scheduledActionBudget).toEqual({ maxCostUsd: 3, maxTotalTokens: 9000 });
-    expect(mk().dynamicSubagents).toBeUndefined();
-  });
-});
-
 describe("workers the SDK builds never take the settings", () => {
-  it("a scheduled run or chat worker gets neither a chat cap nor a default scheduled cap", () => {
-    settings({ usage_limit: { max_cost_usd: 1, max_total_tokens: 100 }, scheduled_action_budget: { max_cost_usd: 1 } });
-    const parent = withSched(undefined);
+  it("a scheduled run or chat worker never creates its own sessionBudget from settings", () => {
+    settings({ usage_limit: { max_cost_usd: 1, max_total_tokens: 100 } });
+    const parent = withDyn();
     expect(parent.chat?.limit).toEqual({ maxCostUsd: 1, maxTotalTokens: 100 }); // the agent you built does
     const common = { name: "w", instructions: "", sessionId: "s", tools: {} };
     const oneShot = new Agent(buildDynamicWorkerConfig(parent, common));
     const persistent = new Agent(buildDynamicWorkerConfig(parent, { ...common, persistent: {} }));
-    expect(oneShot.chat).toBeUndefined(); // a scheduled run is outside the chat
+    expect(oneShot.chat).toBeUndefined(); // a scheduled run is outside the session
     expect(persistent.chat).toBeUndefined(); // a chat worker is handed its parent's total by the registry, never a new one
-    expect(oneShot.budget).toEqual({ maxCostUsd: 1 }); // its cap is the parent's scheduledActionBudget (which took the setting)
   });
 });
