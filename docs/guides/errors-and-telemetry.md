@@ -16,7 +16,7 @@ import {
 
 const agent = new Agent({
   model: "google/gemini-4-hydrogen",
-  budget: { maxCostUsd: 0.01 },
+  sessionBudget: { maxCostUsd: 0.01 },
 });
 
 try {

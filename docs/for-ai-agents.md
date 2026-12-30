@@ -56,7 +56,7 @@ const agent = new Agent({
   tools: { search_docs },
   maxTurns: 8,
   limits: { deadlineMs: 120_000 },
-  budget: { maxCostUsd: 0.25 },
+  sessionBudget: { maxCostUsd: 0.25 },
   fileAccess: { roots: [process.cwd()] },
 });
 

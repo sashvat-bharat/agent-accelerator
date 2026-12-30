@@ -63,7 +63,7 @@ describe("per-session telemetry files", () => {
     emit("tool.call_started", "p1");
     const parentDir = sessionDirFor(path.join(home, "sessions"), "p1");
     const workerDir = path.join(parentDir, "workers", workerSession);
-    expect(read(path.join(workerDir, "telemetry.ndjson"))).toEqual(["tool.call_failed"]);
+    expect(read(path.join(workerDir, "telemetry.ndjson"))).toEqual(["model.pricing_missing", "tool.call_failed"]);
     expect(read(path.join(parentDir, "telemetry.ndjson"))).toEqual(["tool.call_started"]);
   });
 

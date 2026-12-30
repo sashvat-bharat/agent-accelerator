@@ -125,7 +125,7 @@ const recent_news = tool({
 
 const lead = new Agent({
   model: "google/gemini-4-hydrogen",
-  budget: { maxTotalSubagents: 8, maxCostUsd: 0.5 }, // per run, workers included
+  sessionBudget: { maxCostUsd: 0.5 }, // for the whole session, workers included
   dynamicSubagents: {
     model: "google/gemini-4-hydrogen",
     maxSpawn: 3, // workers open at once. No limit by default.

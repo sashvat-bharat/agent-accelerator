@@ -20,12 +20,10 @@ const agent = new Agent({
     firstByteTimeoutMs: 30_000, // streaming (default 120 s)
     streamIdleTimeoutMs: 60_000, // streaming (default 300 s)
   },
-  budget: {
+  sessionBudget: {
     maxCostUsd: 0.5,
     maxTotalTokens: 300_000,
-    maxDurationMs: 180_000,
-    maxTotalSubagents: 8,
-  }, // per run, workers included
+  }, // for the whole session, workers included
   retry: { maxRetries: 2, baseDelayMs: 250, maxDelayMs: 5_000, budgetMs: 30_000 },
   runRetries: 3, // a run that failed for a transient reason is tried again
   onFailure: "auto",
