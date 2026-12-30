@@ -370,10 +370,12 @@ export class Agent {
   private readonly imageUsage = new Map<string, UsageNode>();
   /** The spending of this agent's fixed workers as a usage tree, for the snapshot and the journal; an own property so a `{ ...agent }` copy keeps it. @internal */
   readonly fixedUsage: () => UsageNode[] = () => this.fixedUsageNodes();
-  /** The chat-wide spending cap this agent counts into and checks against: its own (`usageLimit`) or the root's, handed down to workers. @internal */
+  /** The session-wide spending cap this agent counts into and checks against: its own (`sessionBudget`) or the root's, handed down to workers. @internal */
   chat?: UsageLimit;
-  /** True for the agent that created `chat` from its own `usageLimit` (the root of the chat). */
+  /** True for the agent that created `chat` from its own `sessionBudget` (the root of the session). */
   private ownsChat = false;
+  /** Models for which `model.pricing_missing` has already been warned on this agent. */
+  private readonly warnedMissingPricing = new Set<string>();
   private scheduledActions?: ScheduledActions;
   /** Submissions by `requestId` (insertion order, oldest dropped past the cap): the first call's promise and a preview of its prompt. */
   private readonly submissions = new Map<string, { promise: Promise<AgentResponse>; prompt: string }>();
@@ -404,11 +406,11 @@ export class Agent {
     this.prompts = resolvePrompts(config.prompts);
     // Workers and scheduled runs the SDK builds never take developer defaults (the spending-cap settings).
     const takesDefaults = !isWorkerConfig(config);
-    if (config.usageLimit !== undefined) {
-      const problem = checkUsageLimitConfig(config.usageLimit);
-      if (problem) throw new ConfigError(`[Agent Accelerator] Invalid usageLimit: ${problem}.`);
+    if (config.sessionBudget !== undefined) {
+      const problem = checkUsageLimitConfig(config.sessionBudget);
+      if (problem) throw new ConfigError(`[Agent Accelerator] Invalid sessionBudget: ${problem}.`);
     }
-    const chatCap = mergeCap("usageLimit", config.usageLimit, takesDefaults);
+    const chatCap = mergeCap("sessionBudget", config.sessionBudget, takesDefaults);
     if (chatCap) {
       this.chat = new UsageLimit(chatCap);
       this.ownsChat = true;
@@ -916,9 +918,38 @@ export class Agent {
     if (this.ownsChat) this.chat?.restart(); // a restored session changes the starting point of the chat total
   }
 
+  /** Current session-wide spending cap, if any. */
+  get sessionBudget(): Pick<Budget, "maxCostUsd" | "maxTotalTokens"> | undefined {
+    return this.chat?.limit;
+  }
+
+  /** Sets or updates the live session budget immediately for this agent and all workers sharing it. */
+  setSessionBudget(limit: Pick<Budget, "maxCostUsd" | "maxTotalTokens">): void {
+    const problem = checkUsageLimitConfig(limit);
+    if (problem) throw new ConfigError(`[Agent Accelerator] Invalid sessionBudget: ${problem}.`);
+    if (this.chat) {
+      this.chat.setLimit(limit);
+      return;
+    }
+    this.chat = new UsageLimit(limit);
+    this.ownsChat = true;
+    this.beginChat();
+  }
+
   // Records one model call of THIS agent (priced per turn, with the service tier); in: the loop's onTurnUsage, out: this.usageTotals (saved by the next persist).
   private recordTurnUsage(usage: TokenUsage, spec: Parameters<typeof priceUsage>[1]): void {
     const priced = priceUsage(usage, spec, this.serviceTier ? { serviceTier: this.serviceTier } : undefined);
+    if (!priced) {
+      const key = modelName(this.modelStringOrSpec);
+      if (!this.warnedMissingPricing.has(key)) {
+        this.warnedMissingPricing.add(key);
+        telemetryBus.emitWarning(
+          "model.pricing_missing",
+          `[Agent Accelerator] No pricing found for model "${key}"; cost cannot be calculated for this turn (tokens are still counted).`,
+          { model: key, sessionId: this.sessionId }
+        );
+      }
+    }
     addTurn(this.usageTotals, usage, priced);
     this.chat?.add((usage.inputTokens || 0) + (usage.outputTokens || 0), priced?.breakdown.totalMicroUSD ?? 0);
   }
@@ -945,7 +976,7 @@ export class Agent {
     foldOldNodes(this.copiedWorkers, MAX_COPIED_WORKER_NODES);
   }
 
-  // This agent's copy of an `imageTool`: it refuses a picture once `usageLimit` or `budget` is spent, and registers where the call reports what it spent (the shared tool object is never changed); in: the constructor, out: this.tools.
+  // This agent's copy of an `imageTool`: it refuses a picture once `sessionBudget` or `budget` is spent, and registers where the call reports what it spent (the shared tool object is never changed); in: the constructor, out: this.tools.
   private countedImageTool(name: string, def: ToolDefinition): ToolDefinition {
     const model = def.imageSpend?.model ?? "unknown";
     return {
@@ -1814,9 +1845,17 @@ export class Agent {
     if (this.budget) this.budgetState = { spawned: 0, totalTokens: 0, totalCostUsd: 0, startedAtMs: nowMs() };
   }
 
-  /** Loop hook: charge `usage` (when given) and throw `BudgetExceededError` once any cap is passed. */
+  /** Loop hook: charge `usage` (when given) and throw `BudgetExceededError` once any cap is passed (stopping active session workers immediately on sessionBudget). */
   private enforceBudget(usage?: TokenUsage): void {
-    this.chat?.check(); // the chat-wide cap: before every turn and right after each one
+    if (this.chat) {
+      try {
+        this.chat.check();
+      } catch (err) {
+        // Stop any running background workers in this session immediately so nothing keeps spending past the cap.
+        this.cancelSubagents();
+        throw err;
+      }
+    }
     if (usage) this.chargeBudgets(usage);
     this.checkBudgets();
   }

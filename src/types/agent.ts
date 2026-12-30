@@ -270,14 +270,14 @@ export interface AgentConfig {
   /** Run + network limits. Turn/budget caps unlimited by default; network timeouts finite. */
   limits?: AgentRunLimits;
   /**
-   * A spending cap for the WHOLE chat, for its whole life: what the agent, all its workers (the `subagents` tool,
-   * `agent.workers` at any depth, fixed `subagents`) and their model calls cost, added up. It survives restarts: a
-   * persisted agent starts from what its saved sessions already spent. Once the total reaches `maxCostUsd` or
-   * `maxTotalTokens`, the next model call anywhere in the chat throws a `BudgetExceededError` ("Usage limit reached").
-   * Unlike `budget` (per run) it never resets. Scheduled actions are separate and never count. Models with unknown
-   * pricing add tokens but $0 to the cost. Unset = no cap.
+   * A spending cap for the WHOLE session, for its whole life: what the agent, all its workers (the `subagents` tool,
+   * `agent.workers` at any depth, fixed `subagents`) and their model calls cost, added up in exact integer micro-USD.
+   * Survives restarts: a persisted agent starts from what its saved sessions already spent. Once the total reaches
+   * `maxCostUsd` or `maxTotalTokens`, running workers are stopped immediately and the next model call throws
+   * `BudgetExceededError` ("Session budget reached"). Raise it with `agent.setSessionBudget(...)` to resume cleanly.
+   * Scheduled actions are separate and never count. Models with unknown pricing add tokens and emit a one-time warning.
    */
-  usageLimit?: Pick<Budget, "maxCostUsd" | "maxTotalTokens">;
+  sessionBudget?: Pick<Budget, "maxCostUsd" | "maxTotalTokens">;
   /**
    * Replaces single prompts the SDK puts in front of the model (the reasoning directive, tool refusals, the worker
    * headers, the tool manuals ...). Every prompt you leave out keeps its default; see `DEFAULT_PROMPTS` for the names, the
@@ -409,7 +409,7 @@ export interface DynamicSubagentsConfig {
   workerBudget?: Pick<Budget, "maxCostUsd" | "maxTotalTokens">;
   /**
    * Spending cap of EACH scheduled-action run, set as that run's own per-run `budget` (attempts included: a retry is part
-   * of the same run). Scheduled actions are detached from the chat, so neither `workerBudget` nor `usageLimit` applies to
+   * of the same run). Scheduled actions are detached from the session, so neither `workerBudget` nor `sessionBudget` applies to
    * them. Exceeding it records a failed run. Default: unlimited. Models with unknown pricing count $0 toward
    * `maxCostUsd`.
    */

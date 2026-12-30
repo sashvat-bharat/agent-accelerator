@@ -10,11 +10,13 @@ import type { UsageLimitConfig } from "./usage-limit.ts";
 
 /** The cap an Agent uses: its own value, field by field over the setting; undefined when nothing sets one. `withDefaults: false` ignores the settings (SDK-built workers). */
 export function mergeCap(
-  name: "usageLimit" | "scheduledActionBudget",
+  name: "sessionBudget" | "scheduledActionBudget",
   own: UsageLimitConfig | undefined,
   withDefaults: boolean
 ): UsageLimitConfig | undefined {
-  const base = withDefaults ? capSetting(name === "usageLimit" ? "usage_limit" : "scheduled_action_budget") : undefined;
+  const base = withDefaults
+    ? capSetting(name === "sessionBudget" ? "usage_limit" : "scheduled_action_budget")
+    : undefined;
   const maxCostUsd = own?.maxCostUsd ?? base?.maxCostUsd;
   const maxTotalTokens = own?.maxTotalTokens ?? base?.maxTotalTokens;
   if (maxCostUsd === undefined && maxTotalTokens === undefined) return undefined;

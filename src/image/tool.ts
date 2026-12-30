@@ -2,7 +2,7 @@
  * `imageTool`: the image function as a normal tool, so a text agent can make pictures. The developer fixes the image model,
  * the defaults, which options the LLM may set (`allow`) and a cap on pictures; the tool checks the setup at creation, saves
  * every picture under `dir` (default `<home>/images`) and tells the model the file paths. Each call's spending goes to the
- * Agent that runs it (`spend.ts`): it counts toward that agent's `usageLimit` and `budget`, is saved with its session and is
+ * Agent that runs it (`spend.ts`): it counts toward that agent's `sessionBudget` and `budget`, is saved with its session and is
  * listed by `agent.usageReport()` as an `image` line. With `show: true` the model also SEES the pictures (Google agents only).
  */
 import * as fs from "node:fs";
@@ -38,7 +38,7 @@ export interface ImageToolOptions {
   defaults?: Omit<ImageOptions, "model" | "prompt" | "images" | "continueFrom" | "signal" | "n">;
   /** Which options the LLM may set besides the prompt. Default: none. */
   allow?: ImageToolOption[];
-  /** At most this many pictures over the life of this tool object (in this process); later calls fail with a message to the model. Default 8. For a cap that survives a restart, use the agent's `usageLimit` or `budget`. */
+  /** At most this many pictures over the life of this tool object (in this process); later calls fail with a message to the model. Default 8. For a cap that survives a restart, use the agent's `sessionBudget` or `budget`. */
   maxImages?: number;
   /** Also show the pictures to the model (Google agents see them; other providers get the text only with one warning). Default false. */
   show?: boolean;

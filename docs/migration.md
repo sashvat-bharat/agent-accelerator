@@ -2,6 +2,17 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.9.1
+
+1.9.1 replaces `AgentConfig.usageLimit` with the single live `sessionBudget` option, stops running session workers immediately when the cap is reached, and warns once per model when pricing is missing.
+
+Breaking changes:
+
+- Renamed `AgentConfig.usageLimit` to `AgentConfig.sessionBudget` (the `BudgetExceededError` message now starts with `Session budget reached`, and `context.limit` is `"sessionBudget"`).
+- Added `agent.sessionBudget` and `agent.setSessionBudget(limit)` so raising the budget unblocks a stopped session immediately for the agent and all workers sharing it.
+- Exceeding `sessionBudget` cancels running background workers in that session immediately.
+- Added the `model.pricing_missing` warning event (emitted once per model per agent when a turn has no provider-reported cost and no catalog price).
+
 ## Upgrading to 1.9.0
 
 1.9.0 makes sub-agents always start with a clean blank context (system prompt + task only) and fixes crash recovery for nested dynamic workers.

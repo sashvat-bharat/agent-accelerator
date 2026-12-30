@@ -54,7 +54,7 @@ Every cap below is off by default, so a run never stops because of a limit you d
 | `limits.maxToolCallsPerRun` | Tool calls in one run. |
 | `limits.maxTotalTokens` | Tokens in one run, its workers' included. Checked after every model call and every tool batch, so workers that pass it stop the run before another model call. |
 | `budget` | One piece of work of this agent: a run, the sub-agents it starts and the turns that read their answers. |
-| `usageLimit` | The whole chat for its whole life, workers included. |
+| `sessionBudget` | The whole session for its whole life, workers included. |
 | `dynamicSubagents.workerBudget` | The run of each chat worker (a spawn or a message). |
 | `dynamicSubagents.scheduledActionBudget` | The run of each scheduled action, retries included. |
 | `dynamicSubagents.maxSpawn` | Workers open at the same time. |
@@ -63,18 +63,18 @@ Every cap below is off by default, so a run never stops because of a limit you d
 
 **`budget` and background sub-agents.** A sub-agent a run started is checked against the `budget` after each of its turns, at any depth. A prompt sent while it is still out joins the same count: only `maxDurationMs` starts again for that prompt. The counters start afresh with the next run after everything has settled. One you start from code, outside a run, is counted when it settles and is not stopped by the `budget`: cap it with `workerBudget`.
 
-Unlimited also means unbounded cost and memory if a model keeps starting workers. For unattended runs, set `usageLimit`, `workerBudget`, `scheduledActionBudget`, `maxSpawn` or `maxDepth`.
+Unlimited also means unbounded cost and memory if a model keeps starting workers. For unattended runs, set `sessionBudget`, `workerBudget`, `scheduledActionBudget`, `maxSpawn` or `maxDepth`.
 
 The only other default cap is the buffer of waiting messages: `midSession.maxQueued` and `maxSteers` (20 each). It protects memory and you can raise it.
 
-### Cap a whole chat with `usageLimit`
+### Cap a whole session with `sessionBudget`
 
-`usageLimit: { maxCostUsd?, maxTotalTokens? }` is the spending cap of a chat. It adds up every model call of the agent and of all its workers (the `subagents` tool, `agent.workers` at any depth, fixed `subagents`), and every picture their `imageTool`s make, and it never resets. Use it for "this conversation may cost at most $5".
+`sessionBudget: { maxCostUsd?, maxTotalTokens? }` is the spending cap of a session. It adds up every model call of the agent and of all its workers (the `subagents` tool, `agent.workers` at any depth, fixed `subagents`), and every picture their `imageTool`s make, in exact integer micro-USD, and it never resets. Exceeding it stops running workers immediately and throws `BudgetExceededError` ("Session budget reached"). Call `agent.setSessionBudget(...)` to raise the limit and resume cleanly.
 
 - When the total reaches a cap, the next model call anywhere in the chat throws `BudgetExceededError` ("Usage limit reached"). A worker asked to run after that answers with the same message and never reaches the provider.
 - A saved chat starts from what its saved sessions already spent, pictures and the copies of fixed workers included. Continue it the usual way (`importSession(loadSessionDir(...).session)`) and the count carries on.
 - A model with an unknown price adds tokens but $0 to the cost.
-- Scheduled actions are not part of the chat and never count. A scheduled run is capped by `scheduledActionBudget` only. It never borrows the agent's `budget`, the workers' `workerBudget` or the chat's `usageLimit`.
+- Scheduled actions are not part of the session and never count. A scheduled run is capped by `scheduledActionBudget` only. It never borrows the agent's `budget`, the workers' `workerBudget` or the session's `sessionBudget`.
 
 You can also set caps for every agent you build, once at startup, with the settings `usage_limit` and `scheduled_action_budget`:
 

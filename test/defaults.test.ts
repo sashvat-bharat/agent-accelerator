@@ -12,7 +12,7 @@ const mk = (extra: Record<string, unknown> = {}) =>
 const withSched = (sched?: object, extra: Record<string, unknown> = {}) =>
   mk({ dynamicSubagents: { model: "groq/w", ...(sched ? { scheduledActionBudget: sched } : {}) }, ...extra });
 
-describe("usageLimit from the settings", () => {
+describe("sessionBudget from the settings", () => {
   it("no cap anywhere: no chat total", () => {
     expect(mk().chat).toBeUndefined();
   });
@@ -24,8 +24,8 @@ describe("usageLimit from the settings", () => {
 
   it("the Agent's own value wins over the setting, field by field", () => {
     settings({ usage_limit: { max_cost_usd: 2, max_total_tokens: 1000 } });
-    expect(mk({ usageLimit: { maxTotalTokens: 50 } }).chat?.limit).toEqual({ maxCostUsd: 2, maxTotalTokens: 50 });
-    expect(mk({ usageLimit: { maxCostUsd: 9, maxTotalTokens: 50 } }).chat?.limit).toEqual({ maxCostUsd: 9, maxTotalTokens: 50 });
+    expect(mk({ sessionBudget: { maxTotalTokens: 50 } }).chat?.limit).toEqual({ maxCostUsd: 2, maxTotalTokens: 50 });
+    expect(mk({ sessionBudget: { maxCostUsd: 9, maxTotalTokens: 50 } }).chat?.limit).toEqual({ maxCostUsd: 9, maxTotalTokens: 50 });
   });
 
   it("a new setConfigs replaces the earlier one", () => {

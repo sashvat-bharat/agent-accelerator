@@ -37,7 +37,7 @@ The exported type declarations in `src/types/` are the source of truth.
 | `fetch`, `env` | A custom `fetch` (for provider calls and for the media URLs the SDK downloads), and per-agent environment overrides for keys. | [Models and providers](guides/models-and-providers.md) |
 | `fileAccess` | `{ roots }`. Where local files may be read. | [Security](guides/security.md) |
 | `captureRaw` | `"redacted"` (default), `true` or `false`. What `res.raw` keeps. | [Security](guides/security.md) |
-| `budget`, `limits`, `usageLimit` | Caps. Keys below. | [Limits and retries](guides/limits-and-retries.md) |
+| `budget`, `limits`, `sessionBudget` | Caps. Keys below. | [Limits and retries](guides/limits-and-retries.md) |
 | `prompts` | Replace single SDK prompts. An unknown name or empty text throws `ConfigError`. Workers inherit it. | [Prompts](guides/prompts.md) |
 | `telemetry` | `{ persist: true }` appends telemetry events to files. Off by default. | [Errors and telemetry](guides/errors-and-telemetry.md) |
 | `hooks` | `{ beforeTool, afterTool, beforeRequest, onYield }`. Workers inherit them. `beforeRequest` may return `{ history }` to replace the saved conversation; `beforeRequest` and `onYield` get `ctx.inputTokens` and `ctx.contextWindow`. | [Tools](guides/tools.md#hooks) |
@@ -76,7 +76,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 |---|---|
 | `budget` | Per run and the sub-agents it starts: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
 | `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (300 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
-| `usageLimit` | The whole chat for its whole life, workers included: `maxCostUsd`, `maxTotalTokens`. Throws `BudgetExceededError` ("Usage limit reached"). |
+| `sessionBudget` | The whole session for its whole life, workers included: `maxCostUsd`, `maxTotalTokens`. Exact integer micro-USD math; stops active workers immediately and throws `BudgetExceededError` ("Session budget reached"). Raise with `agent.setSessionBudget(...)` to resume cleanly. |
 
 Everything is unlimited until you set it, except the three network timeouts. `0` or `Infinity` turns a timeout off. See [Limits and retries](guides/limits-and-retries.md).
 
@@ -261,6 +261,7 @@ Each has `toolCallId`, `toolName`, `agentName` and `sessionId`. Failures add the
 |---|---|
 | `concurrency.queued` | A provider call waited for a free slot (`provider`, `waiting`, `active`, `paused`). Only with the `concurrency` setting. |
 | `concurrency.paused` | A provider answered 429 with a `Retry-After`. No new calls to it for `ms`. |
+| `model.pricing_missing` | A model turn completed with no provider-reported cost and no catalog price; tokens are still counted, cost is unknown. Emitted once per model per agent. |
 | `scheduled_action.created`, `scheduled_action.updated`, `scheduled_action.started`, `scheduled_action.ready`, `scheduled_action.failed`, `scheduled_action.delivered`, `scheduled_action.missed`, `scheduled_action.skipped`, `scheduled_action.deleted`, `scheduled_action.invalid`, `scheduled_action.store_corrupt`, `scheduled_action.error` | The life of a scheduled action. Payloads are in [Scheduled action files](scheduled-action-files.md#events). |
 
 ## Errors

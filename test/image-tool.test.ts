@@ -159,9 +159,9 @@ describe("imageTool: the pictures are the agent's spending", () => {
     return new Agent({ model: "groq/p", apiKey: "k", baseUrl: "https://chat.test/v1", fetch: batchChat([{ prompt: "a" }, { prompt: "b" }]), tools: { make_image: make }, stateless: true, runRetries: 0, ...extra });
   };
 
-  it("counts toward usageLimit: the next picture is refused and the run ends", async () => {
+  it("counts toward sessionBudget: the next picture is refused and the run ends", async () => {
     const calls: any[] = [];
-    const agent = twoInOneTurn(calls, { usageLimit: { maxCostUsd: 0.2 } });
+    const agent = twoInOneTurn(calls, { sessionBudget: { maxCostUsd: 0.2 } });
     const err = await agent.run("draw two").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BudgetExceededError);
     expect(calls).toHaveLength(1); // the second picture was never requested
@@ -215,7 +215,7 @@ describe("imageTool: the pictures are the agent's spending", () => {
     expect(line.cost.source).toBe("provider");
     // A cap below what the saved session already spent stops the next run before any request.
     let requests = 0;
-    const capped = new Agent(config({ usageLimit: { maxCostUsd: 0.2 }, fetch: (async () => (requests++, new Response("{}"))) as unknown as typeof fetch }));
+    const capped = new Agent(config({ sessionBudget: { maxCostUsd: 0.2 }, fetch: (async () => (requests++, new Response("{}"))) as unknown as typeof fetch }));
     expect(await capped.run("again").catch((e: unknown) => e)).toBeInstanceOf(BudgetExceededError);
     expect(requests).toBe(0);
   });
