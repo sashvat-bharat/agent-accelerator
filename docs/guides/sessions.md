@@ -25,7 +25,7 @@ console.log(res.text);
 
 With the same `sessionId`, a new agent continues the saved conversation by itself: its history, run marks, spending and worker traces load when it is created, and the next run carries on from there. Call `reset()` to start over, or use another `sessionId`. `reset()` saves the empty conversation at once, cancels its running sub-agents and drops their results. It throws while a run of this conversation is active, and `importSession()` throws while any run is active. The example above finds the latest session when you do not know its id.
 
-Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), and a `media/` folder for images and audio. Each file there is named after a hash of its bytes.
+Use one `sessionId` per conversation. A session folder holds `session.json` (the snapshot), `journal.ndjson` (one line per step), a `media/` folder for images and audio (named after a hash of their bytes), and a `subagents/` folder with one `<name>-<trackingId>.json` file per sub-agent trace so `session.json` stays clean.
 
 `importSession` moves the agent to the saved session. It lets go of the session it had: its folder lock, and its folder too when nothing was saved there yet (like the random session id above). It loads that session's workers. A session from `loadSessionDir` also brings what it still had to do: the saved results of a cut-off run's finished tool calls, and the prompts that were waiting. `resume()` then continues it without repeating work.
 
@@ -33,7 +33,7 @@ Use one `sessionId` per conversation. A session folder holds `session.json` (the
 
 | `persist` | What it writes |
 |---|---|
-| `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. Each fold deletes the `media/` files that nothing saved names any more (after a `reset()`, a rollback, an import or an edit), once the new snapshot is in place. |
+| `{ dir }` | `<dir>/<sessionId>/session.json` and `journal.ndjson`, plus `media/` files and `subagents/<name>-<trackingId>.json` trace files. The snapshot includes the agent's own spending as `usage`, and the spending of its fixed workers as `fixedUsage`. The journal gets one appended line per step and is folded into the snapshot after 500 lines or 4 MB, or when the history changes another way. Each fold deletes the `media/` files that nothing saved names any more (after a `reset()`, a rollback, an import or an edit), once the new snapshot is in place. |
 | `{ file }` | One JSON file, rewritten at each step. Media is inlined as data URLs. No journal. A new agent with the same file continues the conversation in it. |
 | `{}` | The same as `{ dir }`, with `dir` set to `<home>/sessions`. |
 

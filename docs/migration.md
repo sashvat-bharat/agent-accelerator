@@ -2,6 +2,15 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.9.2
+
+1.9.2 moves sub-agent traces out of `session.json` and `journal.ndjson` into per-subagent JSON files under `<session>/subagents/<name>-<trackingId>.json`, and releases cached step arrays from closed dynamic workers in memory.
+
+- In directory persistence mode (`persist: { dir }` / `persist: {}`), `session.json` and `journal.ndjson` `meta` lines no longer embed the `subagents` map; each trace is saved durably under `<session>/subagents/<name>-<trackingId>.json`.
+- `loadSessionDir()` loads those files back into `session.subagents` automatically (per-file entries win over legacy inline entries), so existing sessions and `agent.track()` keep working transparently.
+- Single-file persistence (`persist: { file }`) keeps `subagents` inline for portability.
+- Closing a dynamic worker (`agent.workers.close(id)`) drops `metadata.steps` from its cached `lastReply` while keeping the full trace on disk.
+
 ## Upgrading to 1.9.1
 
 1.9.1 consolidates all agent and session spending caps into the single live `sessionBudget` option, removes per-run/per-worker/scheduled budget knobs, cancels running session workers immediately when the cap is reached, and warns once per model when pricing is missing.
