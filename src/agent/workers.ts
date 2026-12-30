@@ -794,6 +794,13 @@ export class WorkerRegistry {
       throw new ValidationError(`Worker "${id}" is busy with a run; steer, cancel, or wait for it before closing it.`);
     entry.meta.status = "closed";
     entry.meta.closedAt = Date.now();
+    // Release bulky step arrays from closed worker replies; full traces live in `<session>/subagents/`.
+    if (entry.lastReply?.metadata.steps) {
+      entry.lastReply = {
+        ...entry.lastReply,
+        metadata: { ...entry.lastReply.metadata, steps: undefined },
+      };
+    }
     this.save(entry);
     this.letGo(entry);
     return this.info(entry);

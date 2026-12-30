@@ -64,12 +64,43 @@ describe("per-subagent trace files", () => {
     const root = tmp();
     const agent = new Agent({ model: "groq/x", apiKey: "k", baseUrl: "https://example.test/v1", sessionId: "clean-1" });
     const trace = sampleTrace({ parentSessionId: "clean-1" });
-    agent.subagentTraces[trace.trackingId] = trace;
+    agent.subagentTraces[trace.trackingId] = { ...trace, sessionId: trace.sessionId ?? "", parentSessionId: "clean-1" };
     const dir = saveSessionDir(root, agent);
     const rawSnapshot = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8")) as Record<string, unknown>;
     expect(rawSnapshot.subagents).toBeUndefined();
     expect(readSubAgentTrace(dir, trace.trackingId)).toEqual(trace);
     const reloaded = loadSessionDir(sessionDirFor(root, "clean-1"));
     expect(reloaded?.session.subagents?.[trace.trackingId]).toEqual(trace);
+  });
+
+  it("drops cached step arrays from closed dynamic workers while preserving the on-disk trace", async () => {
+    const root = tmp();
+    const ok = (async () =>
+      new Response(
+        JSON.stringify({
+          id: "r",
+          choices: [{ message: { role: "assistant", content: "done" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )) as unknown as typeof fetch;
+    const parent = new Agent({
+      model: "groq/p",
+      apiKey: "k",
+      baseUrl: "https://example.test/v1",
+      sessionId: "p-mem",
+      persist: { dir: root },
+      fetch: ok,
+      dynamicSubagents: { model: "groq/w", tools: {} },
+    });
+    const launch = await parent.workers.spawn({ name: "auditor", task: "check" });
+    await parent.workers.wait(launch.id);
+    await parent.flushPersist();
+    parent.workers.close(launch.id);
+    const afterClose = await parent.workers.wait(launch.id);
+    expect(afterClose.metadata.steps).toBeUndefined();
+    const rawId = launch.trackingId?.split("-").pop() ?? "";
+    expect(readSubAgentTrace(sessionDirFor(root, "p-mem"), rawId)?.trackingId).toBe(rawId);
+    await parent.close();
   });
 });
