@@ -75,7 +75,7 @@ describe("parseModels", () => {
     expect(msg).toContain("providers.openai.models: required, a non-empty list");
     expect(msg).toContain("providers.groq.models: required");
     expect(msg).toContain("providers.google.models[2]: expected a non-empty string");
-    expect(msg).toContain("providers.google.models[3]: expected a non-empty string");
+    expect(msg).toContain("providers.google.models[3]: expected a model id string or an object");
   });
 
   test("wildcards, a repeated provider prefix and duplicates", () => {
