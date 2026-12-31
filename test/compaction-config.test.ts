@@ -5,6 +5,13 @@ import {
   parseCompactionTokens,
   resolveCompactionThreshold,
 } from "../src/config/compaction.ts";
+import {
+  chosenCompactionModel,
+  getModelCompactionConfig,
+  parseModels,
+  resetModels,
+  setModels,
+} from "../src/config/models.ts";
 import { ConfigError } from "../src/types/errors.ts";
 
 describe("compaction threshold parser and validator", () => {
@@ -69,5 +76,63 @@ describe("compaction threshold parser and validator", () => {
       triggerTokens: 120_000,
       source: "compaction_at_percent",
     });
+  });
+});
+
+describe("setModels compaction fields", () => {
+  it("accepts default.compaction_model and per-model compaction object entries", () => {
+    try {
+      setModels({
+        default: {
+          model: "google/gemini-4-neon",
+          sub_agent_model: "google/gemini-4-helium",
+          compaction_model: "google/gemini-4-carbon",
+        },
+        providers: {
+          google: {
+            models: [
+              { id: "gemini-4-neon", compaction_at: "256K", context_window: 1_048_576 },
+              { id: "gemini-4-helium", compaction_at_percent: 80 },
+              "gemini-4-carbon",
+            ],
+          },
+        },
+      });
+      expect(chosenCompactionModel()).toBe("google/gemini-4-carbon");
+      expect(getModelCompactionConfig("google/gemini-4-neon")).toEqual({
+        compactionAt: 256_000,
+        contextWindow: 1_048_576,
+      });
+      expect(getModelCompactionConfig("google/gemini-4-helium")).toEqual({
+        compactionAtPercent: 80,
+      });
+    } finally {
+      resetModels();
+    }
+  });
+
+  it("rejects unknown compaction_model, both thresholds on one entry, and compaction_at > context_window", () => {
+    expect(() =>
+      parseModels({
+        default: {
+          model: "google/a",
+          sub_agent_model: "google/a",
+          compaction_model: "google/missing",
+        },
+        providers: { google: { models: ["a"] } },
+      })
+    ).toThrow(/compaction_model/);
+    expect(() =>
+      parseModels({
+        default: { model: "google/a", sub_agent_model: "google/a" },
+        providers: { google: { models: [{ id: "a", compaction_at: 1000, compaction_at_percent: 80 }] } },
+      })
+    ).toThrow(/not both/);
+    expect(() =>
+      parseModels({
+        default: { model: "google/a", sub_agent_model: "google/a" },
+        providers: { google: { models: [{ id: "a", compaction_at: "256K", context_window: 128_000 }] } },
+      })
+    ).toThrow(/exceeds context_window/);
   });
 });
