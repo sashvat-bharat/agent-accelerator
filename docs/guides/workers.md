@@ -209,7 +209,7 @@ console.log(lead.workers.list()); // open workers: { id, name, role?, tools, bus
 lead.workers.close(launch.id);
 ```
 
-With `persist: { dir }` on the parent, every worker is saved under `<parent session folder>/workers/<id>/` with its own journal, tool logs and `worker.json`, and every background run has a durable task record `<parent session folder>/background/<taskId>.json` (`BackgroundTaskStore`). After a crash or `SIGKILL`, wake-enabled background tasks resume automatically via `resume()` (`resume: "automatic"` by default) and undelivered `"completed"`/`"failed"` records deliver to the parent.
+With `persist: { dir }` on the parent, every worker is saved under `<parent session folder>/workers/<id>/` with its own journal, tool logs and `worker.json`, every sub-agent trace is saved in `<parent session folder>/subagents/<name>-<trackingId>.json` (keeping `session.json` clean), and every background run has a durable task record `<parent session folder>/background/<taskId>.json` (`BackgroundTaskStore`). After a crash or `SIGKILL`, wake-enabled background tasks resume automatically via `resume()` (`resume: "automatic"` by default) and undelivered `"completed"`/`"failed"` records deliver to the parent.
 
 - `spawn` and `message` return `WorkerLaunch` (`{ id, taskId, name, status, text }`) immediately without blocking. Pass `{ wake: true }` to also auto-wake the parent upon settlement for programmatic calls, or wait directly with `await lead.workers.wait(id)` / `await lead.workers.waitAll()` / `await lead.waitForSubagents()`.
 - `steer(id, text)` injects a redirect into an active worker's `steerInbox` at its next turn boundary and appends `{ text, at }` to `<session>/background/<taskId>.json`.
