@@ -169,7 +169,7 @@ describe("getConfigs / setConfig", () => {
   });
 
   test("without setConfigs every setting is editable", () => {
-    expect(Object.keys(getConfigs()).length).toBe(9);
+    expect(Object.keys(getConfigs()).length).toBe(11);
     setConfig("usage_limit", { max_cost_usd: 3 });
     expect(getSetting("usage_limit")).toEqual({ max_cost_usd: 3 });
   });

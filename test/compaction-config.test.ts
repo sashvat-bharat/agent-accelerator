@@ -12,6 +12,8 @@ import {
   resetModels,
   setModels,
 } from "../src/config/models.ts";
+import { resetConfigs, setConfigs } from "../src/config/settings.ts";
+import { Agent } from "../src/index.ts";
 import { ConfigError } from "../src/types/errors.ts";
 
 describe("compaction threshold parser and validator", () => {
@@ -134,5 +136,45 @@ describe("setModels compaction fields", () => {
         providers: { google: { models: [{ id: "a", compaction_at: "256K", context_window: 128_000 }] } },
       })
     ).toThrow(/exceeds context_window/);
+  });
+});
+
+describe("compaction settings and Agent resolution precedence", () => {
+  it("resolves Agent option > configs.json setting > setModels entry > 90% default", () => {
+    try {
+      setModels({
+        default: { model: "google/m1", sub_agent_model: "google/m1" },
+        providers: {
+          google: { models: [{ id: "m1", compaction_at_percent: 70, context_window: 200_000 }] },
+        },
+      });
+      const base = new Agent({ model: "google/m1", apiKey: "k" });
+      expect(base.resolveCompactionThreshold()).toEqual({
+        contextWindow: 200_000,
+        triggerTokens: 140_000,
+        source: "compaction_at_percent",
+      });
+      setConfigs({
+        values: { compaction_at: { "google/m1": "100K" } },
+        editable: ["compaction_at", "compaction_at_percent"],
+      });
+      expect(base.resolveCompactionThreshold()).toEqual({
+        contextWindow: 200_000,
+        triggerTokens: 100_000,
+        source: "compaction_at",
+      });
+      const override = new Agent({ model: "google/m1", apiKey: "k", compactionAtPercent: 50 });
+      expect(override.resolveCompactionThreshold()).toEqual({
+        contextWindow: 200_000,
+        triggerTokens: 100_000,
+        source: "compaction_at_percent",
+      });
+      expect(
+        () => new Agent({ model: "google/m1", apiKey: "k", compactionAt: "100K", compactionAtPercent: 50 })
+      ).toThrow(/not both/);
+    } finally {
+      resetConfigs();
+      resetModels();
+    }
   });
 });
