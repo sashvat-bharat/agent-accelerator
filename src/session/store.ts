@@ -110,6 +110,16 @@ export interface SessionPending {
   queue: SessionPendingPrompt[];
 }
 
+/** A compaction breakpoint stored in `session.json` (`version: 1`): summarizes `messages.slice(0, upTo)` without deleting them. */
+export interface SessionSummary {
+  /** Exclusive message index covered by `text` (next requests send `[summary, ...messages.slice(upTo)]`). */
+  upTo: number;
+  /** The generated compaction summary text. */
+  text: string;
+  /** Wall-clock epoch ms when this compaction breakpoint was written. */
+  at: number;
+}
+
 /** Single-file session snapshot (v1). Written as one JSON object. */
 export interface PersistedAgentSession {
   version: 1;
@@ -138,6 +148,8 @@ export interface PersistedAgentSession {
   pending?: SessionPending;
   /** Read from the journal only: results of tool calls finished in the current run (used to resume without repeating them). */
   tools?: SessionToolRecord[];
+  /** Optional compaction breakpoint summarizing `messages[0..upTo)` without removing history from disk. */
+  summary?: SessionSummary;
 }
 
 /** Zeroed cumulative session totals; in: SessionTelemetry, out: a SessionTotals. */
@@ -351,6 +363,8 @@ export interface SessionAgentLike {
   instructions?: string;
   parentSessionId?: unknown;
   subagentTraces?: Record<string, PersistedSubAgentTrace>;
+  /** Optional compaction breakpoint saved in `session.json` and journal `meta` records. */
+  summary?: SessionSummary;
   /** Run boundaries (see {@link SessionRunMark}). */
   runMarks?: SessionRunMark[];
   /** Prompts waiting in the steer inbox / follow-up queue; called by the journal on every sync. */
@@ -488,6 +502,7 @@ export function buildSessionMeta(
   const subagentModel = typeof rawSub === "string" ? rawSub : (rawSub?.model ?? rawSub?.id ?? undefined);
   const parentSessionId = typeof agent.parentSessionId === "string" ? agent.parentSessionId : undefined;
   const subagents = opts?.includeSubagents === false ? undefined : snapshotSubagents(agent.subagentTraces);
+  const summary = readSessionSummary(agent.summary);
   return {
     model,
     ...(subagentModel ? { subagentModel: String(subagentModel) } : {}),
@@ -496,6 +511,7 @@ export function buildSessionMeta(
     ...(agent.context.systemPrompt ? { systemPrompt: agent.context.systemPrompt } : {}),
     ...(parentSessionId ? { parentSessionId } : {}),
     ...(subagents ? { subagents } : {}),
+    ...(summary ? { summary } : {}),
   };
 }
 
@@ -532,6 +548,7 @@ export function buildSessionData(
       ? { usage: JSON.parse(JSON.stringify(agent.usageTotals)) as UsageTotals }
       : {}),
     ...(fixedUsage.length > 0 ? { fixedUsage } : {}),
+    ...(meta["summary"] ? { summary: meta["summary"] as SessionSummary } : {}),
   };
 }
 
@@ -668,6 +685,7 @@ function parseSession(raw: string, limits?: SessionLimits): PersistedAgentSessio
           ),
         }
       : {}),
+    ...(readSessionSummary(obj.summary) ? { summary: readSessionSummary(obj.summary) } : {}),
   };
 }
 
@@ -1071,7 +1089,20 @@ const JOURNAL_META_KEYS = [
   "systemPrompt",
   "parentSessionId",
   "subagents",
+  "summary",
 ] as const;
+
+// Validates a compaction breakpoint read from disk or journal; in: parseSession/buildSessionMeta/replayJournal, out: SessionSummary or undefined.
+function readSessionSummary(value: unknown): SessionSummary | undefined {
+  if (!isRecord(value)) return undefined;
+  const upTo = value.upTo;
+  const text = value.text;
+  const at = value.at;
+  if (typeof upTo !== "number" || !Number.isInteger(upTo) || upTo < 0) return undefined;
+  if (typeof text !== "string" || !text.trim()) return undefined;
+  if (typeof at !== "number" || !Number.isFinite(at) || at < 0) return undefined;
+  return { upTo, text, at };
+}
 
 // Applies a journal to its snapshot: records of the snapshot's own epoch only, `msg` by index (already-present ones skipped), `run` adds a run boundary and starts the tool results over (as the live run start does), `end` closes one, `usage` replaces the agent's spending totals, `tool` keeps a finished tool result, `pending` replaces the waiting prompts, `meta` replaces config fields, unknown record types ignored; a torn last line is dropped, damage earlier stops the replay with a bus warning; in: the parsed snapshot + journal text, out: loadSessionDir.
 function replayJournal(snapshot: PersistedAgentSession, text: string, file: string): PersistedAgentSession {
@@ -1212,7 +1243,11 @@ function replayJournal(snapshot: PersistedAgentSession, text: string, file: stri
     } else if (rec.t === "meta" && rec.m && typeof rec.m === "object") {
       const meta = rec.m as Record<string, unknown>;
       for (const key of JOURNAL_META_KEYS) {
-        if (key in meta) Reflect.set(session, key, meta[key]);
+        if (key === "summary") {
+          const parsedSummary = readSessionSummary(meta[key]);
+          if (parsedSummary) session.summary = parsedSummary;
+          else delete session.summary;
+        } else if (key in meta) Reflect.set(session, key, meta[key]);
         else delete session[key];
       }
     }
