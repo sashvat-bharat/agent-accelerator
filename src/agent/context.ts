@@ -183,10 +183,7 @@ export class AgentContext {
   messagesForRequest(): Message[] {
     const s = this.summary;
     if (!s || s.upTo <= 0 || s.upTo > this.messages.length) return this.messages;
-    return [
-      { role: "user", content: `${SUMMARY_HEADER}\n${s.text}` },
-      ...this.messages.slice(s.upTo),
-    ];
+    return [{ role: "user", content: `${SUMMARY_HEADER}\n${s.text}` }, ...this.messages.slice(s.upTo)];
   }
 
   /** Drops the compaction breakpoint if `messages` shrank before `summary.upTo` (rollback or history replacement). */

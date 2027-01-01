@@ -47,12 +47,7 @@ import { noteProviderTurn, normalizeStructuredOutput, parseStructuredOutput } fr
 import { clearInteractionChains } from "../providers/google.ts";
 import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
-import {
-  isContextTooLongError,
-  runCompactionTurn,
-  shouldCompactContext,
-  type CompactionTarget,
-} from "./compaction.ts";
+import { isContextTooLongError, runCompactionTurn, shouldCompactContext, type CompactionTarget } from "./compaction.ts";
 import type { ResolvedCompaction } from "../config/compaction.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
 import { isTimerDelay } from "../utils/timer.ts";

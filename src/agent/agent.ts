@@ -929,7 +929,11 @@ export class Agent {
       return undefined; // no context window known for this model (e.g. unregistered mock model)
     }
     const overrideModel = chosenCompactionModel();
-    if (overrideModel && overrideModel !== `${resolved.provider.id}/${resolved.modelId}` && overrideModel !== resolved.modelId) {
+    if (
+      overrideModel &&
+      overrideModel !== `${resolved.provider.id}/${resolved.modelId}` &&
+      overrideModel !== resolved.modelId
+    ) {
       try {
         const compResolved = resolveAgentModel(overrideModel, this.ownConnection);
         const compSpec = getModelFromCatalog(compResolved.provider.id, compResolved.modelId);

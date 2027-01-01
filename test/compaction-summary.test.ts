@@ -14,7 +14,7 @@ import { isContextTooLongError, runCompactionTurn } from "../src/agent/compactio
 import { runAgentLoop } from "../src/agent/loop.ts";
 import { ProviderError } from "../src/types/errors.ts";
 import type { Message } from "../src/types/message.ts";
-import type { Provider, ProviderTurnResponse } from "../src/types/model.ts";
+import type { Provider, ProviderGenerateResult } from "../src/types/model.ts";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -124,13 +124,23 @@ describe("session summary breakpoint persistence", () => {
     const calls: Array<{ messages: Message[]; toolChoice?: unknown }> = [];
     const mockProvider: Provider = {
       id: "google",
-      async generate(_modelId, req, opts) {
+      name: "Google",
+      models: [],
+      getModel: () => undefined,
+      async generate(_modelId, req, opts): Promise<ProviderGenerateResult> {
         calls.push({ messages: req.messages, toolChoice: opts?.toolChoice });
         return {
           text: "Compacted facts: X=42.",
           finishReason: "stop",
+          model: "gemini-3.5-flash-lite",
+          provider: "google",
+          raw: {
+  request: { url: "https://example.test", method: "POST", headers: {}, body: {} },
+  response: { status: 200, statusText: "OK", headers: {}, body: {} },
+},
+          durationMs: 1,
           usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
-        } satisfies ProviderTurnResponse;
+        };
       },
       stream() {
         throw new Error("unused");
@@ -180,7 +190,10 @@ describe("session summary breakpoint persistence", () => {
     let callCount = 0;
     const mockProvider: Provider = {
       id: "openai",
-      async generate(_modelId, req, opts) {
+      name: "OpenAI",
+      models: [],
+      getModel: () => undefined,
+      async generate(_modelId, req, opts): Promise<ProviderGenerateResult> {
         callCount++;
         if (callCount === 1) {
           throw new ProviderError("This model's maximum context length is 128000 tokens.", { status: 400 });
@@ -189,6 +202,13 @@ describe("session summary breakpoint persistence", () => {
           return {
             text: "Short summary after overflow.",
             finishReason: "stop",
+            model: "gpt-5",
+            provider: "openai",
+            raw: {
+  request: { url: "https://example.test", method: "POST", headers: {}, body: {} },
+  response: { status: 200, statusText: "OK", headers: {}, body: {} },
+},
+            durationMs: 1,
             usage: { inputTokens: 1000, outputTokens: 50, totalTokens: 1050 },
           };
         }
@@ -196,6 +216,13 @@ describe("session summary breakpoint persistence", () => {
         return {
           text: "Recovered cleanly.",
           finishReason: "stop",
+          model: "gpt-5",
+          provider: "openai",
+          raw: {
+  request: { url: "https://example.test", method: "POST", headers: {}, body: {} },
+  response: { status: 200, statusText: "OK", headers: {}, body: {} },
+},
+          durationMs: 1,
           usage: { inputTokens: 200, outputTokens: 10, totalTokens: 210 },
         };
       },

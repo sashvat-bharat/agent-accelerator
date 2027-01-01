@@ -60,10 +60,7 @@ export function isContextTooLongError(err: unknown): boolean {
 }
 
 /** Returns true when the last measured input tokens reached the compaction threshold and new messages exist to compact. */
-export function shouldCompactContext(
-  context: AgentContext,
-  resolved: ResolvedCompaction | undefined
-): boolean {
+export function shouldCompactContext(context: AgentContext, resolved: ResolvedCompaction | undefined): boolean {
   if (!resolved) return false;
   const inputTokens = context.lastInputTokens;
   if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens)) return false;
