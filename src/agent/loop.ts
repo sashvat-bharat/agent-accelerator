@@ -47,6 +47,13 @@ import { noteProviderTurn, normalizeStructuredOutput, parseStructuredOutput } fr
 import { clearInteractionChains } from "../providers/google.ts";
 import { withProviderSlot } from "./governor.ts";
 import { applyBeforeRequest, applyOnYield, hookContext } from "./hooks.ts";
+import {
+  isContextTooLongError,
+  runCompactionTurn,
+  shouldCompactContext,
+  type CompactionTarget,
+} from "./compaction.ts";
+import type { ResolvedCompaction } from "../config/compaction.ts";
 import { resolveNetworkTimeouts } from "./options.ts";
 import { isTimerDelay } from "../utils/timer.ts";
 import type { RunTimingTrace, SubagentTimingRef, TurnTimingTrace, WorkTimingTrace } from "../types/timing.ts";
@@ -158,6 +165,11 @@ export interface AgentLoopConfig {
   prompts?: Prompts;
   /** The agent's hooks (`AgentConfig.hooks`): `beforeTool`/`afterTool` reach the executor, `beforeRequest` and `onYield` are called here. */
   hooks?: AgentHooks;
+  /** Optional automatic in-session compaction config + target (resolved by `Agent`). */
+  compaction?: {
+    resolved: ResolvedCompaction;
+    target: CompactionTarget;
+  };
   /**
    * Canonical structured-output request (raw `AgentConfig.output`).
    * Normalized per turn for the provider wire; validated once at the end
@@ -919,6 +931,8 @@ async function requestWire(
     if (allowedRoots) await enforceFileAccess(decision.history, allowedRoots);
     const old = context.messages;
     context.messages = [...decision.history];
+    context.summary = undefined;
+    context.lastInputTokens = undefined;
     ensureToolPairing(context, config.prompts);
     try {
       config.onHistoryReplaced?.(old, context.messages);
@@ -927,7 +941,7 @@ async function requestWire(
     }
     emitProgress(config);
   }
-  const messages = decision.messages ?? context.messages;
+  const messages = decision.messages ?? context.messagesForRequest();
   // Also enforce fileAccess.roots on messages returned only for this request.
   if (allowedRoots && decision.messages) await enforceFileAccess(decision.messages, allowedRoots);
   return {
@@ -935,6 +949,29 @@ async function requestWire(
     messages,
     ...(beforeRequestHookMs !== undefined ? { beforeRequestHookMs } : {}),
   };
+}
+
+// Runs automatic in-session compaction before a turn when context fill hits threshold (or forcefully on context-too-long fallback); in: both loops, out: true when compacted.
+async function maybeCompactBeforeTurn(
+  config: AgentLoopConfig,
+  signal: AbortSignal | undefined,
+  force = false
+): Promise<boolean> {
+  const comp = config.compaction;
+  if (!comp) return false;
+  if (!force && !shouldCompactContext(config.context, comp.resolved)) return false;
+  const outcome = await runCompactionTurn({
+    context: config.context,
+    target: comp.target,
+    promptText: config.prompts?.compaction,
+    signal,
+    stateKey: config.options?.stateKey ?? config.options?.sessionId,
+    sessionId: config.options?.sessionId,
+    agentName: config.agentName,
+    onUsage: config.onTurnUsage,
+    onPersist: () => emitProgress(config),
+  });
+  return outcome !== undefined;
 }
 
 // Emits the full reasoning text of a turn on the telemetry bus (observability only: never in wire bodies, history or files); in: both loops after each model turn, out: a `turn.thinking` event.
@@ -1370,33 +1407,52 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<AgentRespon
 
       // A long-running call (e.g. Google long decode) times each HTTP request itself: no whole-call race.
       const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
+      // Automatic in-session KV-cache-preserving compaction (between turns, never inside a tool batch).
+      await maybeCompactBeforeTurn(config, signal);
       // The slot wait comes first and is not timed: the request timeout starts once the slot is held.
-      const wire = await requestWire(config, signal, turns);
-      if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
-      const slotRequestStart = monotonicNowMs();
-      const genResult = await withProviderSlot(provider.id, signal, async () => {
-        const slotAcquiredAt = monotonicNowMs();
-        turnDraft.concurrencyWaitMs = elapsedSince(slotRequestStart, slotAcquiredAt);
-        const call = generateWithTimeout(
-          (callSignal) =>
-            provider.generate(
-              wireModel,
-              {
-                systemPrompt: wire.systemPrompt,
-                messages: wire.messages,
-              },
-              { ...providerOptions, signal: callSignal }
-            ),
-          signal,
-          longRunning ? Infinity : limits.requestTimeoutMs
-        );
-        // A provider that ignores its signal is left behind at the deadline.
-        const res = await raceAbort(call, deadline?.signal, () => abortError("Run deadline exceeded"));
-        const reqDoneAt = monotonicNowMs();
-        turnDraft.providerRequestMs = elapsedSince(slotAcquiredAt, reqDoneAt);
-        turnDraft.firstByteMs = turnDraft.providerRequestMs;
-        return res;
-      });
+      let wire = await requestWire(config, signal, turns);
+      let genResult: Awaited<ReturnType<Provider["generate"]>>;
+      let compactedRetryUsed = false;
+      for (;;) {
+        if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;
+        const slotRequestStart = monotonicNowMs();
+        try {
+          genResult = await withProviderSlot(provider.id, signal, async () => {
+            const slotAcquiredAt = monotonicNowMs();
+            turnDraft.concurrencyWaitMs = elapsedSince(slotRequestStart, slotAcquiredAt);
+            const call = generateWithTimeout(
+              (callSignal) =>
+                provider.generate(
+                  wireModel,
+                  {
+                    systemPrompt: wire.systemPrompt,
+                    messages: wire.messages,
+                  },
+                  { ...providerOptions, signal: callSignal }
+                ),
+              signal,
+              longRunning ? Infinity : limits.requestTimeoutMs
+            );
+            // A provider that ignores its signal is left behind at the deadline.
+            const res = await raceAbort(call, deadline?.signal, () => abortError("Run deadline exceeded"));
+            const reqDoneAt = monotonicNowMs();
+            turnDraft.providerRequestMs = elapsedSince(slotAcquiredAt, reqDoneAt);
+            turnDraft.firstByteMs = turnDraft.providerRequestMs;
+            return res;
+          });
+          break;
+        } catch (err) {
+          if (!compactedRetryUsed && !signal?.aborted && isContextTooLongError(err)) {
+            const compacted = await maybeCompactBeforeTurn(config, signal, true);
+            if (compacted) {
+              compactedRetryUsed = true;
+              wire = await requestWire(config, signal, turns);
+              continue;
+            }
+          }
+          throw err;
+        }
+      }
 
       finalResult = genResult;
       answeredTurns++;
@@ -1800,6 +1856,8 @@ export function streamAgentLoop(config: AgentLoopConfig): AssistantMessageEventS
         );
 
         const longRunning = provider.isLongRunning?.(wireModel, providerOptions) === true;
+        // Automatic in-session KV-cache-preserving compaction (between turns, never inside a tool batch).
+        await maybeCompactBeforeTurn(config, linked.signal);
         // The provider slot is held from the request until the stream ends, fails or is cancelled; first-byte and idle timers start after it is held.
         const wire = await requestWire(config, linked.signal, turns);
         if (wire.beforeRequestHookMs !== undefined) turnDraft.beforeRequestHookMs = wire.beforeRequestHookMs;

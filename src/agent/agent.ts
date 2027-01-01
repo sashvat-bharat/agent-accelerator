@@ -11,6 +11,7 @@ import type {
   BackgroundWakeHandler,
   BackgroundWakeInfo,
 } from "../types/agent.ts";
+import type { ProviderRequestOptions } from "../types/model.ts";
 import type { TokenUsage } from "../types/core.ts";
 import { noop } from "../utils/noop.ts";
 import type { ToolDefinition, ToolExecutionContext, ToolResultRecord, BackgroundToolCall } from "../types/tool.ts";
@@ -70,7 +71,8 @@ import { BackgroundTaskStore } from "../session/background.ts";
 import type { BackgroundTaskRecord } from "../types/background.ts";
 import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
-import { getModelCompactionConfig } from "../config/models.ts";
+import { chosenCompactionModel, getModelCompactionConfig } from "../config/models.ts";
+import { getModelFromCatalog } from "../models/catalog.ts";
 import { compactionAtSetting, compactionPercentSetting } from "../config/settings.ts";
 import {
   checkCompactionPercent,
@@ -911,6 +913,50 @@ export class Agent {
     this.clearFixed();
     this.placeFixed(readFixedUsage(fixed));
     if (this.ownsChat) this.chat?.restart(); // a restored session changes the starting point of the chat total
+  }
+
+  // Builds the per-run in-session compaction config and target (same model preserves hot KV cache); in: run/stream loop configs, out: loop compaction hook or undefined when context window is unknown.
+  private buildCompactionLoopConfig(
+    resolved: { provider: AgentLoopConfig["provider"]; modelId: string },
+    providerOptions: ProviderRequestOptions
+  ): AgentLoopConfig["compaction"] | undefined {
+    const spec = getModelFromCatalog(resolved.provider.id, resolved.modelId);
+    const catalogWindow = spec?.contextWindow;
+    let resolvedThreshold: ResolvedCompaction;
+    try {
+      resolvedThreshold = this.resolveCompactionThreshold(catalogWindow);
+    } catch {
+      return undefined; // no context window known for this model (e.g. unregistered mock model)
+    }
+    const overrideModel = chosenCompactionModel();
+    if (overrideModel && overrideModel !== `${resolved.provider.id}/${resolved.modelId}` && overrideModel !== resolved.modelId) {
+      try {
+        const compResolved = resolveAgentModel(overrideModel, this.ownConnection);
+        const compSpec = getModelFromCatalog(compResolved.provider.id, compResolved.modelId);
+        return {
+          resolved: resolvedThreshold,
+          target: {
+            provider: compResolved.provider,
+            modelId: compResolved.modelId,
+            spec: compSpec,
+            options: { ...providerOptions, stateKey: undefined },
+            sameModel: false,
+          },
+        };
+      } catch {
+        // fallback to main model below if override model cannot be resolved
+      }
+    }
+    return {
+      resolved: resolvedThreshold,
+      target: {
+        provider: resolved.provider,
+        modelId: resolved.modelId,
+        spec,
+        options: providerOptions,
+        sameModel: true,
+      },
+    };
   }
 
   /** Gets the current compaction breakpoint stored on this agent's active conversation context. */
@@ -1979,6 +2025,9 @@ export class Agent {
         prompts: this.prompts,
         ...(this.hooks ? { hooks: this.hooks } : {}),
         ...(this.output !== undefined ? { output: this.output } : {}),
+        ...(this.buildCompactionLoopConfig(resolved, providerOptions)
+          ? { compaction: this.buildCompactionLoopConfig(resolved, providerOptions) }
+          : {}),
       };
 
       // A run that failed for a transient reason is tried again from where it stopped (the prompt is already in history,
@@ -2288,6 +2337,9 @@ export class Agent {
       prompts: this.prompts,
       ...(this.hooks ? { hooks: this.hooks } : {}),
       ...(this.output !== undefined ? { output: this.output } : {}),
+      ...(this.buildCompactionLoopConfig(resolved, providerOptions)
+        ? { compaction: this.buildCompactionLoopConfig(resolved, providerOptions) }
+        : {}),
       ...(seedSubagents && seedSubagents.length > 0 ? { seedSubagents } : {}),
     };
 

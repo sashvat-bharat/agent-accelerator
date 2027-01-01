@@ -10,6 +10,11 @@ import {
 } from "../src/session/store.ts";
 import { SessionJournal } from "../src/session/journal.ts";
 import { AgentContext } from "../src/agent/context.ts";
+import { isContextTooLongError, runCompactionTurn } from "../src/agent/compaction.ts";
+import { runAgentLoop } from "../src/agent/loop.ts";
+import { ProviderError } from "../src/types/errors.ts";
+import type { Message } from "../src/types/message.ts";
+import type { Provider, ProviderTurnResponse } from "../src/types/model.ts";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -107,5 +112,118 @@ describe("session summary breakpoint persistence", () => {
     ctx.summary = { upTo: 10, text: "Too far.", at: 200 };
     ctx.clearSummaryIfInvalid();
     expect(ctx.summary).toBeUndefined();
+  });
+
+  it("recognizes provider context-too-long errors accurately", () => {
+    expect(isContextTooLongError(new ProviderError("prompt is too long: 210000 tokens", { status: 400 }))).toBe(true);
+    expect(isContextTooLongError({ status: 400, code: "context_length_exceeded", message: "bad" })).toBe(true);
+    expect(isContextTooLongError(new ProviderError("rate limited", { status: 429 }))).toBe(false);
+  });
+
+  it("runs crash-safe in-session compaction without mutating context.messages and resets chain", async () => {
+    const calls: Array<{ messages: Message[]; toolChoice?: unknown }> = [];
+    const mockProvider: Provider = {
+      id: "google",
+      async generate(_modelId, req, opts) {
+        calls.push({ messages: req.messages, toolChoice: opts?.toolChoice });
+        return {
+          text: "Compacted facts: X=42.",
+          finishReason: "stop",
+          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+        } satisfies ProviderTurnResponse;
+      },
+      stream() {
+        throw new Error("unused");
+      },
+    };
+
+    const ctx = new AgentContext("System prompt.");
+    ctx.addUserMessage("First task");
+    ctx.addAssistantMessage("Working on it");
+    ctx.lastInputTokens = 95_000;
+
+    let persisted = 0;
+    const outcome = await runCompactionTurn({
+      context: ctx,
+      target: {
+        provider: mockProvider,
+        modelId: "gemini-3.5-flash-lite",
+        options: { sessionId: "sess-comp-test", stateKey: "sess-comp-test" },
+        sameModel: true,
+      },
+      onPersist: () => {
+        persisted++;
+      },
+    });
+
+    expect(outcome?.upTo).toBe(2);
+    expect(outcome?.text).toBe("Compacted facts: X=42.");
+    expect(persisted).toBe(1);
+    // Compaction prompt must NEVER be pushed into context.messages (crash-safe).
+    expect(ctx.messages).toHaveLength(2);
+    expect(ctx.lastInputTokens).toBeUndefined();
+    expect(calls[0]?.toolChoice).toBe("none");
+    // Earlier messages are NOT stripped before sending the compaction turn (KV cache hit).
+    expect(calls[0]?.messages).toHaveLength(3);
+    expect(calls[0]?.messages[0]?.content).toBe("First task");
+    expect(calls[0]?.messages[1]?.content).toEqual([{ type: "text", text: "Working on it", thoughtSignature: undefined }]);
+    expect(String(calls[0]?.messages[2]?.content)).toContain("[Context Compaction]");
+    // Next turn request sends only the summary plus any new messages after upTo.
+    ctx.addUserMessage("Continue");
+    const nextWire = ctx.messagesForRequest();
+    expect(nextWire).toHaveLength(2);
+    expect(nextWire[0]?.content).toBe("[Compacted Conversation Summary]\nCompacted facts: X=42.");
+    expect(nextWire[1]?.content).toBe("Continue");
+  });
+
+  it("compacts once and retries when a provider returns context-too-long", async () => {
+    let callCount = 0;
+    const mockProvider: Provider = {
+      id: "openai",
+      async generate(_modelId, req, opts) {
+        callCount++;
+        if (callCount === 1) {
+          throw new ProviderError("This model's maximum context length is 128000 tokens.", { status: 400 });
+        }
+        if (callCount === 2 && opts?.toolChoice === "none") {
+          return {
+            text: "Short summary after overflow.",
+            finishReason: "stop",
+            usage: { inputTokens: 1000, outputTokens: 50, totalTokens: 1050 },
+          };
+        }
+        expect(req.messages[0]?.content).toBe("[Compacted Conversation Summary]\nShort summary after overflow.");
+        return {
+          text: "Recovered cleanly.",
+          finishReason: "stop",
+          usage: { inputTokens: 200, outputTokens: 10, totalTokens: 210 },
+        };
+      },
+      stream() {
+        throw new Error("unused");
+      },
+    };
+
+    const ctx = new AgentContext("System.");
+    ctx.addUserMessage("Long conversation");
+    const res = await runAgentLoop({
+      provider: mockProvider,
+      modelId: "gpt-5",
+      context: ctx,
+      tools: {},
+      options: { sessionId: "sess-overflow" },
+      compaction: {
+        resolved: { contextWindow: 128_000, triggerTokens: 115_200, source: "default" },
+        target: {
+          provider: mockProvider,
+          modelId: "gpt-5",
+          options: { sessionId: "sess-overflow" },
+          sameModel: true,
+        },
+      },
+    });
+    expect(callCount).toBe(3);
+    expect(res.text).toBe("Recovered cleanly.");
+    expect(ctx.summary?.text).toBe("Short summary after overflow.");
   });
 });
