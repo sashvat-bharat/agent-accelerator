@@ -46,6 +46,8 @@ All are optional, written in snake_case. A whole object is replaced, never merge
 | `base_urls` | An http(s) address per provider or custom prefix, such as `{ openai: "https://host/v1", ollama: "http://localhost:11434/v1" }`. Provider names are read in any case, and `gemini` as `google`; two keys for one provider are an error. The defaults are `https://generativelanguage.googleapis.com/v1beta` for `google`, `https://api.openai.com/v1` for `openai`, `https://api.anthropic.com/v1` for `anthropic` and `https://openrouter.ai/api/v1` for `openrouter`. A custom prefix has no default. |
 | `openrouter` | `{ order?, only?, ignore?, allow_fallbacks?, require_parameters?, zdr?, data_collection?, sort?, parallel_tool_calls?, reasoning_exclude?, user? }`. OpenRouter request options. |
 | `compat` | `{ no_stream_options?, no_session_headers? }`. Opt-outs for strict OpenAI-compatible services. |
+| `compaction_at_percent` | `{ "provider/model": 80 }`. Per-model compaction trigger percentage (`10`–`95`, default `90`). |
+| `compaction_at` | `{ "provider/model": "256K" }`. Per-model compaction trigger in exact tokens or shorthand (`"128K"`, `"256K"`, `"1M"`). |
 
 ## Rules
 

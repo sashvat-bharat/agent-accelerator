@@ -2,6 +2,15 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.9.3
+
+1.9.3 adds compaction configuration, strict context-window validation, and threshold parsing in preparation for automatic in-session KV-cache compaction (`1.9.4`). No public name is removed or renamed.
+
+- `setModels()` now accepts optional `default.compaction_model` and object entries in `providers.<p>.models` (`{ id, compaction_at_percent?, compaction_at?, context_window? }`).
+- `setConfigs()` / `configs.json` now support per-model `compaction_at_percent` (`10`–`95`, default `90`) and `compaction_at` (positive integers or `"128K"`/`"1M"` shorthand strings).
+- `AgentConfig` now accepts `compactionAtPercent`, `compactionAt`, and `contextWindow` (setting both `compactionAt` and `compactionAtPercent` throws `ConfigError`).
+- Added `agent.resolveCompactionThreshold(catalogContextWindow?)` with precedence: Agent option → settings → `setModels()` entry → `90%` default.
+
 ## Upgrading to 1.9.2
 
 1.9.2 moves sub-agent traces out of `session.json` and `journal.ndjson` into per-subagent JSON files under `<session>/subagents/<name>-<trackingId>.json`, and releases cached step arrays from closed dynamic workers in memory.

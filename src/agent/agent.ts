@@ -70,6 +70,15 @@ import { BackgroundTaskStore } from "../session/background.ts";
 import type { BackgroundTaskRecord } from "../types/background.ts";
 import { UsageLimit, checkUsageLimitConfig } from "./usage-limit.ts";
 import { mergeCap } from "./defaults.ts";
+import { getModelCompactionConfig } from "../config/models.ts";
+import { compactionAtSetting, compactionPercentSetting } from "../config/settings.ts";
+import {
+  checkCompactionPercent,
+  checkContextWindow,
+  parseCompactionTokens,
+  resolveCompactionThreshold,
+  type ResolvedCompaction,
+} from "../config/compaction.ts";
 import { resolveHooks } from "./hooks.ts";
 import { applyEditable, toEditableConfig } from "./config-blocks.ts";
 import {
@@ -244,6 +253,12 @@ export class Agent {
   private fixedList: Array<{ name: string; worker: Agent }> = [];
   /** The hooks of this agent (`AgentConfig.hooks`), checked at construction; workers inherit them. */
   readonly hooks?: AgentHooks;
+  /** Compaction percentage override for this agent (`10`–`95`). */
+  readonly compactionAtPercent?: number;
+  /** Compaction token threshold override for this agent. */
+  readonly compactionAt?: number;
+  /** Explicit context window override for this agent (tokens). */
+  readonly contextWindow?: number;
   /** Google chain-TTL tier (`free` 23h default / `paid` 54d). */
   readonly googleTier?: "free" | "paid";
   /** Per-call defaults forwarded to providers; per-run options override them. */
@@ -581,6 +596,19 @@ export class Agent {
     this.onFailure = config.onFailure === "rollback" || config.onFailure === "keep" ? config.onFailure : "auto";
     this.forkConfig = { ...config };
     this.captureRaw = config.captureRaw;
+    if (config.compactionAtPercent !== undefined && config.compactionAt !== undefined) {
+      throw new ConfigError(
+        "[Agent Accelerator] Invalid compaction config: set either compactionAt or compactionAtPercent, not both."
+      );
+    }
+    this.compactionAtPercent =
+      config.compactionAtPercent !== undefined
+        ? checkCompactionPercent(config.compactionAtPercent, "compactionAtPercent")
+        : undefined;
+    this.compactionAt =
+      config.compactionAt !== undefined ? parseCompactionTokens(config.compactionAt, "compactionAt") : undefined;
+    this.contextWindow =
+      config.contextWindow !== undefined ? checkContextWindow(config.contextWindow, "contextWindow") : undefined;
     this.hooks = resolveHooks(config.hooks);
     if (config.telemetry?.persist) persistTelemetry(this.home);
     this.googleTier = config.googleTier === "paid" || config.googleTier === "free" ? config.googleTier : undefined;
@@ -881,6 +909,31 @@ export class Agent {
     this.clearFixed();
     this.placeFixed(readFixedUsage(fixed));
     if (this.ownsChat) this.chat?.restart(); // a restored session changes the starting point of the chat total
+  }
+
+  /** Resolves the effective compaction trigger for this agent's model (Agent option → settings → setModels → 90% default). */
+  resolveCompactionThreshold(catalogContextWindow?: number): ResolvedCompaction {
+    const id = modelName(this.modelStringOrSpec);
+    const entry = getModelCompactionConfig(id);
+    const windowTokens = this.contextWindow ?? entry?.contextWindow ?? catalogContextWindow;
+    const settingAt = compactionAtSetting(id);
+    const settingPct = compactionPercentSetting(id);
+    const compactionAt =
+      this.compactionAt ??
+      (this.compactionAtPercent === undefined
+        ? (settingAt ?? (settingPct === undefined ? entry?.compactionAt : undefined))
+        : undefined);
+    const compactionAtPercent =
+      this.compactionAtPercent ??
+      (this.compactionAt === undefined && settingAt === undefined
+        ? (settingPct ?? (entry?.compactionAt === undefined ? entry?.compactionAtPercent : undefined))
+        : undefined);
+    return resolveCompactionThreshold({
+      model: id,
+      contextWindow: windowTokens,
+      compactionAt,
+      compactionAtPercent,
+    });
   }
 
   /** Current session-wide spending cap, if any. */

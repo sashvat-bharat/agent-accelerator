@@ -280,6 +280,12 @@ export interface AgentConfig {
    * prefix when it is in the system prompt or a tool description, so change it once, not per run.
    */
   prompts?: PromptOverrides;
+  /** Percentage of the model's context window (10–95, default 90) at which automatic compaction triggers. Do not combine with `compactionAt`. */
+  compactionAtPercent?: number;
+  /** Exact token count (`128000`) or shorthand (`"128K"`, `"1M"`) at which automatic compaction triggers. Must not exceed the model's context window. */
+  compactionAt?: number | string;
+  /** Explicit context window size in tokens for models missing from the catalog. */
+  contextWindow?: number;
   /**
    * Invoked synchronously when completed background sub-agent work automatically wakes an idle parent Agent.
    * Attach stream consumers to `stream` to observe the automatic wake-up response.

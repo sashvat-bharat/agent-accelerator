@@ -8,6 +8,7 @@ Settings the developer sets in code (v0.7.0). The SDK never reads these from the
 
 | `user-file.ts` | The user's file `<home>/configs.json` (`{ version, model?, sub_agent_model?, ...settings }`): `currentUserFile(home?)` (read once per home, at most 64 homes cached, never creates anything, never throws), `saveUserFile(change, home?)` (durable write under a short mutex that re-reads first; creates the home on the first write), `warnOnce`, `invalidateUserFile()`. Damaged file: set aside, `.bak` restored when valid. |
 | `settings.ts` | `parseConfigs` (pure validator for the exact `configs.json` shape: `values` + `editable`), the table of known settings and their rules, `setConfigs(json)`, `getConfigs()` (editable settings only, `null` = not set), `setConfig(key, value)` (typed `SettingNotEditableError` on a hidden key), `getSetting(key)` (the value the SDK reads), `resetConfigs()` (tests). |
+| `compaction.ts` | Pure compaction threshold parser and validator (`checkCompactionPercent`, `parseCompactionTokens`, `checkContextWindow`, `resolveCompactionThreshold`). |
 
 ## Invariants
 

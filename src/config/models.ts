@@ -13,23 +13,33 @@
 import { ConfigError, ModelNotAllowedError } from "../types/errors.ts";
 import { deepFreeze, isRecord } from "../utils/guards.ts";
 import { canonicalModelId, canonicalProvider } from "../utils/provider-name.ts";
+import { checkCompactionPercent, checkContextWindow, parseCompactionTokens } from "./compaction.ts";
 import { currentUserFile, saveUserFile, warnOnce } from "./user-file.ts";
 
-/** One allowed model: its provider, its id inside that provider, and the full `provider/id` string agents use. */
+/** One allowed model: its provider, its id inside that provider, the full `provider/id` string, and optional compaction overrides. */
 export interface ModelOption {
   readonly provider: string;
   readonly id: string;
   readonly model: string;
+  readonly compactionAtPercent?: number;
+  readonly compactionAt?: number;
+  readonly contextWindow?: number;
 }
 
 /** What `listModels()` returns: the defaults and every allowed model, frozen. */
 export interface ModelList {
-  readonly default: { readonly model: string; readonly sub_agent_model: string };
+  readonly default: {
+    readonly model: string;
+    readonly sub_agent_model: string;
+    readonly compaction_model?: string;
+  };
   readonly models: readonly ModelOption[];
 }
 
 const TOP_KEYS = ["default", "providers"];
-const DEFAULT_KEYS = ["model", "sub_agent_model"];
+const DEFAULT_KEYS = ["model", "sub_agent_model", "compaction_model"];
+const REQUIRED_DEFAULT_KEYS = ["model", "sub_agent_model"];
+const MODEL_ENTRY_KEYS = ["id", "compaction_at_percent", "compaction_at", "context_window"];
 
 // Names the keys of `obj` that are not in `allowed`; in: the validators, out: problem lines.
 function unknownKeys(where: string, obj: Record<string, unknown>, allowed: string[]): string[] {
@@ -85,7 +95,51 @@ export function parseModels(json: unknown): ModelList {
         }
         list.forEach((raw, i) => {
           const at = `${where}.models[${i}]`;
-          const id = typeof raw === "string" ? raw.trim() : "";
+          let id = "";
+          let compactionAtPercent: number | undefined;
+          let compactionAt: number | undefined;
+          let contextWindow: number | undefined;
+          if (typeof raw === "string") {
+            id = raw.trim();
+          } else if (isRecord(raw)) {
+            problems.push(...unknownKeys(at, raw, MODEL_ENTRY_KEYS));
+            id = typeof raw["id"] === "string" ? raw["id"].trim() : "";
+            if (!id) return void problems.push(`${at}.id: expected a non-empty string.`);
+            if (raw["compaction_at_percent"] !== undefined) {
+              try {
+                compactionAtPercent = checkCompactionPercent(
+                  raw["compaction_at_percent"],
+                  `${at}.compaction_at_percent`
+                );
+              } catch (err) {
+                problems.push(err instanceof Error ? err.message : String(err));
+              }
+            }
+            if (raw["compaction_at"] !== undefined) {
+              try {
+                compactionAt = parseCompactionTokens(raw["compaction_at"], `${at}.compaction_at`);
+              } catch (err) {
+                problems.push(err instanceof Error ? err.message : String(err));
+              }
+            }
+            if (raw["context_window"] !== undefined) {
+              try {
+                contextWindow = checkContextWindow(raw["context_window"], `${at}.context_window`);
+              } catch (err) {
+                problems.push(err instanceof Error ? err.message : String(err));
+              }
+            }
+            if (compactionAtPercent !== undefined && compactionAt !== undefined) {
+              problems.push(`${at}: set either compaction_at or compaction_at_percent, not both.`);
+            }
+            if (compactionAt !== undefined && contextWindow !== undefined && compactionAt > contextWindow) {
+              problems.push(`${at}: compaction_at (${compactionAt}) exceeds context_window (${contextWindow}).`);
+            }
+          } else {
+            return void problems.push(
+              `${at}: expected a model id string or an object like { id, compaction_at_percent?, compaction_at?, context_window? }.`
+            );
+          }
           if (!id) return void problems.push(`${at}: expected a non-empty string.`);
           if (id.includes("*")) return void problems.push(`${at}: "${id}" has a wildcard; list every model by name.`);
           if (id.includes("/") && canonicalProvider(id.slice(0, id.indexOf("/"))) === provider)
@@ -95,7 +149,14 @@ export function parseModels(json: unknown): ModelList {
           const model = `${provider}/${id}`;
           if (full.has(model)) return void problems.push(`${at}: "${id}" is listed twice.`);
           full.add(model);
-          options.push({ provider, id, model });
+          options.push({
+            provider,
+            id,
+            model,
+            ...(compactionAtPercent !== undefined ? { compactionAtPercent } : {}),
+            ...(compactionAt !== undefined ? { compactionAt } : {}),
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
+          });
         });
       }
     }
@@ -106,12 +167,21 @@ export function parseModels(json: unknown): ModelList {
       );
     } else {
       problems.push(...unknownKeys("default", def, DEFAULT_KEYS));
-      for (const key of DEFAULT_KEYS) {
+      for (const key of REQUIRED_DEFAULT_KEYS) {
         const v = def[key];
         if (typeof v !== "string" || !v.trim()) problems.push(`default.${key}: required, a "provider/model" string.`);
         else if (!full.has(canonicalModelId(v)))
           problems.push(
             `default.${key}: "${v}" is not in the list (write it as "provider/model" and list the model under its provider).`
+          );
+      }
+      const comp = def["compaction_model"];
+      if (comp !== undefined) {
+        if (typeof comp !== "string" || !comp.trim())
+          problems.push('default.compaction_model: expected a non-empty "provider/model" string.');
+        else if (!full.has(canonicalModelId(comp)))
+          problems.push(
+            `default.compaction_model: "${comp}" is not in the list (write it as "provider/model" and list the model under its provider).`
           );
       }
     }
@@ -121,9 +191,13 @@ export function parseModels(json: unknown): ModelList {
       `[Agent Accelerator] Invalid models config (${problems.length} problem${problems.length === 1 ? "" : "s"}): ${problems.map((p, i) => `(${i + 1}) ${p}`).join(" ")}`
     );
   }
-  const def = (json as { default: { model: string; sub_agent_model: string } }).default;
+  const def = (json as { default: { model: string; sub_agent_model: string; compaction_model?: string } }).default;
   return deepFreeze({
-    default: { model: canonicalModelId(def.model), sub_agent_model: canonicalModelId(def.sub_agent_model) },
+    default: {
+      model: canonicalModelId(def.model),
+      sub_agent_model: canonicalModelId(def.sub_agent_model),
+      ...(def.compaction_model !== undefined ? { compaction_model: canonicalModelId(def.compaction_model) } : {}),
+    },
     models: options,
   });
 }
@@ -244,4 +318,28 @@ export function chosenModel(home?: string): string | undefined {
 /** The worker model when none is given (same rule). Internal. */
 export function chosenSubAgentModel(home?: string): string | undefined {
   return chosen("sub_agent_model", home);
+}
+
+/** The configured default compaction model (`default.compaction_model`), or `undefined` when unset. Internal. */
+export function chosenCompactionModel(): string | undefined {
+  return current?.default.compaction_model;
+}
+
+/** Optional compaction overrides declared on a `setModels()` entry for `modelId`. Internal. */
+export function getModelCompactionConfig(modelId: string):
+  | {
+      compactionAtPercent?: number;
+      compactionAt?: number;
+      contextWindow?: number;
+    }
+  | undefined {
+  if (!current) return undefined;
+  const canonical = canonicalModelId(modelId);
+  const found = current.models.find((m) => m.model === canonical);
+  if (!found) return undefined;
+  return {
+    ...(found.compactionAtPercent !== undefined ? { compactionAtPercent: found.compactionAtPercent } : {}),
+    ...(found.compactionAt !== undefined ? { compactionAt: found.compactionAt } : {}),
+    ...(found.contextWindow !== undefined ? { contextWindow: found.contextWindow } : {}),
+  };
 }

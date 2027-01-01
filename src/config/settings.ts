@@ -17,7 +17,8 @@
  */
 import { ConfigError, SettingNotEditableError } from "../types/errors.ts";
 import { isRecord } from "../utils/guards.ts";
-import { canonicalProvider } from "../utils/provider-name.ts";
+import { canonicalModelId, canonicalProvider } from "../utils/provider-name.ts";
+import { checkCompactionPercent, parseCompactionTokens } from "./compaction.ts";
 import { currentUserFile, invalidateUserFile, saveUserFile, warnOnce, configsPath } from "./user-file.ts";
 import { onHomeChange, resolveHome } from "../utils/home.ts";
 
@@ -97,6 +98,8 @@ const SETTING_NAMES = [
   "base_urls",
   "openrouter",
   "compat",
+  "compaction_at_percent",
+  "compaction_at",
 ] as const;
 
 /** The name of one setting. */
@@ -106,6 +109,36 @@ export type SettingKey = (typeof SETTING_NAMES)[number];
 const SETTINGS: Record<SettingKey, Check> = {
   usage_limit: cap("usage_limit"),
   scheduled_action_budget: cap("scheduled_action_budget"),
+  compaction_at_percent: (v) => {
+    if (!isRecord(v) || Object.keys(v).length === 0)
+      return bad('expected an object like { "google/gemini-4-neon": 80 }');
+    const out: Record<string, number> = {};
+    for (const [k, raw] of Object.entries(v)) {
+      const model = canonicalModelId(k);
+      if (!model) return bad(`compaction_at_percent key "${k}" must be a non-empty model id`);
+      try {
+        out[model] = checkCompactionPercent(raw, `compaction_at_percent["${k}"]`);
+      } catch (err) {
+        return bad(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return ok(out);
+  },
+  compaction_at: (v) => {
+    if (!isRecord(v) || Object.keys(v).length === 0)
+      return bad('expected an object like { "google/gemini-4-neon": "256K" }');
+    const out: Record<string, number> = {};
+    for (const [k, raw] of Object.entries(v)) {
+      const model = canonicalModelId(k);
+      if (!model) return bad(`compaction_at key "${k}" must be a non-empty model id`);
+      try {
+        out[model] = parseCompactionTokens(raw, `compaction_at["${k}"]`);
+      } catch (err) {
+        return bad(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return ok(out);
+  },
   concurrency: (v) => {
     const r = shape(
       "concurrency",
@@ -390,4 +423,16 @@ export function capSetting(
     ...(v.max_cost_usd !== undefined ? { maxCostUsd: v.max_cost_usd } : {}),
     ...(v.max_total_tokens !== undefined ? { maxTotalTokens: v.max_total_tokens } : {}),
   };
+}
+
+/** Per-model `compaction_at_percent` override from settings, or `undefined` when unset. */
+export function compactionPercentSetting(modelId: string): number | undefined {
+  const map = getSetting("compaction_at_percent") as Record<string, number> | undefined;
+  return map ? map[canonicalModelId(modelId)] : undefined;
+}
+
+/** Per-model `compaction_at` token override from settings, or `undefined` when unset. */
+export function compactionAtSetting(modelId: string): number | undefined {
+  const map = getSetting("compaction_at") as Record<string, number> | undefined;
+  return map ? map[canonicalModelId(modelId)] : undefined;
 }
