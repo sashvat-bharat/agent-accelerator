@@ -26,6 +26,7 @@ const FILES = {
   backgroundFailed: "background-failed.md",
   subagentsTool: "subagents-tool.md",
   scheduledActionsTool: "scheduled-actions-tool.md",
+  compaction: "compaction.md",
 } as const;
 
 /** The name of one SDK prompt (see `DEFAULT_PROMPTS`). */
@@ -48,7 +49,7 @@ function readPrompt(file: string): string {
  * `{{tool}}`; `toolNotFound` `{{tool}}`, `{{suggestion}}`; `toolSchemaError` `{{tool}}`, `{{detail}}`, `{{keys}}`,
  * `{{expected}}`; `toolInterrupted` `{{tool}}`, `{{id}}`; `mediaOmitted` `{{kind}}`; `workerReplied` `{{id}}`, `{{text}}`; `workerFailed` `{{id}}`,
  * `{{reason}}`; `backgroundStarted` `{{tool}}`, `{{id}}`; `backgroundFinished` `{{tool}}`, `{{id}}`, `{{text}}`;
- * `backgroundFailed` `{{tool}}`, `{{id}}`, `{{reason}}`; `subagentsTool` `{{TOOLS}}`, `{{LIMIT}}`; `scheduledActionsTool` `{{TOOLS}}`.
+ * `backgroundFailed` `{{tool}}`, `{{id}}`, `{{reason}}`; `subagentsTool` `{{TOOLS}}`, `{{LIMIT}}`; `scheduledActionsTool` `{{TOOLS}}`; `compaction` none.
  */
 export const DEFAULT_PROMPTS: Readonly<Prompts> = Object.freeze(
   Object.fromEntries(Object.entries(FILES).map(([name, file]) => [name, readPrompt(file)])) as Prompts

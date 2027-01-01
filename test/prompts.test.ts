@@ -29,7 +29,7 @@ function recorder() {
 describe("DEFAULT_PROMPTS and resolvePrompts", () => {
   it("ships every prompt as non-empty text without a trailing newline, frozen", () => {
     const names = Object.keys(DEFAULT_PROMPTS);
-    expect(names.length).toBe(17);
+    expect(names.length).toBe(18);
     for (const n of names) {
       const text = (DEFAULT_PROMPTS as Record<string, string>)[n]!;
       expect(text.length).toBeGreaterThan(0);
@@ -70,6 +70,8 @@ describe("DEFAULT_PROMPTS and resolvePrompts", () => {
     );
     expect(DEFAULT_PROMPTS.backgroundFinished).toBe("[background {{tool}} {{id}}] finished:\n{{text}}");
     expect(DEFAULT_PROMPTS.backgroundFailed).toBe("[background {{tool}} {{id}}] failed: {{reason}}");
+    expect(DEFAULT_PROMPTS.compaction).toContain("[Context Compaction]");
+    expect(DEFAULT_PROMPTS.compaction).toContain("Do NOT call any tools.");
   });
 
   it("applies overrides per name and rejects unknown names, empty texts and non-objects with a ConfigError", () => {
