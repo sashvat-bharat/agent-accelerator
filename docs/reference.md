@@ -75,7 +75,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 | Key | Meaning |
 |---|---|
 | `budget` | Per run and the sub-agents it starts: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
-| `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (300 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
+| `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (600 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
 | `sessionBudget` | The whole session for its whole life, workers included: `maxCostUsd`, `maxTotalTokens`. Exact integer micro-USD math; stops active workers immediately and throws `BudgetExceededError` ("Session budget reached"). Raise with `agent.setSessionBudget(...)` to resume cleanly. |
 
 Everything is unlimited until you set it, except the three network timeouts. `0` or `Infinity` turns a timeout off. See [Limits and retries](guides/limits-and-retries.md).
