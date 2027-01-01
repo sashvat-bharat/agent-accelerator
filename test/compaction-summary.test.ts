@@ -9,6 +9,7 @@ import {
   loadSessionDir,
 } from "../src/session/store.ts";
 import { SessionJournal } from "../src/session/journal.ts";
+import { AgentContext } from "../src/agent/context.ts";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -77,5 +78,34 @@ describe("session summary breakpoint persistence", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("slices requests from summary breakpoint and clears on rollback past upTo", () => {
+    const ctx = new AgentContext("sys");
+    ctx.addUserMessage("turn 1");
+    ctx.addAssistantMessage("reply 1");
+    ctx.addUserMessage("turn 2");
+    ctx.addAssistantMessage("reply 2");
+
+    const before = ctx.checkpoint();
+    ctx.summary = { upTo: 2, text: "Turn 1 summary.", at: 100 };
+    const sliced = ctx.messagesForRequest();
+    expect(sliced).toHaveLength(3);
+    expect(sliced[0]).toEqual({
+      role: "user",
+      content: "[Compacted Conversation Summary]\nTurn 1 summary.",
+    });
+    expect(sliced[1]).toEqual(ctx.messages[2]);
+    expect(sliced[2]).toEqual(ctx.messages[3]);
+
+    // Rolling back to before the breakpoint drops the summary automatically.
+    ctx.rollback(before);
+    expect(ctx.summary).toBeUndefined();
+    expect(ctx.messagesForRequest()).toBe(ctx.messages);
+
+    // Manually invalidating when messages shrink drops summary.
+    ctx.summary = { upTo: 10, text: "Too far.", at: 200 };
+    ctx.clearSummaryIfInvalid();
+    expect(ctx.summary).toBeUndefined();
   });
 });

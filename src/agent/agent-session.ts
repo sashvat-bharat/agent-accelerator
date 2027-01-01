@@ -120,6 +120,8 @@ export function importSessionInto(agent: Agent, data?: PersistedAgentSession | n
     agent.context.messages = Array.isArray(data.messages) ? [...data.messages] : [];
   }
   agent.context.thoughtSignatures = [];
+  agent.context.summary = data.summary ? { ...data.summary } : undefined;
+  agent.context.clearSummaryIfInvalid();
   agent.runMarks.splice(
     0,
     agent.runMarks.length,

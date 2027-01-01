@@ -893,6 +893,8 @@ export class Agent {
     }
     if (!session) return false;
     this.context.messages = session.messages;
+    this.context.summary = session.summary ? { ...session.summary } : undefined;
+    this.context.clearSummaryIfInvalid();
     this.runMarks.splice(0, this.runMarks.length, ...(session.runs ?? []));
     this.restoreUsage(session.usage, session.fixedUsage);
     if (session.subagents) this.subagentTraces = deepCloneValue(session.subagents) as Record<string, SubAgentTrace>;
@@ -909,6 +911,11 @@ export class Agent {
     this.clearFixed();
     this.placeFixed(readFixedUsage(fixed));
     if (this.ownsChat) this.chat?.restart(); // a restored session changes the starting point of the chat total
+  }
+
+  /** Gets the current compaction breakpoint stored on this agent's active conversation context. */
+  get summary(): PersistedAgentSession["summary"] {
+    return this.context.summary;
   }
 
   /** Resolves the effective compaction trigger for this agent's model (Agent option → settings → setModels → 90% default). */
@@ -1394,6 +1401,8 @@ export class Agent {
     this.dropBackgroundWork();
     this.context.messages = [];
     this.context.thoughtSignatures = [];
+    this.context.summary = undefined;
+    this.context.lastInputTokens = undefined;
     this.context.systemPrompt = this.getFullInstructions();
     this.runMarks.length = 0;
     this.restoreWork();
