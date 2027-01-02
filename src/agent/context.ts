@@ -4,8 +4,10 @@ import { safeStringify, setOwn } from "../utils/serialization.ts";
 import { clearSessionRouting } from "../providers.ts";
 import { clearInteractionChains } from "../providers/google.ts";
 import { ValidationError } from "../types/errors.ts";
+import type { SessionSummary } from "../session/store.ts";
 
 const USER_PART_TYPES = new Set(["text", "image", "audio", "video", "file"]);
+const SUMMARY_HEADER = "[Compacted Conversation Summary]";
 
 // Throws the AgentContext validation error with the SDK prefix; in: the add* validators, out: a thrown Error.
 function fail(message: string): never {
@@ -32,6 +34,8 @@ export class AgentContext {
   thoughtSignatures: string[] = [];
   /** Input tokens of the last model request in this conversation (this process only; unset before the first one): how full the context is. */
   lastInputTokens?: number;
+  /** Optional compaction breakpoint summarizing `messages.slice(0, summary.upTo)` while keeping full history intact. */
+  summary?: SessionSummary;
 
   constructor(systemPrompt?: string) {
     this.systemPrompt = systemPrompt;
@@ -171,7 +175,22 @@ export class AgentContext {
       }
     }
     next.thoughtSignatures = [...this.thoughtSignatures];
+    if (this.summary) next.summary = { ...this.summary };
     return next;
+  }
+
+  /** Returns the messages to send to a provider: `[summaryMessage, ...messages.slice(upTo)]` when a valid compaction breakpoint exists, else full `messages`. */
+  messagesForRequest(): Message[] {
+    const s = this.summary;
+    if (!s || s.upTo <= 0 || s.upTo > this.messages.length) return this.messages;
+    return [{ role: "user", content: `${SUMMARY_HEADER}\n${s.text}` }, ...this.messages.slice(s.upTo)];
+  }
+
+  /** Drops the compaction breakpoint if `messages` shrank before `summary.upTo` (rollback or history replacement). */
+  clearSummaryIfInvalid(): void {
+    if (this.summary && (this.summary.upTo <= 0 || this.summary.upTo > this.messages.length)) {
+      this.summary = undefined;
+    }
   }
 
   /**
@@ -180,10 +199,11 @@ export class AgentContext {
    * `ArrayBuffer` media must survive a rollback byte-for-byte, and large
    * base64 strings are shared by reference rather than re-serialized.
    */
-  checkpoint(): { messages: Message[]; signatures: string[] } {
+  checkpoint(): { messages: Message[]; signatures: string[]; summary?: SessionSummary } {
     return {
       messages: deepCloneValue(this.messages),
       signatures: [...this.thoughtSignatures],
+      ...(this.summary ? { summary: { ...this.summary } } : {}),
     };
   }
 
@@ -193,9 +213,11 @@ export class AgentContext {
    * clears session-scoped provider state so a rollback never resumes
    * a stale interaction chain.
    */
-  rollback(cp: { messages: Message[]; signatures: string[] }, sessionId?: string): void {
+  rollback(cp: { messages: Message[]; signatures: string[]; summary?: SessionSummary }, sessionId?: string): void {
     if (Array.isArray(cp?.messages)) this.messages = deepCloneValue(cp.messages);
     if (Array.isArray(cp?.signatures)) this.thoughtSignatures = [...cp.signatures];
+    this.summary = cp?.summary ? { ...cp.summary } : undefined;
+    this.clearSummaryIfInvalid();
     if (sessionId) {
       try {
         clearInteractionChains(sessionId);

@@ -75,7 +75,7 @@ Precedence: explicit config beats the environment. A per-run option beats the ag
 | Key | Meaning |
 |---|---|
 | `budget` | Per run and the sub-agents it starts: `maxCostUsd`, `maxTotalTokens`, `maxDurationMs`, `maxTotalSubagents`. |
-| `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (300 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
+| `limits` (`AgentRunLimits`) | `maxTurns`, `deadlineMs`, `maxTotalTokens`, `maxToolCallsPerRun`, `requestTimeoutMs` (600 s), `firstByteTimeoutMs` (120 s), `streamIdleTimeoutMs` (300 s). |
 | `sessionBudget` | The whole session for its whole life, workers included: `maxCostUsd`, `maxTotalTokens`. Exact integer micro-USD math; stops active workers immediately and throws `BudgetExceededError` ("Session budget reached"). Raise with `agent.setSessionBudget(...)` to resume cleanly. |
 
 Everything is unlimited until you set it, except the three network timeouts. `0` or `Infinity` turns a timeout off. See [Limits and retries](guides/limits-and-retries.md).
@@ -262,6 +262,7 @@ Each has `toolCallId`, `toolName`, `agentName` and `sessionId`. Failures add the
 | `concurrency.queued` | A provider call waited for a free slot (`provider`, `waiting`, `active`, `paused`). Only with the `concurrency` setting. |
 | `concurrency.paused` | A provider answered 429 with a `Retry-After`. No new calls to it for `ms`. |
 | `model.pricing_missing` | A model turn completed with no provider-reported cost and no catalog price; tokens are still counted, cost is unknown. Emitted once per model per agent. |
+| `context.compacted` | Automatic in-session context compaction saved a new `summary` breakpoint and reset the live provider chain for the next turn. |
 | `scheduled_action.created`, `scheduled_action.updated`, `scheduled_action.started`, `scheduled_action.ready`, `scheduled_action.failed`, `scheduled_action.delivered`, `scheduled_action.missed`, `scheduled_action.skipped`, `scheduled_action.deleted`, `scheduled_action.invalid`, `scheduled_action.store_corrupt`, `scheduled_action.error` | The life of a scheduled action. Payloads are in [Scheduled action files](scheduled-action-files.md#events). |
 
 ## Errors

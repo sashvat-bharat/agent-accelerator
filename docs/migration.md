@@ -2,6 +2,17 @@
 
 > What was removed or renamed, and what to use now.
 
+## Upgrading to 1.9.4
+
+1.9.4 adds durable in-session KV-cache-preserving auto-compaction and raises the default `limits.requestTimeoutMs` from 5 minutes (`300_000`) to 10 minutes (`600_000`). No public name is removed or renamed.
+
+- Added the built-in `compaction` prompt (`DEFAULT_PROMPTS.compaction`, `src/prompts/compaction.md`).
+- Persisted optional `summary: { upTo, text, at }` compaction breakpoints in `session.json` (`version: 1` unchanged) and journal `meta` records; full message history remains intact on disk.
+- Between turns in both `run()` and `stream()`, when `lastInputTokens` hits the resolved compaction threshold, the SDK appends the compaction instruction to a shallow copy of the request messages (reusing the hot KV cache with zero stripping and leaving no orphaned prompt in `context.messages`), saves `summary`, drops live provider chain state (including Google `previous_interaction_id`), and sends `[summary, ...messages.slice(upTo)]` on subsequent turns.
+- Added a compact-once-and-retry fallback when a provider returns a context-too-long error in `run()`.
+- Emits the `context.compacted` telemetry event when a compaction breakpoint is saved.
+- Increased the default `limits.requestTimeoutMs` from `300_000` (5 min) to `600_000` (10 min).
+
 ## Upgrading to 1.9.3
 
 1.9.3 adds compaction configuration, strict context-window validation, and threshold parsing in preparation for automatic in-session KV-cache compaction (`1.9.4`). No public name is removed or renamed.

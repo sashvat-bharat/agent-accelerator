@@ -173,7 +173,7 @@ describe("pricePerMillion", () => {
 
 describe("resolveNetworkTimeouts", () => {
   it("gives the defaults, keeps your numbers, and lets 0 or Infinity turn a timeout off", () => {
-    expect(resolveNetworkTimeouts(undefined)).toEqual({ requestTimeoutMs: 300_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
+    expect(resolveNetworkTimeouts(undefined)).toEqual({ requestTimeoutMs: 600_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
     expect(resolveNetworkTimeouts({ requestTimeoutMs: 5_000, firstByteTimeoutMs: 0, streamIdleTimeoutMs: Infinity })).toEqual({
       requestTimeoutMs: 5_000,
       firstByteTimeoutMs: 0,
@@ -183,7 +183,7 @@ describe("resolveNetworkTimeouts", () => {
 
   it("falls back to the default for anything that is not a number", () => {
     const out = resolveNetworkTimeouts({ requestTimeoutMs: "fast", firstByteTimeoutMs: NaN, streamIdleTimeoutMs: null });
-    expect(out).toEqual({ requestTimeoutMs: 300_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
+    expect(out).toEqual({ requestTimeoutMs: 600_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
   });
 });
 

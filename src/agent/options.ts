@@ -59,7 +59,7 @@ export function resolveAgentLimits(config: { limits?: object }): AgentRunLimits 
   };
 }
 
-/** The three network timeouts of a `limits` object in ms (300 s for a call, 120 s to the first byte, 300 s of silence on a stream): `0` or `Infinity` turns one off, and anything that is not a number gets the default. */
+/** The three network timeouts of a `limits` object in ms (600 s for a call, 120 s to the first byte, 300 s of silence on a stream): `0` or `Infinity` turns one off, and anything that is not a number gets the default. */
 export function resolveNetworkTimeouts(limits: Record<string, unknown> | undefined): {
   requestTimeoutMs: number;
   firstByteTimeoutMs: number;
@@ -68,7 +68,7 @@ export function resolveNetworkTimeouts(limits: Record<string, unknown> | undefin
   // One timeout value: a number (not NaN) is kept, anything else is unset so the default applies; in: the three reads below, out: ms or undefined.
   const timeout = (v: unknown): number | undefined => (typeof v === "number" && !Number.isNaN(v) ? v : undefined);
   return {
-    requestTimeoutMs: timeout(limits?.["requestTimeoutMs"]) ?? 300_000,
+    requestTimeoutMs: timeout(limits?.["requestTimeoutMs"]) ?? 600_000,
     firstByteTimeoutMs: timeout(limits?.["firstByteTimeoutMs"]) ?? 120_000,
     streamIdleTimeoutMs: timeout(limits?.["streamIdleTimeoutMs"]) ?? 300_000,
   };

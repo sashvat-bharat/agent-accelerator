@@ -16,7 +16,7 @@ const agent = new Agent({
     deadlineMs: 120_000, // the whole run
     maxToolCallsPerRun: 30,
     maxTotalTokens: 200_000,
-    requestTimeoutMs: 60_000, // one provider call (default 300 s)
+    requestTimeoutMs: 60_000, // one provider call (default 600 s)
     firstByteTimeoutMs: 30_000, // streaming (default 120 s)
     streamIdleTimeoutMs: 60_000, // streaming (default 300 s)
   },
@@ -89,7 +89,7 @@ These are the only limits that are on by default. They are not budgets. They mak
 
 | Option | Default | What it waits for |
 |---|---|---|
-| `limits.requestTimeoutMs` | 300,000 (300 s) | One provider call. For `run()` it is the whole call, retries included: the request is cancelled and nothing more is sent. For a stream it is the time to open the stream. |
+| `limits.requestTimeoutMs` | 600,000 (600 s) | One provider call. For `run()` it is the whole call, retries included: the request is cancelled and nothing more is sent. For a stream it is the time to open the stream. |
 | `limits.firstByteTimeoutMs` | 120,000 (120 s) | Streaming only: how long the stream may take to start. |
 | `limits.streamIdleTimeoutMs` | 300,000 (300 s) | Streaming only: the longest silence between two events. |
 

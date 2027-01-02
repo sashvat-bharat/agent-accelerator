@@ -362,7 +362,7 @@ describe("network timeouts: defaults, changing them, turning them off", () => {
 
   it("the defaults: three finite network timeouts, and no run limit or budget at all", () => {
     const a = agentWith(slow(0));
-    expect(a.runLimits).toEqual({ requestTimeoutMs: 300_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
+    expect(a.runLimits).toEqual({ requestTimeoutMs: 600_000, firstByteTimeoutMs: 120_000, streamIdleTimeoutMs: 300_000 });
     expect(a.sessionBudget).toBeUndefined();
     expect(a.maxTurns).toBe(Infinity);
   });
@@ -401,7 +401,7 @@ describe("network timeouts: defaults, changing them, turning them off", () => {
 
   it("a timeout that is not a number falls back to its default", () => {
     const limits = agentWith(slow(0), { requestTimeoutMs: "soon" as never, firstByteTimeoutMs: Number.NaN }).runLimits;
-    expect(limits).toMatchObject({ requestTimeoutMs: 300_000, firstByteTimeoutMs: 120_000 });
+    expect(limits).toMatchObject({ requestTimeoutMs: 600_000, firstByteTimeoutMs: 120_000 });
   });
 
   it("workers inherit the timeouts of their parent", () => {

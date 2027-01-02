@@ -49,6 +49,7 @@ Every prompt you leave out keeps its default. An unknown name, an empty text, or
 | `backgroundFinished`, `backgroundFailed` | The message that brings a background tool's result later | `{{tool}}`, `{{id}}`, **`{{text}}`** / **`{{reason}}`** |
 | `subagentsTool` | The `subagents` tool description | **`{{TOOLS}}`**, `{{LIMIT}}` |
 | `scheduledActionsTool` | The `scheduled_actions` tool description | **`{{TOOLS}}`** |
+| `compaction` | Automated user turn appended during automatic context compaction | none |
 
 ## Caching
 
